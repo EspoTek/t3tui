@@ -45,6 +45,7 @@ type ShellThread = {
 	projectId: string;
 	title: string;
 	modelSelection: ModelSelection;
+	runtimeMode: string;
 	branch: string | null;
 	worktreePath: string | null;
 	status: string;
@@ -451,6 +452,7 @@ export const createT3Backend = (): Backend => {
 			provider: providerOf(t.modelSelection.instanceId),
 			model: modelName(env, t.modelSelection),
 			effort: effortOf(t.modelSelection),
+			mode: t.runtimeMode,
 			status,
 			reason,
 			shelved: (t.tags ?? []).includes(SHELVED_TAG),
@@ -660,6 +662,24 @@ export const createT3Backend = (): Backend => {
 				modelSelection: {instanceId: model.providerInstanceId, model: model.id, ...(effort && model.effortOption ? {options: [{id: model.effortOption, value: effort}]} : {})},
 			}),
 		settle: threadId => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId}),
+		unsettle: threadId => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'}),
+		rename: (threadId, title) => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title}),
+		setMode: (threadId, mode) => dispatch(envOfThread(threadId), {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode}),
+		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
+		fork: async threadId => {
+			const targetThreadId = randomUUID();
+			const t = shellThread(threadId);
+			await dispatch(envOfThread(threadId), {
+				type: 'thread.fork',
+				createdBy: 'user',
+				creationSource: 'web',
+				sourceThreadId: threadId,
+				targetThreadId,
+				sourcePoint: {type: 'latest_stable'},
+				title: `${t.title} (fork)`.slice(0, 120),
+			});
+			return targetThreadId;
+		},
 		rewind: async (threadId, userItemId) => {
 			const p = projections.get(threadId);
 			if (!p) throw new Error('This thread is still loading');

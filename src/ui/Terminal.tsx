@@ -8,6 +8,7 @@ import type {Backend, TerminalSession} from './model.ts';
 import {useKeys} from './keys.tsx';
 import {xterm256} from './theme.ts';
 import {MOD, trunc} from './ui.tsx';
+import {WHEEL_LINES} from './mouse.ts';
 
 // A T3 terminal session for a thread, drawn through a headless terminal
 // emulator so full-screen programs and colours work. Sessions and their
@@ -35,6 +36,28 @@ const ensure = (backend: Backend, threadId: string, cols: number, rows: number):
 		},
 	);
 	return entry;
+};
+
+// The wheel over the pane does what it would in a real terminal: a program
+// that asked for mouse reports (less, vim, htop) gets the wheel as reports; a
+// full-screen program that didn't gets ↑/↓, as Terminal.app and Alacritty do
+// on their alternate screen; otherwise the pane's scrollback moves.
+// `x` and `y` are the cell under the pointer within the pane's shell rows.
+export const wheelTerminal = (threadId: string, delta: 1 | -1, x: number, y: number) => {
+	const entry = entries.get(threadId);
+	if (!entry) throw new Error(`wheelTerminal: no terminal for thread ${threadId}`);
+	const {emulator, session} = entry;
+	if (emulator.modes.mouseTrackingMode !== 'none') {
+		session?.write(`\u001b[<${delta < 0 ? 64 : 65};${x + 1};${y + 1}M`);
+		return;
+	}
+	if (emulator.buffer.active.type === 'alternate') {
+		const arrow = delta < 0 ? 'A' : 'B';
+		session?.write((emulator.modes.applicationCursorKeysMode ? `\u001bO${arrow}` : `\u001b[${arrow}`).repeat(WHEEL_LINES));
+		return;
+	}
+	emulator.scrollLines(delta * WHEEL_LINES);
+	entry.listeners.forEach(fn => fn());
 };
 
 // Named ANSI colours for 0-15 so the shell follows the terminal profile too.
@@ -134,7 +157,13 @@ export const TerminalPane = ({
 		(input, key) => {
 			if (key.meta && onGlobal(input, key)) return;
 			const data = bytesFor(input, key, entry.emulator.modes.applicationCursorKeysMode);
-			if (data && entry.session) entry.session.write(data);
+			if (!data || !entry.session) return;
+			// Typing brings a pane scrolled back through its history down to the prompt.
+			if (entry.emulator.buffer.active.viewportY !== entry.emulator.buffer.active.baseY) {
+				entry.emulator.scrollToBottom();
+				redraw();
+			}
+			entry.session.write(data);
 		},
 		5,
 		focused,

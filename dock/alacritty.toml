@@ -13,8 +13,14 @@
 T3TUI_DOCK = "1"
 
 [terminal.shell]
+# If t3tui stops with an error, the window stays open showing it instead of
+# closing, until you press Enter.
 program = "/bin/zsh"
-args = ["-lc", "exec t3tui"]
+args = ["-lc", "t3tui || { print; print -n \"t3tui stopped with an error (above). Press Enter to close this window.\"; read -r; }"]
+
+[scrolling]
+# One mouse report per notch of the wheel; t3tui moves three lines for each.
+multiplier = 1
 
 [window]
 title = "t3tui"
@@ -57,17 +63,19 @@ white = "#e9ebeb"
 
 [keyboard]
 bindings = [
-	# ⌘ + letter sends ESC + letter, the same as ⌥ + letter.
-	{ key = "T", mods = "Command", chars = "\u001bt" },
-	{ key = "N", mods = "Command", chars = "\u001bn" },
-	{ key = "K", mods = "Command", chars = "\u001bk" },
-	{ key = "B", mods = "Command", chars = "\u001bb" },
-	{ key = "U", mods = "Command", chars = "\u001bu" },
-	{ key = "F", mods = "Command", chars = "\u001bf" },
-	{ key = "S", mods = "Command", chars = "\u001bs" },
-	{ key = "O", mods = "Command", chars = "\u001bo" },
-	{ key = "P", mods = "Command", chars = "\u001bp" },
+	# ⌘ + letter sends ESC + letter, the same as ⌥ + letter. Letter keys must be
+	# lowercase: since Alacritty 0.13 "T" only matches with Shift held, so these
+	# would never replace the built-in ⌘T (new tab), ⌘B (search) and so on.
+	{ key = "t", mods = "Command", chars = "\u001bt" },
+	{ key = "n", mods = "Command", chars = "\u001bn" },
+	{ key = "k", mods = "Command", chars = "\u001bk" },
+	{ key = "b", mods = "Command", chars = "\u001bb" },
+	{ key = "u", mods = "Command", chars = "\u001bu" },
+	{ key = "f", mods = "Command", chars = "\u001bf" },
+	{ key = "s", mods = "Command", chars = "\u001bs" },
+	{ key = "o", mods = "Command", chars = "\u001bo" },
+	{ key = "p", mods = "Command", chars = "\u001bp" },
 	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
-	{ key = "Up", mods = "Command", chars = "\u001b[1;2A" },
-	{ key = "Down", mods = "Command", chars = "\u001b[1;2B" },
+	{ key = "ArrowUp", mods = "Command", chars = "\u001b[1;2A" },
+	{ key = "ArrowDown", mods = "Command", chars = "\u001b[1;2B" },
 ]

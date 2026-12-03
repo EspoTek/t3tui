@@ -1,5 +1,7 @@
-import type {ReactNode} from 'react';
-import {Box, Text} from 'ink';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {Box, Text, measureElement, type DOMElement} from 'ink';
 import {c, g} from './theme.ts';
 import type {Msg, Thread} from './model.ts';
 import {Tapir, tapirWidth} from './Tapir.tsx';
@@ -131,52 +133,54 @@ export const MessageView = ({m, width, tick, expanded}: {m: Msg; width: number; 
 	}
 };
 
-// The box at the top of every thread, in the spirit of Claude Code's welcome
-// box: the tapir, and what this thread is. It scrolls away with the transcript.
-export const Welcome = ({thread, width}: {thread: Thread; width: number}) => {
-	const inner = width - 4;
-	const label = ' t3tui ';
-	const textW = Math.max(10, inner - tapirWidth - 3);
-	const lines = [
-		{text: thread.title, bold: true, color: undefined as string | undefined},
-		{text: `${thread.projectName} ${g.dot} ${thread.machineName}`, bold: false, color: c.repo},
-		{
-			text: [thread.model + (thread.effort ? `·${thread.effort}` : ''), thread.branch].filter(Boolean).join(`  ${g.dot}  `),
-			bold: false,
-			color: c.muted,
-		},
-	];
+// The top of every thread, laid out like Claude Code's: the tapir beside
+// three lines (name and version, model and effort with the machine, the
+// working folder), then the thread's title. It scrolls away with the
+// conversation, as Claude Code's does.
+const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {version: string}).version;
+
+export const Header = ({thread, width}: {thread: Thread; width: number}) => {
+	const textW = Math.max(10, width - tapirWidth - 2);
+	const model = thread.model + (thread.effort ? ` with ${thread.effort} effort` : '');
 	return (
 		<Box flexDirection="column" flexShrink={0} width={width}>
-			<Text color={c.accent}>
-				{'╭───'}
-				<Text bold>{label}</Text>
-				{'─'.repeat(Math.max(0, width - 5 - label.length)) + '╮'}
-			</Text>
-			<Box borderStyle="round" borderTop={false} borderColor={c.accent} width={width} paddingX={1} flexDirection="row">
-				<Box width={tapirWidth + 2} flexDirection="column" paddingTop={1} paddingBottom={1}>
+			<Box flexDirection="row">
+				<Box width={tapirWidth + 2} flexDirection="column">
 					<Tapir />
 				</Box>
-				<Box width={textW} flexDirection="column" paddingTop={1} paddingLeft={1}>
-					{lines.map((l, i) => (
-						<Text key={i} color={l.color} bold={l.bold} wrap="truncate-end">
-							{trunc(l.text, textW - 1)}
-						</Text>
-					))}
+				<Box width={textW} flexDirection="column" justifyContent="center">
+					<Text wrap="truncate-end">
+						<Text bold>t3tui</Text>
+						<Text color={c.faint}> v{VERSION}</Text>
+					</Text>
+					<Text wrap="truncate-end">{trunc(`${model} ${g.dot} ${thread.machineName}`, textW)}</Text>
+					<Text wrap="truncate-end">{trunc(thread.cwd.replace(homedir(), '~'), textW)}</Text>
 				</Box>
+			</Box>
+			<Box marginTop={1}>
+				<Text wrap="truncate-end">
+					<Text color={c.accent}>{'│ '}</Text>
+					<Text>{trunc(thread.title, width - thread.projectName.length - 6)}</Text>
+					<Text color={c.faint}>{`  ${thread.projectName}`}</Text>
+				</Text>
 			</Box>
 		</Box>
 	);
 };
 
-// Newest messages sit at the bottom; older ones are clipped off the top.
-// `scroll` moves the view back by that many rows.
+// A short conversation sits at the top, under the header, like Claude Code;
+// once it outgrows the view the newest lines stay at the bottom and older ones
+// are clipped off the top. Scrolled back, `scroll` is the row of the
+// conversation at the top of the view, counted from its first row, so new
+// lines arriving at the bottom don't move what you're reading. Null follows
+// the newest lines. `onOverflow` reports how many rows don't fit.
 export const Transcript = ({
 	thread,
 	messages,
 	width,
 	height,
 	scroll,
+	onOverflow,
 	tick,
 	expanded,
 	children,
@@ -185,20 +189,33 @@ export const Transcript = ({
 	messages: Msg[] | null;
 	width: number;
 	height: number;
-	scroll: number;
+	scroll: number | null;
+	onOverflow: (rows: number) => void;
 	tick: number;
 	expanded: boolean;
 	children?: ReactNode;
-}) => (
-	<Box height={height} width={width} flexDirection="column" overflow="hidden" justifyContent="flex-end" flexShrink={0}>
-		<Box flexDirection="column" flexShrink={0} marginBottom={-scroll}>
-			<Welcome thread={thread} width={width} />
-			{messages === null ? (
-				<Text color={c.muted}>{'\n  Loading…'}</Text>
-			) : (
-				messages.map(m => <MessageView key={m.id} m={m} width={width} tick={tick} expanded={expanded} />)
-			)}
-			{children}
+}) => {
+	const inner = useRef<DOMElement>(null);
+	const [contentHeight, setContentHeight] = useState(0);
+	useEffect(() => {
+		if (!inner.current) return;
+		const h = measureElement(inner.current).height;
+		if (h !== contentHeight) setContentHeight(h);
+	});
+	const overflow = Math.max(0, contentHeight - height);
+	useEffect(() => onOverflow(overflow), [overflow]);
+	const top = -(scroll === null ? overflow : Math.min(scroll, overflow));
+	return (
+		<Box height={height} width={width} flexDirection="column" overflow="hidden" flexShrink={0}>
+			<Box ref={inner} flexDirection="column" flexShrink={0} marginTop={top}>
+				<Header thread={thread} width={width} />
+				{messages === null ? (
+					<Text color={c.muted}>{'\n  Loading…'}</Text>
+				) : (
+					messages.map(m => <MessageView key={m.id} m={m} width={width} tick={tick} expanded={expanded} />)
+				)}
+				{children}
+			</Box>
 		</Box>
-	</Box>
-);
+	);
+};

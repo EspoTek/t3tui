@@ -51,6 +51,8 @@ export type Thread = {
 	provider: Provider;
 	model: string;
 	effort: string | null;
+	// T3's runtime mode: auto, approval-required, auto-accept-edits or full-access.
+	mode: string | null;
 	status: Status;
 	reason: AttentionReason | null;
 	shelved: boolean;
@@ -122,6 +124,13 @@ export type Backend = {
 	// Rolls files and conversation back to just before this message; resolves to its text.
 	rewind: (threadId: string, userMessageId: string) => Promise<string>;
 	settle: (threadId: string) => Promise<void>;
+	unsettle: (threadId: string) => Promise<void>;
+	rename: (threadId: string, title: string) => Promise<void>;
+	setMode: (threadId: string, mode: string) => Promise<void>;
+	// Stops the running turn and every task the thread delegated.
+	stop: (threadId: string) => Promise<void>;
+	// A new thread that continues from this one's latest stable point; resolves to its id.
+	fork: (threadId: string) => Promise<string>;
 	createThread: (t: NewThread) => Promise<string>;
 	createProject: (p: NewProject) => Promise<Project>;
 	search: (query: string) => Promise<SearchHit[]>;

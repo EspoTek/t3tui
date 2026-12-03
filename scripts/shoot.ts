@@ -7,9 +7,10 @@
 //
 // Steps: wait:<ms>  key:<name>  type:<text, _ for space>  snap:<name>
 //        exited:<ms>  (fail unless the program has quit within ms)
+//        wheel:<up|down>@<col>,<row>[*<count>]  (SGR mouse wheel reports, cells from 1)
 // Options: --profile homebrew|basic  Terminal.app profile colours (default homebrew)
 // Keys:  ctrl+<letter> esc enter tab backspace up down left right
-//        shift+up shift+down pgup pgdn
+//        shift+up shift+down shift+tab pgup pgdn
 //
 // The child sees TERM_PROGRAM=Apple_Terminal and no COLORTERM, so colour
 // output is limited to 256 colours exactly as in macOS Terminal.app.
@@ -42,6 +43,7 @@ const keys: Record<string, string> = {
 	esc: '\x1b',
 	enter: '\r',
 	tab: '\t',
+	'shift+tab': '\x1b[Z',
 	backspace: '\x7f',
 	up: '\x1b[A',
 	down: '\x1b[B',
@@ -93,6 +95,9 @@ const child = spawn('uv', ['run', '--no-project', 'python', '-I', bridge, String
 });
 const send = (s: string) => child.stdin.write(s);
 child.stdout.on('data', (d: Buffer) => term.write(d));
+// The emulator answers the program's terminal queries (device attributes,
+// cursor position), as a real terminal would; some programs wait for them.
+term.onData(d => send(d));
 let exited = false;
 child.on('exit', () => {
 	exited = true;
@@ -126,11 +131,42 @@ const snap = async (name: string) => {
 			if (cell.isItalic()) style.push('font-style:italic');
 			if (cell.isUnderline()) style.push('text-decoration:underline');
 			const ch = cell.getChars() || ' ';
-			row += `<span style="${style.join(';')}${w === 2 ? ';width:2ch' : ''}">${esc(ch)}</span>`;
+			// Terminals draw block elements to fill the cell exactly; a font glyph
+			// doesn't, so draw ▀ ▄ █ as coloured halves instead.
+			const half = ch === '▀' ? `linear-gradient(${fg} 50%, ${bg} 50%)` : ch === '▄' ? `linear-gradient(${bg} 50%, ${fg} 50%)` : ch === '█' ? fg : null;
+			row += half
+				? `<span style="${style.join(';')};background:${half}"> </span>`
+				: `<span style="${style.join(';')}${w === 2 ? ';width:2ch' : ''}">${esc(ch)}</span>`;
 		}
 		html.push(`<div class="r">${row}</div>`);
 	}
 	writeFileSync(`${out}/${name}.txt`, text.join('\n') + '\n');
+	// The raw attributes of every run of text (fg/bg as d=default, pN=palette,
+	// #rrggbb; b bold, d dim, i italic, u underline, v inverse), for copying
+	// another program's styling exactly.
+	const attrs: string[] = [];
+	for (let y = 0; y < rows; y++) {
+		const line = buf.getLine(buf.viewportY + y);
+		if (!line) continue;
+		const runs: string[] = [];
+		let key = '';
+		let textRun = '';
+		const colour = (isDefault: boolean, isRgb: boolean, value: number) => (isDefault ? 'd' : isRgb ? '#' + value.toString(16).padStart(6, '0') : 'p' + value);
+		for (let x = 0; x < cols; x++) {
+			line.getCell(x, cell);
+			if (cell.getWidth() === 0) continue;
+			const k = [colour(cell.isFgDefault(), cell.isFgRGB(), cell.getFgColor()), colour(cell.isBgDefault(), cell.isBgRGB(), cell.getBgColor()), (cell.isBold() ? 'b' : '') + (cell.isDim() ? 'd' : '') + (cell.isItalic() ? 'i' : '') + (cell.isUnderline() ? 'u' : '') + (cell.isInverse() ? 'v' : '')].join('/');
+			if (k !== key && textRun) {
+				runs.push(`[${key}]${textRun}`);
+				textRun = '';
+			}
+			key = k;
+			textRun += cell.getChars() || ' ';
+		}
+		if (textRun.trim() || !key.startsWith('d/d/')) runs.push(`[${key}]${textRun.trimEnd()}`);
+		attrs.push(`${String(y).padStart(2)} ${runs.join('')}`);
+	}
+	writeFileSync(`${out}/${name}.attrs.txt`, attrs.join('\n') + '\n');
 	const page = `<!doctype html><meta charset="utf-8"><style>
 body{margin:0;background:${DEFAULT_BG}}
 .t{font:15px/19px Menlo,monospace;white-space:pre;padding:8px;width:${cols}ch}
@@ -181,13 +217,24 @@ try {
 			console.log('shoot: program quit as expected');
 			continue;
 		}
-		if (exited) throw new Error(`shoot: program exited before step "${step}"`);
+		// After the program quits, the last screen can still be waited on and saved.
+		if (exited && kind !== 'snap' && kind !== 'wait') throw new Error(`shoot: program exited before step "${step}"`);
 		if (kind === 'wait') await sleep(Number(arg));
 		else if (kind === 'key') {
 			send(arg.length === 1 ? arg : encodeKey(arg));
 			await sleep(120);
 		} else if (kind === 'type') {
 			send(arg.replace(/_/g, ' '));
+			await sleep(150);
+		} else if (kind === 'wheel') {
+			const m = /^(up|down)@(\d+),(\d+)(?:\*(\d+))?$/.exec(arg);
+			if (!m) throw new Error(`shoot: bad wheel step "${step}" (want wheel:up@col,row*count)`);
+			const report = `\x1b[<${m[1] === 'up' ? 64 : 65};${m[2]};${m[3]}M`;
+			// Sent one report per write, as a terminal does for each notch.
+			for (let i = 0; i < Number(m[4] ?? 1); i++) {
+				send(report);
+				await sleep(15);
+			}
 			await sleep(150);
 		} else if (kind === 'snap') await snap(arg);
 		else throw new Error(`shoot: unknown step "${step}"`);

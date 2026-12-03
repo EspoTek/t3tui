@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ImportPlan, ImportResult, ModelChoice, Msg, Project, SearchHit, Snapshot, Thread} from './model.ts';
+import type {ImportPlan, ImportResult, ModelChoice, Msg, Project, SearchHit, Snapshot, Thread, Usage} from './model.ts';
 import {ago, elapsed, useBackend} from './backend.tsx';
 import {useKeys, useTick} from './keys.tsx';
 import {navOrder} from './Sidebar.tsx';
@@ -399,7 +399,25 @@ export const UsageView = ({area, snapshot, onClose}: {area: Area; snapshot: Snap
 
 // ---------------------------------------------------------------- model
 
-export const ModelPicker = ({area, models, current, onPick, onClose}: {area: Area; models: ModelChoice[]; current: Thread; onPick: (m: ModelChoice, effort: string | null) => void; onClose: () => void}) => {
+const providerName: Record<string, string> = {claude: 'Claude', codex: 'Codex', agy: 'Antigravity', other: 'Other'};
+
+// Models grouped by service, each service's heading carrying its usage, so
+// you can see how much headroom there is before you pick.
+export const ModelPicker = ({
+	area,
+	models,
+	usage,
+	current,
+	onPick,
+	onClose,
+}: {
+	area: Area;
+	models: ModelChoice[];
+	usage: Usage;
+	current: Thread;
+	onPick: (m: ModelChoice, effort: string | null) => void;
+	onClose: () => void;
+}) => {
 	const [sel, setSel] = useState(() => Math.max(0, models.findIndex(m => m.name === current.model)));
 	const [effortIdx, setEffortIdx] = useState(() => {
 		const m = models[sel];
@@ -416,23 +434,71 @@ export const ModelPicker = ({area, models, current, onPick, onClose}: {area: Are
 		}
 		setSel(moveSel(key, sel, models.length));
 	}, POPUP);
-	const view = windowAround(models, sel, Math.min(models.length, area.height - 8));
+
+	type Row = {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number};
+	const rows: Row[] = [];
+	models.forEach((x, i) => {
+		if (i === 0 || models[i - 1]!.providerInstanceId !== x.providerInstanceId) {
+			const u = usage.find(u => u.provider === x.provider);
+			rows.push({kind: 'service', key: `svc-${x.providerInstanceId}`, label: u?.label ?? providerName[x.provider] ?? x.provider, windows: u?.windows ?? null});
+		}
+		rows.push({kind: 'model', key: `${x.providerInstanceId}/${x.id}`, index: i});
+	});
+	const selRow = rows.findIndex(r => r.kind === 'model' && r.index === sel);
+	const visible = Math.max(4, Math.min(rows.length, area.height - 8));
+	const view = windowAround(rows, selRow, visible);
 	return (
-		<Panel width={60} height={Math.min(area.height - 2, view.items.length + 5)} areaWidth={area.width} areaHeight={area.height} title={copy.model.title} footer={copy.model.footer}>
-			<Text> </Text>
-			{view.items.map((x, i) => {
-				const selected = view.start + i === sel;
-				return (
-					<Text key={`${x.providerInstanceId}/${x.id}`}>
-						<Pointer on={selected} />
-						<Text color={selected ? c.accent : c.model} bold={selected}>
-							{pad(x.name, 26)}
-						</Text>
-						<Text color={c.muted}>{pad(x.provider, 8)}</Text>
-						<Text color={c.faint}>{selected && effort ? `‹ ${effort} ›` : ''}</Text>
+		<Panel width={78} height={visible + 4} areaWidth={area.width} areaHeight={area.height} title={copy.model.title} footer={copy.model.footer}>
+			{view.items.map(r =>
+				r.kind === 'service' ? (
+					<Text key={r.key} wrap="truncate-end">
+						<Text bold>{pad(r.label, 14)}</Text>
+						{r.windows?.length ? (
+							r.windows.map(w => (
+								<Text key={w.label}>
+									<Text color={c.muted}>{`${w.label} `}</Text>
+									<Text color={pctColor(w.usedPct)}>{bar(w.usedPct, 8)}</Text>
+									<Text color={pctColor(w.usedPct)}>{` ${w.usedPct}%   `}</Text>
+								</Text>
+							))
+						) : (
+							<Text color={c.faint}>{copy.model.noUsage}</Text>
+						)}
 					</Text>
-				);
-			})}
+				) : (
+					<Text key={r.key}>
+						<Pointer on={r.index === sel} />
+						<Text color={r.index === sel ? c.accent : c.model} bold={r.index === sel}>
+							{pad('  ' + models[r.index]!.name, 30)}
+						</Text>
+						<Text color={c.faint}>{r.index === sel && effort ? `‹ ${effort} ›` : ''}</Text>
+					</Text>
+				),
+			)}
+		</Panel>
+	);
+};
+
+// /effort: just the effort for the thread's current model.
+export const EffortPicker = ({area, model, current, onPick, onClose}: {area: Area; model: ModelChoice; current: string | null; onPick: (effort: string) => void; onClose: () => void}) => {
+	const [sel, setSel] = useState(() => Math.max(0, model.efforts.indexOf(current ?? '')));
+	useKeys((_input, key) => {
+		if (key.escape) return onClose();
+		if (key.return && model.efforts[sel]) return onPick(model.efforts[sel]);
+		setSel(moveSel(key, sel, model.efforts.length));
+	}, POPUP);
+	return (
+		<Panel width={44} height={model.efforts.length + 5} areaWidth={area.width} areaHeight={area.height} title={copy.effort.title(model.name)} footer={copy.effort.footer}>
+			<Text> </Text>
+			{model.efforts.map((e, i) => (
+				<Text key={e}>
+					<Pointer on={i === sel} />
+					<Text color={i === sel ? c.accent : c.text} bold={i === sel}>
+						{pad(e, 10)}
+					</Text>
+					<Text color={c.ok}>{e === current ? g.check : ''}</Text>
+				</Text>
+			))}
 		</Panel>
 	);
 };

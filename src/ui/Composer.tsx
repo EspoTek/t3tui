@@ -1,6 +1,6 @@
 import {useReducer, useRef} from 'react';
 import {Box, Text, type Key} from 'ink';
-import {c, g} from './theme.ts';
+import {c} from './theme.ts';
 import {copy} from './copy.ts';
 
 // The composer keeps everything in memory only: a stack of snapshots taken
@@ -158,41 +158,27 @@ export const useComposer = (initial = '', history: string[] = []) => {
 
 export type Composer = ReturnType<typeof useComposer>;
 
-// Rows the composer box needs for its current text at this width.
+// Rows the composer needs for its current text at this width: the text plus
+// the rule above and below it.
 export const composerHeight = (value: string, width: number) => {
-	const inner = Math.max(10, width - 4);
-	const rows = (value || ' ').split('\n').reduce((n, line) => n + Math.max(1, Math.ceil((line.length + 2) / inner)), 0);
+	const inner = Math.max(10, width - 2);
+	const rows = (value || ' ').split('\n').reduce((n, line) => n + Math.max(1, Math.ceil((line.length + 1) / inner)), 0);
 	return Math.min(rows, 8) + 2;
 };
 
-export const ComposerView = ({
-	composer,
-	width,
-	focused,
-	placeholder,
-	accent,
-}: {
-	composer: Composer;
-	width: number;
-	focused: boolean;
-	placeholder: string;
-	accent?: string;
-}) => {
+// Claude Code's input: a ❯ prompt between two horizontal rules.
+export const ComposerView = ({composer, width, focused, placeholder}: {composer: Composer; width: number; focused: boolean; placeholder: string}) => {
 	const {value, cursor} = composer;
 	const lines = value.split('\n');
+	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
+	const prompt = (first: boolean) => <Text color={focused ? c.text : c.muted}>{first ? '❯ ' : '  '}</Text>;
 	let offset = 0;
 	return (
-		<Box
-			width={width}
-			flexShrink={0}
-			borderStyle="round"
-			borderColor={focused ? (accent ?? c.muted) : c.rule}
-			paddingX={1}
-			flexDirection="column"
-		>
+		<Box width={width} flexShrink={0} flexDirection="column">
+			{rule}
 			{value === '' ? (
-				<Text>
-					<Text color={c.muted}>{g.prompt} </Text>
+				<Text wrap="truncate-end">
+					{prompt(true)}
 					{focused ? <Text inverse> </Text> : <Text> </Text>}
 					<Text color={c.faint}>{placeholder}</Text>
 				</Text>
@@ -204,20 +190,21 @@ export const ComposerView = ({
 					const hasCursor = focused && at >= 0 && at <= line.length;
 					return (
 						<Text key={i}>
-							<Text color={c.muted}>{i === 0 ? `${g.prompt} ` : '  '}</Text>
+							{prompt(i === 0)}
 							{hasCursor ? (
 								<>
-									<Text color={c.text}>{line.slice(0, at)}</Text>
+									<Text>{line.slice(0, at)}</Text>
 									<Text inverse>{line[at] ?? ' '}</Text>
-									<Text color={c.text}>{line.slice(at + 1)}</Text>
+									<Text>{line.slice(at + 1)}</Text>
 								</>
 							) : (
-								<Text color={c.text}>{line}</Text>
+								<Text>{line}</Text>
 							)}
 						</Text>
 					);
 				})
 			)}
+			{rule}
 		</Box>
 	);
 };

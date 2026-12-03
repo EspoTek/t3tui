@@ -32,7 +32,7 @@ const describeFailure = (cause: unknown): string => {
 };
 
 type Pending = {method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; onChunk?: (values: unknown[]) => void};
-type StreamSpec = {method: string; payload: unknown; onChunk: (values: unknown[]) => void; onEnd: (error: Error | null) => void; id: string | null};
+type StreamSpec = {method: string; payload: unknown; onChunk: (values: unknown[]) => void; onEnd: (error: Error | null) => void; onStart: () => void; id: string | null};
 
 export type ConnectionState = {state: 'connecting' | 'ready' | 'error'; detail: string | null};
 
@@ -126,6 +126,7 @@ export class RpcConnection {
 	private request(s: StreamSpec) {
 		const id = String(this.nextId++);
 		s.id = id;
+		s.onStart();
 		this.pending.set(id, {
 			method: s.method,
 			onChunk: s.onChunk,
@@ -155,8 +156,16 @@ export class RpcConnection {
 	}
 
 	// Returns a function that cancels the stream.
-	stream(method: string, payload: unknown, onChunk: (values: unknown[]) => void, onEnd: (error: Error | null) => void = () => {}): () => void {
-		const spec: StreamSpec = {method, payload, onChunk, onEnd, id: null};
+	// onStart runs each time the stream is (re)requested, e.g. after a reconnect,
+	// so a handler can start collecting a fresh snapshot.
+	stream(
+		method: string,
+		payload: unknown,
+		onChunk: (values: unknown[]) => void,
+		onEnd: (error: Error | null) => void = () => {},
+		onStart: () => void = () => {},
+	): () => void {
+		const spec: StreamSpec = {method, payload, onChunk, onEnd, onStart, id: null};
 		this.streams.add(spec);
 		if (this.ws && this.state.state === 'ready') this.request(spec);
 		// A failed connect is reported through onState by dropped(), which also retries.

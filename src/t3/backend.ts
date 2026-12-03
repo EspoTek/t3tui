@@ -8,7 +8,7 @@
 
 import {execFile, execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, relative, resolve} from 'node:path';
 import {promisify} from 'node:util';
@@ -250,6 +250,9 @@ type Env = {
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
 // (used to test against a separate server that can't touch real threads).
 const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
+// Where projects live on this machine: new ones are made here and the import
+// looks here. T3TUI_GIT_ROOT overrides it for tests.
+const GIT_ROOT = process.env['T3TUI_GIT_ROOT'] ?? join(homedir(), 'git');
 
 export const runtimeOrigin = (): string => {
 	const file = join(T3_HOME, 'userdata', 'server-runtime.json');
@@ -302,13 +305,25 @@ export const createT3Backend = (): Backend => {
 			},
 		);
 		env.conn = conn;
+		// A snapshot arrives in parts. Parts of a fresh one (first connect, or
+		// after a reconnect) are collected and swapped in on "synchronized";
+		// any later part only adds or updates (a part can hold a single project).
+		let fresh: {threads: Map<string, ShellThread>; projects: Map<string, ShellProject>} | null = null;
+		const onStart = () => {
+			fresh = {threads: new Map(), projects: new Map()};
+		};
 		conn.stream('orchestration.subscribeShell', {requestCompletionMarker: true}, values => {
 			for (const v of values as ShellItem[]) {
 				if (v.kind === 'snapshot') {
-					// A snapshot can come in parts (a later part may carry only
-					// repository details), so each part replaces only what it has.
-					if (v.snapshot.threads.length) env.threads = new Map(v.snapshot.threads.map(t => [t.id, t]));
-					if (v.snapshot.projects.length) env.projects = new Map(v.snapshot.projects.map(p => [p.id, p]));
+					const into = fresh ?? env;
+					for (const t of v.snapshot.threads) into.threads.set(t.id, t);
+					for (const p of v.snapshot.projects) into.projects.set(p.id, p);
+				} else if (v.kind === 'synchronized') {
+					if (fresh) {
+						env.threads = fresh.threads;
+						env.projects = fresh.projects;
+						fresh = null;
+					}
 				} else if (v.kind === 'thread.updated') {
 					if (v.location === 'archive') env.threads.delete(v.thread.id);
 					else env.threads.set(v.thread.id, v.thread);
@@ -317,7 +332,7 @@ export const createT3Backend = (): Backend => {
 				else if (v.kind === 'project.removed') env.projects.delete(v.projectId);
 			}
 			changed();
-		});
+		}, undefined, onStart);
 		const refreshConfig = () =>
 			conn.call<ServerConfig>('server.getConfig', {}).then(
 				config => {
@@ -681,8 +696,13 @@ export const createT3Backend = (): Backend => {
 		},
 		createProject: async (p: NewProject) => {
 			if (p.machineId !== local.id) throw new Error('New projects can only be created on this machine until the other machines are connected');
-			const {projectId, workspaceRoot} = await conn.call<{projectId: string; workspaceRoot: string}>('projects.createNew', {name: p.name});
-			if (!existsSync(join(workspaceRoot, '.git'))) await run('git', ['init', '-q', '-b', 'master', workspaceRoot]);
+			// T3's own projects.createNew puts projects in ~/.t3/projects; yours live in ~/git.
+			const workspaceRoot = join(GIT_ROOT, p.name);
+			if (existsSync(workspaceRoot)) throw new Error(`${workspaceRoot.replace(homedir(), '~')} already exists`);
+			mkdirSync(workspaceRoot, {recursive: true});
+			await run('git', ['init', '-q', '-b', 'master', workspaceRoot]);
+			const projectId = randomUUID();
+			await conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: p.name, workspaceRoot});
 			if (p.privateRepo) await run('gh', ['repo', 'create', p.name, '--private', '--source', workspaceRoot, '--remote', 'origin']);
 			return {id: projectId, machineId: local.id, machineName: local.label, name: p.name, path: workspaceRoot.replace(homedir(), '~'), repo: null, lastUsedAt: Date.now(), scratch: false};
 		},
@@ -697,7 +717,7 @@ export const createT3Backend = (): Backend => {
 		},
 		// Dry run only: lists what an import would do on this machine.
 		planImport: async () => {
-			const root = join(homedir(), 'git');
+			const root = GIT_ROOT;
 			const known = new Set([...local.projects.values()].map(p => resolve(p.workspaceRoot)));
 			const plan: ImportPlan[number] = {machineId: local.id, machineName: local.label, add: [], attach: [], skipped: [], known: 0};
 			for (const name of readdirSync(root).sort()) {

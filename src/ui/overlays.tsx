@@ -245,7 +245,7 @@ export const NewThreadPicker = ({
 
 // ---------------------------------------------------------------- rewind
 
-export const Rewind = ({area, messages, onRewind, onClose}: {area: Area; messages: Msg[]; onRewind: (userMessageId: string) => void; onClose: () => void}) => {
+export const Rewind = ({area, messages, worktree, onRewind, onClose}: {area: Area; messages: Msg[]; worktree: boolean; onRewind: (userMessageId: string) => void; onClose: () => void}) => {
 	const prompts = messages.filter((m): m is Extract<Msg, {kind: 'user'}> => m.kind === 'user');
 	const [sel, setSel] = useState(Math.max(0, prompts.length - 1));
 	useKeys((_input, key) => {
@@ -259,7 +259,7 @@ export const Rewind = ({area, messages, onRewind, onClose}: {area: Area; message
 	return (
 		<Panel width={width} height={height} areaWidth={area.width} areaHeight={area.height} title={copy.rewind.title} footer={copy.rewind.footer}>
 			<Text color={c.muted} wrap="truncate-end">
-				{copy.rewind.subtitle}
+				{copy.rewind.subtitle(worktree)}
 			</Text>
 			<Text> </Text>
 			{prompts.length === 0 ? <Text color={c.muted}>{copy.rewind.none}</Text> : null}

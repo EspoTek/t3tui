@@ -38,6 +38,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const lastEsc = useRef(0);
 	const timers = useRef<NodeJS.Timeout[]>([]);
 	const seenAttention = useRef<Set<string> | null>(null);
+	// A thread we just created, until it shows up in T3's list. Nothing may
+	// switch away from it meanwhile (or later keys would act on another thread).
+	const awaiting = useRef<string | null>(null);
+	// What you've typed belongs to the thread you typed it in (memory only).
+	const drafts = useRef(new Map<string, string>());
 	const composer = useComposer('', []);
 	const anyWorking = snap.threads.some(t => t.status === 'working');
 	const tick = useTick(150, anyWorking);
@@ -55,7 +60,12 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// Start on the most recent thread that needs you.
 	const current: Thread | null = snap.threads.find(t => t.id === currentId) ?? null;
 	useEffect(() => {
-		if (!current && !draft && order[0]) setCurrentId(order[0].id);
+		if (current) {
+			if (awaiting.current === current.id) awaiting.current = null;
+			return;
+		}
+		if (draft || awaiting.current) return;
+		if (order[0]) setCurrentId(order[0].id);
 	}, [current, draft, order[0]?.id]);
 	useEffect(() => {
 		if (current) backend.openThread(current.id);
@@ -82,6 +92,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	}, [snap]);
 
 	const select = (id: string) => {
+		if (current) drafts.current.set(current.id, composer.value);
+		composer.set(drafts.current.get(id) ?? '');
+		awaiting.current = null;
 		setCurrentId(id);
 		setDraft(null);
 		setScroll(0);
@@ -146,8 +159,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			const d = draft;
 			act(
 				backend.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, text}).then(id => {
-					setDraft(null);
+					awaiting.current = id;
 					setCurrentId(id);
+					setDraft(null);
 				}),
 			);
 			return;
@@ -301,7 +315,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		body = (
 			<Box height={transcriptH} width={mainW} flexDirection="column" justifyContent="center" alignItems="center" flexShrink={0}>
 				<Text color={snap.connection.state === 'error' ? c.err : c.muted}>
-					{snap.connection.state === 'ready' ? copy.connection.empty : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
+					{awaiting.current ? copy.connection.starting : snap.connection.state === 'ready' ? copy.connection.empty : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
 				</Text>
 			</Box>
 		);
@@ -431,6 +445,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				<Rewind
 					area={area}
 					messages={detail?.messages ?? []}
+					worktree={!!current.worktree}
 					onRewind={id => {
 						setOverlay(null);
 						act(

@@ -247,8 +247,12 @@ type Env = {
 	config: ServerConfig | null;
 };
 
+// T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
+// (used to test against a separate server that can't touch real threads).
+const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
+
 const runtimeOrigin = (): string => {
-	const file = join(homedir(), '.t3', 'userdata', 'server-runtime.json');
+	const file = join(T3_HOME, 'userdata', 'server-runtime.json');
 	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing). Open T3 Code or run \`t3 serve\`.`);
 	return (JSON.parse(readFileSync(file, 'utf8')) as {origin: string}).origin;
 };
@@ -610,7 +614,10 @@ export const createT3Backend = (): Backend => {
 			const earlierRuns = new Set(p.runs.filter(r => r.ordinal < runForMessage.ordinal).map(r => r.id));
 			const checkpoint = p.checkpoints.filter(c => c.runId && earlierRuns.has(c.runId)).sort((a, b) => b.ordinalWithinScope - a.ordinalWithinScope)[0];
 			if (!checkpoint) throw new Error('T3 has no checkpoint from before that message, so it cannot be rewound');
-			await dispatch(envOfThread(threadId), {type: 'checkpoint.rollback', threadId, scopeId: checkpoint.scopeId, checkpointId: checkpoint.id, restoreFiles: true});
+			// T3 restores files only for a thread in its own worktree; in a shared
+			// project folder the conversation goes back and the files stay as they are.
+			const restoreFiles = !!shellThread(threadId).worktreePath;
+			await dispatch(envOfThread(threadId), {type: 'checkpoint.rollback', threadId, scopeId: checkpoint.scopeId, checkpointId: checkpoint.id, restoreFiles});
 			return String(item['text'] ?? '');
 		},
 		createThread: async t => {

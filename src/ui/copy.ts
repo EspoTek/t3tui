@@ -43,6 +43,7 @@ export const copy = {
 	},
 	connection: {
 		connecting: 'Connecting to T3…',
+		starting: 'Starting the thread…',
 		failed: (detail: string) => `T3: ${detail}`,
 		empty: 'No threads yet. Press ' + M + 'N to start one.',
 	},
@@ -84,7 +85,10 @@ export const copy = {
 	},
 	rewind: {
 		title: 'Rewind',
-		subtitle: 'Pick an earlier message. Files and conversation go back to just before it, and the message returns to the input box.',
+		subtitle: (worktree: boolean) =>
+			worktree
+				? 'Pick an earlier message. Files and conversation go back to just before it, and the message returns to the input box.'
+				: 'Pick an earlier message. The conversation goes back to just before it and the message returns to the input box; files in the project folder stay as they are.',
 		footer: '↑↓ message  enter rewind  esc cancel',
 		none: 'There are no earlier messages in this thread.',
 		done: 'Rewound; edit the message and press Enter to send it again',

@@ -2,15 +2,15 @@ import {useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Approval, Question} from './data.ts';
+import type {Approval, Question} from './model.ts';
 import {useKeys} from './keys.tsx';
 import {pad, trunc} from './ui.tsx';
 
 const INLINE = 5;
 
-// Shown in place of the composer, the way Claude Code asks for permission.
-// Keys the prompt doesn't use (^K, ^S, shift+arrows…) go back to the workspace
+// Keys a prompt doesn't use (⌘K, ⌘S, shift+arrows…) go back to the workspace
 // through onOther, so a waiting thread never traps you.
+
 export const ApprovalPrompt = ({
 	approval,
 	width,
@@ -25,8 +25,7 @@ export const ApprovalPrompt = ({
 	onOther: (input: string, key: Key) => boolean;
 }) => {
 	const [sel, setSel] = useState(0);
-	const tool = approval.command.split(' ')[0]!;
-	const options = copy.approval.options(tool);
+	const options = copy.approval.options();
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
@@ -43,13 +42,12 @@ export const ApprovalPrompt = ({
 			<Text color={c.attention} bold>
 				{copy.approval.title}
 			</Text>
-			<Text> </Text>
-			<Box paddingX={2} flexDirection="column">
-				<Text bold>
-					{approval.command}
+			<Box paddingX={2} flexDirection="column" marginTop={1}>
+				<Text bold wrap="truncate-end">
+					{trunc(approval.command, width - 8)}
 				</Text>
-				<Text color={c.muted}>{approval.reason}</Text>
-				<Text color={c.faint}>in {approval.cwd}</Text>
+				{approval.reason ? <Text color={c.muted}>{trunc(approval.reason, width - 8)}</Text> : null}
+				{approval.cwd ? <Text color={c.faint}>in {trunc(approval.cwd, width - 11)}</Text> : null}
 			</Box>
 			<Text> </Text>
 			{options.map((o, i) => (
@@ -61,48 +59,67 @@ export const ApprovalPrompt = ({
 		</Box>
 	);
 };
-export const approvalHeight = 11;
+export const approvalHeight = (a: Approval) => 9 + (a.reason ? 1 : 0) + (a.cwd ? 1 : 0);
 
+// A request can hold several questions: they're asked one after another and
+// sent together. "Other" hands the answer to the composer.
 export const QuestionPrompt = ({
 	question,
 	width,
 	active,
-	onAnswer,
+	onDone,
 	onOther,
+	onTypeAnswer,
 }: {
 	question: Question;
 	width: number;
 	active: boolean;
-	onAnswer: (answer: string) => void;
+	onDone: (answers: Record<string, unknown>) => void;
 	onOther: (input: string, key: Key) => boolean;
+	onTypeAnswer: (answersSoFar: Record<string, unknown>, questionId: string) => void;
 }) => {
-	const options = [...question.options.map(o => o.label), copy.question.other];
+	const [index, setIndex] = useState(0);
+	const [answers, setAnswers] = useState<Record<string, unknown>>({});
 	const [sel, setSel] = useState(0);
+	const item = question.items[Math.min(index, question.items.length - 1)]!;
+	const labels = [...item.options.map(o => o.label), ...(item.allowCustom ? [copy.question.other] : [])];
+	const choose = (i: number) => {
+		if (item.allowCustom && i === item.options.length) return onTypeAnswer(answers, item.id);
+		const next = {...answers, [item.id]: item.options[i]!.value};
+		if (index + 1 < question.items.length) {
+			setAnswers(next);
+			setIndex(index + 1);
+			setSel(0);
+		} else onDone(next);
+	};
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
 			if (key.upArrow) return setSel(s => Math.max(0, s - 1));
-			if (key.downArrow) return setSel(s => Math.min(options.length - 1, s + 1));
-			if (/^[1-9]$/.test(input) && Number(input) <= options.length) return onAnswer(options[Number(input) - 1]!);
-			if (key.return) onAnswer(options[sel]!);
+			if (key.downArrow) return setSel(s => Math.min(labels.length - 1, s + 1));
+			if (/^[1-9]$/.test(input) && Number(input) <= labels.length) return choose(Number(input) - 1);
+			if (key.return) choose(sel);
 		},
 		INLINE,
 		active,
 	);
 	return (
 		<Box width={width} flexShrink={0} borderStyle="round" borderColor={active ? c.attention : c.rule} flexDirection="column" paddingX={1}>
-			<Text>
-				<Text color={c.attention} inverse>
-					{` ${question.header} `}
-				</Text>
+			<Text wrap="truncate-end">
+				{item.header ? (
+					<Text color={c.attention} inverse>
+						{` ${item.header} `}
+					</Text>
+				) : null}
 				<Text bold>
-					{'  '}
-					{question.question}
+					{item.header ? '  ' : ''}
+					{item.question}
 				</Text>
+				{question.items.length > 1 ? <Text color={c.faint}>{`  (${index + 1} of ${question.items.length})`}</Text> : null}
 			</Text>
 			<Text> </Text>
-			{options.map((label, i) => {
-				const desc = question.options[i]?.description;
+			{labels.map((label, i) => {
+				const desc = item.options[i]?.description;
 				return (
 					<Box key={label} flexDirection="column" flexShrink={0}>
 						<Text color={i === sel ? c.accent : c.text} bold={i === sel}>
@@ -116,7 +133,10 @@ export const QuestionPrompt = ({
 		</Box>
 	);
 };
-export const questionHeight = (q: Question) => 4 + q.options.length * 2 + 1;
+export const questionHeight = (q: Question) => {
+	const item = q.items[0]!;
+	return 4 + item.options.length + item.options.filter(o => o.description).length + (item.allowCustom ? 1 : 0);
+};
 
 export type SlashCommand = (typeof copy.slash.commands)[number];
 
@@ -135,7 +155,7 @@ export const SlashMenu = ({items, sel, width, rows}: {items: SlashCommand[]; sel
 				return (
 					<Text key={cmd.name} wrap="truncate-end">
 						<Text color={selected ? c.accent : c.text} bold={selected}>
-							{pad(cmd.name, 14)}
+							{pad(cmd.name, 12)}
 						</Text>
 						<Text color={selected ? c.text : c.muted}>{cmd.description}</Text>
 						{cmd.custom ? <Text color={c.faint}>{`  ${copy.slash.customTag}`}</Text> : null}

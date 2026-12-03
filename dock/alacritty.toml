@@ -1,0 +1,73 @@
+# Alacritty config for the t3tui Dock app.
+#
+# t3tui's shortcuts are Option (Meta) keys, which is what Terminal.app sends
+# when its profile has "Use Option as Meta key" on, and what works over SSH.
+# Here the Command key sends exactly the same bytes, so ⌘T in this window and
+# ⌥T in Terminal.app reach t3tui as the same key.
+#
+# Colours and font copy Terminal.app's Homebrew profile: green on 90%-opaque
+# black, Andale Mono 12, and Terminal.app's own 16-colour palette.
+
+[env]
+# Lets t3tui label its shortcuts with ⌘ instead of ⌥.
+T3TUI_DOCK = "1"
+
+[terminal.shell]
+program = "/bin/zsh"
+args = ["-lc", "exec t3tui"]
+
+[window]
+title = "t3tui"
+option_as_alt = "Both"
+opacity = 0.9
+dimensions = { columns = 160, lines = 48 }
+padding = { x = 4, y = 4 }
+
+[font]
+size = 12.0
+normal = { family = "Andale Mono" }
+
+[colors.primary]
+background = "#000000"
+foreground = "#28fe14"
+bright_foreground = "#00ff00"
+
+[colors.cursor]
+cursor = "#38fe27"
+
+[colors.normal]
+black = "#000000"
+red = "#c23621"
+green = "#25bc24"
+yellow = "#adad27"
+blue = "#492ee1"
+magenta = "#d338d3"
+cyan = "#33bbc8"
+white = "#cbcccd"
+
+[colors.bright]
+black = "#818383"
+red = "#fc391f"
+green = "#31e722"
+yellow = "#eaec23"
+blue = "#5833ff"
+magenta = "#f935f8"
+cyan = "#14f0f0"
+white = "#e9ebeb"
+
+[keyboard]
+bindings = [
+	# ⌘ + letter sends ESC + letter, the same as ⌥ + letter.
+	{ key = "T", mods = "Command", chars = "\u001bt" },
+	{ key = "N", mods = "Command", chars = "\u001bn" },
+	{ key = "K", mods = "Command", chars = "\u001bk" },
+	{ key = "B", mods = "Command", chars = "\u001bb" },
+	{ key = "U", mods = "Command", chars = "\u001bu" },
+	{ key = "F", mods = "Command", chars = "\u001bf" },
+	{ key = "S", mods = "Command", chars = "\u001bs" },
+	{ key = "O", mods = "Command", chars = "\u001bo" },
+	{ key = "P", mods = "Command", chars = "\u001bp" },
+	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
+	{ key = "Up", mods = "Command", chars = "\u001b[1;2A" },
+	{ key = "Down", mods = "Command", chars = "\u001b[1;2B" },
+]

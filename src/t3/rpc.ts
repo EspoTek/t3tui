@@ -1,0 +1,179 @@
+// A minimal client for T3 Code's Effect RPC over WebSocket.
+//
+//   -> {"_tag":"Request","id":"1","tag":"server.probe","payload":{},"headers":[]}
+//   <- {"_tag":"Exit","requestId":"1","exit":{"_tag":"Success","value":{...}}}
+//   <- {"_tag":"Chunk","requestId":"2","values":[...]}   (streams; must be Acked)
+//
+// The server pauses a stream after 8 un-acknowledged chunks, so every Chunk is
+// Acked as it arrives. Streams are re-requested after a reconnect; their
+// handlers see a fresh snapshot, as on first connect.
+
+export class RpcError extends Error {
+	constructor(
+		readonly method: string,
+		message: string,
+		readonly cause_: unknown,
+	) {
+		super(`${method}: ${message}`);
+	}
+}
+
+const describeFailure = (cause: unknown): string => {
+	const parts = Array.isArray(cause) ? cause : [cause];
+	for (const p of parts) {
+		if (p && typeof p === 'object') {
+			const o = p as {_tag?: string; error?: {message?: string; _tag?: string}; defect?: unknown};
+			if (o._tag === 'Fail' && o.error) return o.error.message ?? o.error._tag ?? JSON.stringify(o.error);
+			if (o._tag === 'Die') return `server defect: ${JSON.stringify(o.defect).slice(0, 300)}`;
+			if (o._tag === 'Interrupt') return 'interrupted';
+		}
+	}
+	return JSON.stringify(cause).slice(0, 300);
+};
+
+type Pending = {method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; onChunk?: (values: unknown[]) => void};
+type StreamSpec = {method: string; payload: unknown; onChunk: (values: unknown[]) => void; onEnd: (error: Error | null) => void; id: string | null};
+
+export type ConnectionState = {state: 'connecting' | 'ready' | 'error'; detail: string | null};
+
+export class RpcConnection {
+	private ws: WebSocket | null = null;
+	private nextId = 1;
+	private pending = new Map<string, Pending>();
+	private streams = new Set<StreamSpec>();
+	private pingTimer: NodeJS.Timeout | null = null;
+	private retryTimer: NodeJS.Timeout | null = null;
+	private closed = false;
+	private ready: Promise<void> | null = null;
+	state: ConnectionState = {state: 'connecting', detail: null};
+
+	constructor(
+		private readonly label: string,
+		// Returns a fresh ws:// URL with a one-time ticket in it.
+		private readonly connectUrl: () => Promise<string>,
+		private readonly onState: (s: ConnectionState) => void,
+	) {}
+
+	start(): Promise<void> {
+		if (!this.ready)
+			this.ready = this.open().catch((e: Error) => {
+				this.dropped(e.message);
+				throw e;
+			});
+		return this.ready;
+	}
+
+	private setState(state: ConnectionState) {
+		this.state = state;
+		this.onState(state);
+	}
+
+	private async open(): Promise<void> {
+		this.setState({state: 'connecting', detail: null});
+		const url = await this.connectUrl();
+		const ws = new WebSocket(url);
+		this.ws = ws;
+		await new Promise<void>((resolve, reject) => {
+			ws.onopen = () => resolve();
+			ws.onerror = () => reject(new Error(`could not connect to ${this.label}`));
+		});
+		ws.onmessage = ev => this.receive(String(ev.data));
+		ws.onclose = () => this.dropped(`connection to ${this.label} closed`);
+		ws.onerror = () => this.dropped(`connection to ${this.label} failed`);
+		this.pingTimer = setInterval(() => this.raw({_tag: 'Ping'}), 10_000);
+		this.setState({state: 'ready', detail: null});
+		for (const s of this.streams) this.request(s);
+	}
+
+	private dropped(detail: string) {
+		if (this.pingTimer) clearInterval(this.pingTimer);
+		this.pingTimer = null;
+		this.ws = null;
+		for (const [, p] of this.pending) p.reject(new Error(detail));
+		this.pending.clear();
+		for (const s of this.streams) s.id = null;
+		if (this.closed) return;
+		this.setState({state: 'error', detail: `${detail}; reconnecting`});
+		if (this.retryTimer) return;
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = null;
+			this.ready = this.open().catch((e: Error) => this.dropped(e.message));
+		}, 3000);
+	}
+
+	private raw(msg: unknown) {
+		this.ws?.send(JSON.stringify(msg));
+	}
+
+	private receive(data: string) {
+		const parsed = JSON.parse(data) as unknown;
+		const msgs = (Array.isArray(parsed) ? parsed : [parsed]) as {_tag: string; requestId?: string; values?: unknown[]; exit?: {_tag: string; value?: unknown; cause?: unknown}}[];
+		for (const m of msgs) {
+			if (m._tag === 'Pong') continue;
+			const p = m.requestId ? this.pending.get(m.requestId) : undefined;
+			if (!p) continue;
+			if (m._tag === 'Chunk') {
+				this.raw({_tag: 'Ack', requestId: m.requestId});
+				p.onChunk?.(m.values ?? []);
+			} else if (m._tag === 'Exit') {
+				this.pending.delete(m.requestId!);
+				if (m.exit?._tag === 'Success') p.resolve(m.exit.value);
+				else p.reject(new RpcError(p.method, describeFailure(m.exit?.cause), m.exit?.cause));
+			}
+		}
+	}
+
+	private request(s: StreamSpec) {
+		const id = String(this.nextId++);
+		s.id = id;
+		this.pending.set(id, {
+			method: s.method,
+			onChunk: s.onChunk,
+			resolve: () => {
+				this.streams.delete(s);
+				s.onEnd(null);
+			},
+			reject: e => {
+				// A dropped socket re-requests the stream on reconnect; anything else ends it.
+				if (this.ws) {
+					this.streams.delete(s);
+					s.onEnd(e);
+				}
+			},
+		});
+		this.raw({_tag: 'Request', id, tag: s.method, payload: s.payload, headers: []});
+	}
+
+	async call<T>(method: string, payload: unknown): Promise<T> {
+		await this.start();
+		if (!this.ws) throw new Error(`${this.label} is not connected`);
+		const id = String(this.nextId++);
+		return new Promise<T>((resolve, reject) => {
+			this.pending.set(id, {method, resolve: v => resolve(v as T), reject});
+			this.raw({_tag: 'Request', id, tag: method, payload, headers: []});
+		});
+	}
+
+	// Returns a function that cancels the stream.
+	stream(method: string, payload: unknown, onChunk: (values: unknown[]) => void, onEnd: (error: Error | null) => void = () => {}): () => void {
+		const spec: StreamSpec = {method, payload, onChunk, onEnd, id: null};
+		this.streams.add(spec);
+		if (this.ws && this.state.state === 'ready') this.request(spec);
+		// A failed connect is reported through onState by dropped(), which also retries.
+		else this.start().catch(() => undefined);
+		return () => {
+			this.streams.delete(spec);
+			if (spec.id) {
+				this.pending.delete(spec.id);
+				this.raw({_tag: 'Interrupt', requestId: spec.id});
+			}
+		};
+	}
+
+	close() {
+		this.closed = true;
+		if (this.pingTimer) clearInterval(this.pingTimer);
+		if (this.retryTimer) clearTimeout(this.retryTimer);
+		this.ws?.close();
+	}
+}

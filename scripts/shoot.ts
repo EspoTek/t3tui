@@ -18,7 +18,7 @@ import {spawn, execFileSync} from 'node:child_process';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import xterm from '@xterm/headless';
-import {xterm256} from '../src/mockups/theme.ts';
+import {xterm256} from '../src/ui/theme.ts';
 
 const args = process.argv.slice(2);
 const dash = args.indexOf('--');
@@ -54,6 +54,8 @@ const keys: Record<string, string> = {
 	space: ' ',
 };
 const encodeKey = (name: string): string => {
+	const meta = /^meta\+(.)$/.exec(name);
+	if (meta) return '\x1b' + meta[1];
 	const ctrl = /^ctrl\+([a-z\\\]])$/.exec(name);
 	if (ctrl) return String.fromCharCode(ctrl[1]!.charCodeAt(0) & 0x1f);
 	const k = keys[name];

@@ -1,0 +1,174 @@
+import {useEffect, useReducer, useState} from 'react';
+import {Box, Text, type Key} from 'ink';
+import xterm from '@xterm/headless';
+import {c} from './theme.ts';
+import {copy} from './copy.ts';
+import {useBackend} from './backend.tsx';
+import type {Backend, TerminalSession} from './model.ts';
+import {useKeys} from './keys.tsx';
+import {xterm256} from './theme.ts';
+import {MOD, trunc} from './ui.tsx';
+
+// A T3 terminal session for a thread, drawn through a headless terminal
+// emulator so full-screen programs and colours work. Sessions and their
+// emulators live here, outside React, so hiding the pane and showing it again
+// finds the same screen while the shell keeps running on the server.
+
+type Entry = {emulator: xterm.Terminal; session: TerminalSession | null; error: string | null; listeners: Set<() => void>};
+const entries = new Map<string, Entry>();
+
+const ensure = (backend: Backend, threadId: string, cols: number, rows: number): Entry => {
+	const existing = entries.get(threadId);
+	if (existing) return existing;
+	const entry: Entry = {emulator: new xterm.Terminal({cols, rows, scrollback: 2000, allowProposedApi: true}), session: null, error: null, listeners: new Set()};
+	entries.set(threadId, entry);
+	const notify = () => entry.listeners.forEach(fn => fn());
+	backend.openTerminal(threadId, cols, rows).then(
+		session => {
+			entry.session = session;
+			session.onData(data => entry.emulator.write(data, notify));
+			notify();
+		},
+		(error: Error) => {
+			entry.error = error.message;
+			notify();
+		},
+	);
+	return entry;
+};
+
+// Named ANSI colours for 0-15 so the shell follows the terminal profile too.
+const ansi = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white', 'gray', 'redBright', 'greenBright', 'yellowBright', 'blueBright', 'magentaBright', 'cyanBright', 'whiteBright'];
+const colourOf = (palette: boolean, rgb: boolean, value: number): string | undefined => {
+	if (rgb) return '#' + value.toString(16).padStart(6, '0');
+	if (palette) return value < 16 ? ansi[value] : xterm256(value);
+	return undefined;
+};
+
+type Run = {text: string; fg?: string; bg?: string; bold: boolean; dim: boolean; italic: boolean; underline: boolean; inverse: boolean};
+
+const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null): Run[] => {
+	const buf = emulator.buffer.active;
+	const line = buf.getLine(buf.viewportY + y);
+	const runs: Run[] = [];
+	if (!line) return runs;
+	const cell = buf.getNullCell();
+	for (let x = 0; x < emulator.cols; x++) {
+		line.getCell(x, cell);
+		if (cell.getWidth() === 0) continue;
+		const run: Run = {
+			text: cell.getChars() || ' ',
+			fg: colourOf(cell.isFgPalette(), cell.isFgRGB(), cell.getFgColor()),
+			bg: colourOf(cell.isBgPalette(), cell.isBgRGB(), cell.getBgColor()),
+			bold: !!cell.isBold(),
+			dim: !!cell.isDim(),
+			italic: !!cell.isItalic(),
+			underline: !!cell.isUnderline(),
+			inverse: !!cell.isInverse() !== (x === cursorX),
+		};
+		const last = runs.at(-1);
+		if (last && last.fg === run.fg && last.bg === run.bg && last.bold === run.bold && last.dim === run.dim && last.italic === run.italic && last.underline === run.underline && last.inverse === run.inverse) {
+			last.text += run.text;
+		} else runs.push(run);
+	}
+	return runs;
+};
+
+// Ink's key events back into the bytes a shell expects.
+const bytesFor = (input: string, key: Key, appCursor: boolean): string => {
+	const arrow = (ch: string) => (appCursor ? `\u001bO${ch}` : `\u001b[${ch}`);
+	if (key.upArrow) return arrow('A');
+	if (key.downArrow) return arrow('B');
+	if (key.rightArrow) return arrow('C');
+	if (key.leftArrow) return arrow('D');
+	if (key.return) return '\r';
+	if (key.backspace || key.delete) return '\u007f';
+	if (key.tab) return key.shift ? '\u001b[Z' : '\t';
+	if (key.escape) return '\u001b';
+	if (key.pageUp) return '\u001b[5~';
+	if (key.pageDown) return '\u001b[6~';
+	if (key.home) return '\u001b[H';
+	if (key.end) return '\u001b[F';
+	if (key.ctrl && input.length === 1) return String.fromCharCode(input.toLowerCase().charCodeAt(0) & 0x1f);
+	if (key.meta) return '\u001b' + input;
+	return input;
+};
+
+export const TerminalPane = ({
+	threadId,
+	label,
+	width,
+	height,
+	focused,
+	onGlobal,
+}: {
+	threadId: string;
+	label: string;
+	width: number;
+	height: number;
+	focused: boolean;
+	// ⌘/⌥ shortcuts go to the workspace first (⌘T hides this pane); anything
+	// it doesn't use is passed to the shell.
+	onGlobal: (input: string, key: Key) => boolean;
+}) => {
+	const backend = useBackend();
+	const cols = Math.max(10, width);
+	const rows = Math.max(2, height - 1);
+	const [entry] = useState(() => ensure(backend, threadId, cols, rows));
+	const [, redraw] = useReducer((x: number) => x + 1, 0);
+
+	useEffect(() => {
+		entry.listeners.add(redraw);
+		return () => {
+			entry.listeners.delete(redraw);
+		};
+	}, [entry]);
+
+	useEffect(() => {
+		if (entry.emulator.cols === cols && entry.emulator.rows === rows) return;
+		entry.emulator.resize(cols, rows);
+		entry.session?.resize(cols, rows);
+	}, [entry, cols, rows]);
+
+	useKeys(
+		(input, key) => {
+			if (key.meta && onGlobal(input, key)) return;
+			const data = bytesFor(input, key, entry.emulator.modes.applicationCursorKeysMode);
+			if (data && entry.session) entry.session.write(data);
+		},
+		5,
+		focused,
+	);
+
+	const title = copy.terminal.title(label);
+	const hint = `${MOD}T ${focused ? copy.terminal.hide : copy.terminal.focus}`;
+	const buf = entry.emulator.buffer.active;
+	const cursorRow = focused && buf.viewportY === buf.baseY ? buf.cursorY : -1;
+	return (
+		<Box width={width} height={height} flexDirection="column" flexShrink={0} overflow="hidden">
+			<Text wrap="truncate-end">
+				<Text color={focused ? c.accent : c.faint}>{'── '}</Text>
+				<Text color={focused ? c.accent : c.muted} bold={focused}>
+					{trunc(title, Math.max(8, width - hint.length - 8))}
+				</Text>
+				<Text color={focused ? c.accent : c.faint}>{' ' + '─'.repeat(Math.max(0, width - Math.min(title.length, width - hint.length - 8) - hint.length - 6)) + ' '}</Text>
+				<Text color={c.faint}>{hint}</Text>
+			</Text>
+			{entry.error ? (
+				<Text color={c.err}>{entry.error}</Text>
+			) : !entry.session ? (
+				<Text color={c.muted}>{copy.terminal.opening}</Text>
+			) : (
+				Array.from({length: rows}, (_, y) => (
+					<Text key={y} wrap="truncate-end">
+						{rowRuns(entry.emulator, y, y === cursorRow ? buf.cursorX : null).map((r, i) => (
+							<Text key={i} color={r.fg} backgroundColor={r.bg} bold={r.bold} dimColor={r.dim} italic={r.italic} underline={r.underline} inverse={r.inverse}>
+								{r.text}
+							</Text>
+						))}
+					</Text>
+				))
+			)}
+		</Box>
+	);
+};

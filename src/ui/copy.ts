@@ -136,6 +136,7 @@ export const copy = {
 			{name: '/clear', description: 'Start a fresh thread in this project with the same model'},
 			{name: '/effort', description: 'Set the effort level for this thread'},
 			{name: '/exit', description: 'Quit t3tui'},
+			{name: '/feedback', description: 'Send feedback about this thread to Anthropic using Claude Code’s form in the terminal'},
 			{name: '/fork', description: 'Fork this thread into a new one that carries on from here'},
 			{name: '/help', description: 'Show the shortcuts'},
 			{name: '/import', description: 'Scan ~/git for repos and worktrees to import'},
@@ -152,6 +153,11 @@ export const copy = {
 			{name: '/unshelve', description: `Return this thread to its normal section (${M}+s)`},
 			{name: '/usage', description: `Show usage for every agent (${M}+u)`},
 		],
+	},
+	// /feedback opens Claude Code's own feedback form on a copy of the thread's
+	// Claude session, in the terminal on the thread's machine.
+	feedback: {
+		opened: 'Claude Code’s feedback form is open in the terminal; when you’re done, press ctrl+c twice to close it',
 	},
 	rewind: {
 		title: 'Rewind',

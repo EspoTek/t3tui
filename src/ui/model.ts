@@ -103,6 +103,8 @@ export type NewProject = {machineId: string; name: string; privateRepo: boolean}
 
 export type SearchHit = {threadId: string; before: string; match: string; after: string; more: number};
 
+// A thread's own shell, or the terminal /feedback runs Claude Code's form in.
+export type TerminalKind = 'shell' | 'feedback';
 export type TerminalSession = {
 	write: (data: string) => void;
 	resize: (cols: number, rows: number) => void;
@@ -143,6 +145,8 @@ export type Backend = {
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.
 	stop: (threadId: string) => Promise<void>;
+	// The Claude Code session behind a Claude thread, and the folder it runs in.
+	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.
 	fork: (threadId: string) => Promise<string>;
 	createThread: (t: NewThread) => Promise<string>;
@@ -150,5 +154,5 @@ export type Backend = {
 	search: (query: string) => Promise<SearchHit[]>;
 	planImport: () => Promise<ImportPlan>;
 	applyImport: (plan: ImportPlan) => Promise<ImportResult>;
-	openTerminal: (threadId: string, cols: number, rows: number) => Promise<TerminalSession>;
+	openTerminal: (threadId: string, kind: TerminalKind, cols: number, rows: number) => Promise<TerminalSession>;
 };

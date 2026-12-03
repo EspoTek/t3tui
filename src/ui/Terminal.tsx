@@ -1,10 +1,10 @@
-import {useEffect, useReducer, useState} from 'react';
+import {useEffect, useReducer} from 'react';
 import {Box, Text, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {c} from './theme.ts';
 import {copy} from './copy.ts';
 import {useBackend} from './backend.tsx';
-import type {Backend, TerminalSession} from './model.ts';
+import type {Backend, TerminalKind, TerminalSession} from './model.ts';
 import {useKeys} from './keys.tsx';
 import {xterm256} from './theme.ts';
 import {MOD, trunc} from './ui.tsx';
@@ -14,20 +14,31 @@ import {WHEEL_LINES} from './mouse.ts';
 // emulator so full-screen programs and colours work. Sessions and their
 // emulators live here, outside React, so hiding the pane and showing it again
 // finds the same screen while the shell keeps running on the server.
+// A thread has its shell, and /feedback gets a terminal of its own so it never
+// types into something already running in that shell.
 
 type Entry = {emulator: xterm.Terminal; session: TerminalSession | null; error: string | null; listeners: Set<() => void>};
 const entries = new Map<string, Entry>();
+const keyOf = (threadId: string, kind: TerminalKind) => `${kind}:${threadId}`;
+// A command to type into a terminal as soon as its session opens.
+const typeahead = new Map<string, string>();
 
-const ensure = (backend: Backend, threadId: string, cols: number, rows: number): Entry => {
-	const existing = entries.get(threadId);
+const ensure = (backend: Backend, threadId: string, kind: TerminalKind, cols: number, rows: number): Entry => {
+	const key = keyOf(threadId, kind);
+	const existing = entries.get(key);
 	if (existing) return existing;
 	const entry: Entry = {emulator: new xterm.Terminal({cols, rows, scrollback: 2000, allowProposedApi: true}), session: null, error: null, listeners: new Set()};
-	entries.set(threadId, entry);
+	entries.set(key, entry);
 	const notify = () => entry.listeners.forEach(fn => fn());
-	backend.openTerminal(threadId, cols, rows).then(
+	backend.openTerminal(threadId, kind, cols, rows).then(
 		session => {
 			entry.session = session;
 			session.onData(data => entry.emulator.write(data, notify));
+			const queued = typeahead.get(key);
+			if (queued) {
+				typeahead.delete(key);
+				session.write(queued);
+			}
 			notify();
 		},
 		(error: Error) => {
@@ -38,14 +49,27 @@ const ensure = (backend: Backend, threadId: string, cols: number, rows: number):
 	return entry;
 };
 
+// Sets up a fresh feedback terminal for the thread that runs `command` when
+// the pane opens it, replacing any earlier one.
+export const startFeedbackTerminal = (threadId: string, command: string) => {
+	const key = keyOf(threadId, 'feedback');
+	const old = entries.get(key);
+	if (old) {
+		old.session?.close();
+		old.emulator.dispose();
+		entries.delete(key);
+	}
+	typeahead.set(key, `${command}\r`);
+};
+
 // The wheel over the pane does what it would in a real terminal: a program
 // that asked for mouse reports (less, vim, htop) gets the wheel as reports; a
 // full-screen program that didn't gets ↑/↓, as Terminal.app and Alacritty do
 // on their alternate screen; otherwise the pane's scrollback moves.
 // `x` and `y` are the cell under the pointer within the pane's shell rows.
-export const wheelTerminal = (threadId: string, delta: 1 | -1, x: number, y: number) => {
-	const entry = entries.get(threadId);
-	if (!entry) throw new Error(`wheelTerminal: no terminal for thread ${threadId}`);
+export const wheelTerminal = (threadId: string, kind: TerminalKind, delta: 1 | -1, x: number, y: number) => {
+	const entry = entries.get(keyOf(threadId, kind));
+	if (!entry) throw new Error(`wheelTerminal: no ${kind} terminal for thread ${threadId}`);
 	const {emulator, session} = entry;
 	if (emulator.modes.mouseTrackingMode !== 'none') {
 		session?.write(`\u001b[<${delta < 0 ? 64 : 65};${x + 1};${y + 1}M`);
@@ -119,6 +143,7 @@ const bytesFor = (input: string, key: Key, appCursor: boolean): string => {
 
 export const TerminalPane = ({
 	threadId,
+	kind,
 	label,
 	width,
 	height,
@@ -126,6 +151,7 @@ export const TerminalPane = ({
 	onGlobal,
 }: {
 	threadId: string;
+	kind: TerminalKind;
 	label: string;
 	width: number;
 	height: number;
@@ -137,7 +163,8 @@ export const TerminalPane = ({
 	const backend = useBackend();
 	const cols = Math.max(10, width);
 	const rows = Math.max(2, height - 1);
-	const [entry] = useState(() => ensure(backend, threadId, cols, rows));
+	// Looked up on every render, so a fresh feedback terminal replaces the old one.
+	const entry = ensure(backend, threadId, kind, cols, rows);
 	const [, redraw] = useReducer((x: number) => x + 1, 0);
 
 	useEffect(() => {
@@ -167,6 +194,7 @@ export const TerminalPane = ({
 		},
 		5,
 		focused,
+		true,
 	);
 
 	const title = copy.terminal.title(label);

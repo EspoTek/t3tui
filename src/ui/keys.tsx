@@ -10,16 +10,16 @@ import type {Key} from 'ink';
 
 export type Handler = (input: string, key: Key) => void;
 
-type Bus = {register: (h: Handler, priority: number) => () => void};
+type Bus = {register: (h: Handler, priority: number, ctrlC: boolean) => () => void};
 
 export const KeyBusContext = createContext<Bus | null>(null);
 
 export const createBus = () => {
-	const entries: {h: Handler; priority: number; seq: number}[] = [];
+	const entries: {h: Handler; priority: number; seq: number; ctrlC: boolean}[] = [];
 	let seq = 0;
 	const bus: Bus = {
-		register: (h, priority) => {
-			const entry = {h, priority, seq: seq++};
+		register: (h, priority, ctrlC) => {
+			const entry = {h, priority, seq: seq++, ctrlC};
 			entries.push(entry);
 			return () => {
 				const i = entries.indexOf(entry);
@@ -27,23 +27,26 @@ export const createBus = () => {
 			};
 		},
 	};
-	const dispatch: Handler = (input, key) => {
+	// Ctrl+C quits t3tui wherever you are, except in a handler that takes it
+	// for itself (the terminal pane, which passes it to the shell).
+	const dispatch = (input: string, key: Key, quit: () => void) => {
 		let top: (typeof entries)[number] | undefined;
 		for (const e of entries) if (!top || e.priority > top.priority || (e.priority === top.priority && e.seq > top.seq)) top = e;
+		if (isCtrl(input, key, 'c') && !top?.ctrlC) return quit();
 		top?.h(input, key);
 	};
 	return {bus, dispatch};
 };
 
-export const useKeys = (handler: Handler, priority = 0, active = true) => {
+export const useKeys = (handler: Handler, priority = 0, active = true, ctrlC = false) => {
 	const bus = useContext(KeyBusContext);
 	if (!bus) throw new Error('useKeys used outside the key bus provider');
 	const ref = useRef(handler);
 	ref.current = handler;
 	useEffect(() => {
 		if (!active) return;
-		return bus.register((i, k) => ref.current(i, k), priority);
-	}, [bus, active, priority]);
+		return bus.register((i, k) => ref.current(i, k), priority, ctrlC);
+	}, [bus, active, priority, ctrlC]);
 };
 
 // A ticking counter for spinners and fake progress. Only runs while mounted.

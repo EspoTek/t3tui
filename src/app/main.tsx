@@ -5,7 +5,7 @@ import {appendFileSync, mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {useMemo} from 'react';
-import {Box, Text, render, useInput, useWindowSize, type Instance} from 'ink';
+import {Box, Text, render, useApp, useInput, useWindowSize, type Instance} from 'ink';
 import {KeyBusContext, createBus} from '../ui/keys.tsx';
 import {BackendContext} from '../ui/backend.tsx';
 import {Workspace} from '../ui/Workspace.tsx';
@@ -33,7 +33,8 @@ the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
 const App = ({backend}: {backend: Backend}) => {
 	const {columns, rows} = useWindowSize();
 	const {bus, dispatch} = useMemo(createBus, []);
-	useInput((input, key) => dispatch(input, key));
+	const {exit} = useApp();
+	useInput((input, key) => dispatch(input, key, exit));
 	if (columns < MIN_COLS || rows < MIN_ROWS) {
 		return (
 			<Box width={columns} height={rows} justifyContent="center" alignItems="center">
@@ -108,7 +109,7 @@ try {
 process.stdout.write(ENABLE_MOUSE);
 process.on('exit', () => process.stdout.write(DISABLE_MOUSE));
 
-app = render(<App backend={backend} />, {alternateScreen: true, incrementalRendering: true, stdin: mouseStdin(process.stdin)});
+app = render(<App backend={backend} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin)});
 // An error thrown while drawing ends the app through Ink, which has left the
 // alternate screen by the time this runs.
 app.waitUntilExit().then(() => (crashed ? report(crashed) : process.exit(0)), report);

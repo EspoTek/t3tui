@@ -10,7 +10,7 @@ import {Header, Transcript, WorkingLine} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, QuestionPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
-import {TerminalPane, wheelTerminal} from './Terminal.tsx';
+import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onWheel, type Wheel} from './mouse.ts';
 import {EffortDialog, ImportDialog, ModelDialog, NewProjectDialog, NewThreadDialog, ResumeDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
 import {MOD, pad, sectionOf} from './ui.tsx';
@@ -46,7 +46,8 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const [sidebarOpen, setSidebarOpen] = useState(W >= SIDEBAR_AUTO_WIDTH);
 	// ⌘B or ←: shows and focuses the thread list; ⌘B again while focused hides it.
 	const [sidebarFocused, setSidebarFocused] = useState(false);
-	const [term, setTerm] = useState({open: false, focused: false});
+	// feedback: the thread whose /feedback terminal the pane shows instead of its shell.
+	const [term, setTerm] = useState<{open: boolean; focused: boolean; feedback: string | null}>({open: false, focused: false, feedback: null});
 	const [expanded, setExpanded] = useState(false);
 	// The conversation's scroll position (see Transcript): null follows the newest lines.
 	const [scroll, setScroll] = useState<number | null>(null);
@@ -149,8 +150,21 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	};
 	const toggleTerminal = () => {
 		if (!current) return;
-		setTerm(t => (!t.open ? {open: true, focused: true} : t.focused ? {open: false, focused: false} : {open: true, focused: true}));
+		setTerm(t => (!t.open ? {open: true, focused: true, feedback: null} : t.focused ? {open: false, focused: false, feedback: null} : {...t, focused: true}));
 	};
+	// Claude Code's own /feedback, run on a copy of the thread's Claude session
+	// (--fork-session leaves the original alone) in the terminal on the
+	// thread's machine, so the report carries the real transcript and goes out
+	// under that machine's Claude login. Leaving Claude Code closes the terminal.
+	const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+	const feedback = (t: Thread, description: string) =>
+		act(
+			backend.claudeSession(t.id).then(({sessionId, cwd}) => {
+				startFeedbackTerminal(t.id, `cd ${quote(cwd)} && exec claude --resume ${sessionId} --fork-session ${quote(`/feedback ${description}`.trim())}`);
+				setTerm({open: true, focused: true, feedback: t.id});
+				showToast(copy.feedback.opened);
+			}),
+		);
 	const focusSidebar = () => {
 		setSidebarOpen(true);
 		setSidebarFocused(true);
@@ -173,14 +187,19 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			? backend.agentCommands(current.machineId, current.providerInstanceId, current.cwd)
 			: [];
 	// Only one of each opposite pair applies to the thread on screen.
-	const hiddenCommands = new Set([current?.shelved ? '/shelve' : '/unshelve', current?.status === 'settled' ? '/settle' : '/unsettle']);
+	const hiddenCommands = new Set([
+		current?.shelved ? '/shelve' : '/unshelve',
+		current?.status === 'settled' ? '/settle' : '/unsettle',
+		// Feedback goes to Anthropic, about a Claude thread.
+		...(draft || current?.provider !== 'claude' ? ['/feedback'] : []),
+	]);
 	const slashItems = typing ? slashMatches(composer.value, agentCommands, hiddenCommands) : [];
 
 	const startDraft = (project: Project, worktree: boolean, from: Thread | null) => {
 		const model = (from && snap.models.find(m => m.name === from.model && m.provider === from.provider)) ?? snap.models[0];
 		if (!model) return showToast('T3 offers no models to start a thread with', c.err);
 		setDraft({project, model, effort: from?.effort ?? null, worktree, mode: from?.mode ?? 'auto'});
-		setTerm({open: false, focused: false});
+		setTerm({open: false, focused: false, feedback: null});
 		showToast(copy.newThread.ready(project.name));
 	};
 
@@ -226,6 +245,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			case '/stop':
 				if (current) act(backend.stop(current.id).then(() => showToast(copy.toasts.stopped)));
 				return;
+			case '/feedback':
+				if (current) feedback(current, '');
+				return;
 			case '/fork':
 				if (current)
 					act(
@@ -254,6 +276,10 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		const rest = text.trim().slice(name.length).trim();
 		if (name === '/rename' && rest && current) {
 			act(backend.rename(current.id, rest).then(() => showToast(copy.toasts.renamed(rest))));
+			return;
+		}
+		if (name === '/feedback' && rest && current?.provider === 'claude' && !draft) {
+			feedback(current, rest);
 			return;
 		}
 		const own = copy.slash.commands.find(cmd => cmd.name === name);
@@ -393,6 +419,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
 	const mainW = sidebarOpen ? W - sideW - 1 : W;
+	const termKind = term.feedback && term.feedback === current?.id ? 'feedback' : 'shell';
 	const termH = term.open && current ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
 	const working = !draft && current?.status === 'working';
@@ -409,7 +436,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		}
 		if (term.open && current && w.y >= colH && w.y < colH + termH) {
 			// The pane's first row is its title; the shell starts below it.
-			if (w.y > colH) wheelTerminal(current.id, w.delta, w.x - (W - mainW), w.y - colH - 1);
+			if (w.y > colH) wheelTerminal(current.id, termKind, w.delta, w.x - (W - mainW), w.y - colH - 1);
 			return;
 		}
 		if (current && !draft) scrollBy(w.delta * WHEEL_LINES);
@@ -669,7 +696,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 						{bottom}
 					</Box>
 					{term.open && current ? (
-						<TerminalPane key={current.id} threadId={current.id} label={`${current.machineName}  ${current.cwd}`} width={mainW} height={termH} focused={term.focused && !dialog} onGlobal={globalChord} />
+						<TerminalPane key={current.id} threadId={current.id} kind={termKind} label={`${current.machineName}  ${current.cwd}`} width={mainW} height={termH} focused={term.focused && !dialog} onGlobal={globalChord} />
 					) : null}
 				</Box>
 			</Box>

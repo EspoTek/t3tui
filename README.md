@@ -8,7 +8,6 @@ t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code 
 
 - Node 22 or newer.
 - A running T3 Code server on this Mac: the T3 Code desktop app, `t3 serve`, or the background service from `t3 up`.
-- [Alacritty](https://alacritty.org/) if you want the macOS Dock app.
 - `uv` and Google Chrome only if you want to run the screenshot tool.
 
 ## Install and run
@@ -17,9 +16,9 @@ t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code 
 ./scripts/install.sh
 ```
 
-The installer runs `npm install`, links `~/.local/bin/t3tui` (make sure `~/.local/bin` is on your `PATH`), and on a Mac with Alacritty builds `~/Applications/t3tui.app`, which you can drag to the Dock.
+The installer runs `npm install`, links `~/.local/bin/t3tui` (make sure `~/.local/bin` is on your `PATH`), and on a Mac builds `~/Applications/t3tui.app`, which you can drag to the Dock.
 
-Start it from a terminal with `t3tui`, or open `~/Applications/t3tui.app`. Shortcuts use `⌘` in the Dock app (an Alacritty window) and `⌥` in Terminal.app (with **Use Option as Meta key** enabled in your profile) and over SSH; t3tui shows the matching symbol automatically.
+Start it from a terminal with `t3tui`, or double-click `~/Applications/t3tui.app`. The app bundles its own terminal ([Alacritty](https://alacritty.org/) 0.17.0, Apache 2.0, downloaded from the official release and checked against a pinned checksum), so you don't need one installed separately. It starts t3tui through your login shell, so it finds the same `node`, `t3` and `claude` as your own terminal. Shortcuts use `⌘` in the app and `⌥` in Terminal.app (with **Use Option as Meta key** enabled in your profile) and over SSH; t3tui shows the matching symbol automatically.
 
 ## Connecting other machines
 
@@ -52,7 +51,11 @@ In Terminal.app and over SSH, use `⌥` in place of `⌘`.
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | `PgUp` / `PgDn` | Scroll the conversation |
 
-The mouse wheel is captured, so selecting text needs `Shift`-drag in the Dock app (Alacritty) and `Fn`-drag in Terminal.app.
+The mouse wheel is captured, so selecting text needs `Shift`-drag in the app and `Fn`-drag in Terminal.app.
+
+`Ctrl C` quits t3tui, except in the terminal pane, where it goes to the shell.
+
+`/feedback` (in a Claude thread) opens Claude Code's own feedback form in a new terminal on the thread's machine, which sends your report and the real transcript to Anthropic under that machine's Claude login. It runs `claude --resume <session> --fork-session`, so the thread's session stays untouched (Claude Code may ask whether you trust the folder first). Press `Ctrl C` twice when you're done to leave Claude Code and close the terminal.
 
 Starting a new thread (`⌘N`) asks where it runs: a repo, **No project** (T3's scratch area) or **New project…**, in a new worktree or the project folder (`Tab` switches). It starts with the current thread's model and effort, which `/model` and `/effort` change before you send; the thread itself is created when you send its first message.
 

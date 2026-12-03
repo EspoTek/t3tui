@@ -1,4 +1,5 @@
-# Alacritty config for the t3tui Dock app.
+# Window settings for t3tui.app, the Alacritty terminal it carries (see
+# dock/build-app.sh, which also chooses what runs in the window).
 #
 # t3tui's shortcuts are Option (Meta) keys, which is what Terminal.app sends
 # when its profile has "Use Option as Meta key" on, and what works over SSH.
@@ -11,12 +12,6 @@
 [env]
 # Lets t3tui label its shortcuts with ⌘ instead of ⌥.
 T3TUI_DOCK = "1"
-
-[terminal.shell]
-# If t3tui stops with an error, the window stays open showing it instead of
-# closing, until you press Enter.
-program = "/bin/zsh"
-args = ["-lc", "t3tui || { print; print -n \"t3tui stopped with an error (above). Press Enter to close this window.\"; read -r; }"]
 
 [scrolling]
 # One mouse report per notch of the wheel; t3tui moves three lines for each.

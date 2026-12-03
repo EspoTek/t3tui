@@ -82,6 +82,9 @@ type Projection = {
 	checkpoints: {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number}[];
 	runtimeRequests: {id: string; status: string}[];
 	visibleTurnItems: {item: TurnItem}[];
+	// The agent conversations behind the thread; one handed between agents has
+	// several. For Claude, nativeId is the Claude Code session id.
+	providerThreads: {driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null}[];
 };
 type ServerProvider = {
 	instanceId: string;
@@ -567,6 +570,13 @@ export const createT3Backend = (): Backend => {
 		if (!t) throw new Error(`No thread ${threadId}`);
 		return t;
 	};
+	// Where the thread's agent works, and where its terminal opens.
+	const threadFolder = (threadId: string): string => {
+		const t = shellThread(threadId);
+		const cwd = t.worktreePath ?? envOfThread(threadId).projects.get(t.projectId)?.workspaceRoot;
+		if (!cwd) throw new Error(`Thread ${threadId} has no worktree and its project ${t.projectId} has no folder`);
+		return cwd;
+	};
 	const dispatch = async (env: Env, command: Record<string, unknown>) => {
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
 		await env.conn.call('orchestration.dispatchCommand', {commandId: randomUUID(), ...command});
@@ -728,6 +738,16 @@ export const createT3Backend = (): Backend => {
 			return list.map(c => ({name: c.name, description: c.description ?? '', hint: c.input?.hint ?? null}));
 		},
 		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
+		claudeSession: async threadId => {
+			const env = envOfThread(threadId);
+			if (!env.conn) throw new Error(`${env.label} is not connected`);
+			const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
+			const p = 'projection' in r ? r.projection : r;
+			// The Claude session the conversation reached last.
+			const latest = p.providerThreads.filter(pt => pt.driver === 'claudeAgent' && pt.nativeThreadRef).sort((a, b) => b.lastRunOrdinal - a.lastRunOrdinal)[0];
+			if (!latest) throw new Error("This thread hasn't started a Claude Code session yet, so there is nothing to send feedback about");
+			return {sessionId: latest.nativeThreadRef!.nativeId, cwd: threadFolder(threadId)};
+		},
 		fork: async threadId => {
 			const targetThreadId = randomUUID();
 			const t = shellThread(threadId);
@@ -873,14 +893,14 @@ export const createT3Backend = (): Backend => {
 			}
 			return result;
 		},
-		openTerminal: async (threadId, cols, rows) => {
+		openTerminal: async (threadId, kind, cols, rows) => {
 			const env = envOfThread(threadId);
 			if (!env.conn) throw new Error(`${env.label} is not connected`);
 			const t = shellThread(threadId);
-			const project = env.projects.get(t.projectId);
-			const cwd = t.worktreePath ?? project?.workspaceRoot;
-			if (!cwd) throw new Error('This thread has no folder to open a terminal in');
-			const terminalId = `t3tui-${threadId}`.slice(0, 128);
+			const cwd = threadFolder(threadId);
+			const terminalId = (kind === 'shell' ? `t3tui-${threadId}` : `t3tui-feedback-${threadId}`).slice(0, 128);
+			// Feedback starts in a new shell each time; closing one that isn't open is a no-op.
+			if (kind === 'feedback') await env.conn.call('terminal.close', {threadId, terminalId});
 			await env.conn.call('terminal.open', {threadId, terminalId, cwd, ...(t.worktreePath ? {worktreePath: t.worktreePath} : {}), cols, rows});
 			const listeners = new Set<(d: string) => void>();
 			const cancel = env.conn.stream('terminal.attach', {threadId, terminalId, cols, rows, restartIfNotRunning: true}, values => {

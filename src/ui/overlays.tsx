@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ImportPlan, ModelChoice, Msg, Project, SearchHit, Snapshot, Thread} from './model.ts';
+import type {ImportPlan, ImportResult, ModelChoice, Msg, Project, SearchHit, Snapshot, Thread} from './model.ts';
 import {ago, elapsed, useBackend} from './backend.tsx';
 import {useKeys, useTick} from './keys.tsx';
 import {navOrder} from './Sidebar.tsx';
@@ -484,15 +484,46 @@ export const ImportScan = ({area, onClose}: {area: Area; onClose: () => void}) =
 	const tick = useTick(120);
 	const [plan, setPlan] = useState<ImportPlan | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const [stage, setStage] = useState<'preview' | 'applying' | 'done'>('preview');
+	const [result, setResult] = useState<ImportResult | null>(null);
 	useEffect(() => {
 		backend.planImport().then(setPlan, (e: Error) => setError(e.message));
 	}, [backend]);
+	// Nothing is imported until you press Enter on the preview.
+	const work = (plan ?? []).some(m => m.add.length || m.attach.length);
 	useKeys((_input, key) => {
-		if (key.escape || key.return) onClose();
+		if (stage === 'applying') return;
+		if (key.escape || (key.return && (stage === 'done' || !work || !plan))) return onClose();
+		if (key.return && plan) {
+			setStage('applying');
+			backend.applyImport(plan).then(
+				r => {
+					setResult(r);
+					setStage('done');
+				},
+				(e: Error) => {
+					setError(e.message);
+					setStage('done');
+				},
+			);
+		}
 	}, POPUP);
 	const width = Math.min(110, area.width - 4);
+	const footer = stage === 'preview' && work ? copy.importScan.footerApply : stage === 'applying' ? copy.importScan.applying : copy.importScan.footer;
+	if (stage === 'done' && result) {
+		return (
+			<Panel width={width} height={Math.min(area.height - 4, 6 + result.problems.length)} areaWidth={area.width} areaHeight={area.height} title={copy.importScan.titleDone} footer={copy.importScan.footer}>
+				<Text color={c.ok}>{copy.importScan.done(result.added, result.attached)}</Text>
+				{result.problems.map(p => (
+					<Text key={p} color={c.err} wrap="truncate-end">
+						{'  ' + p}
+					</Text>
+				))}
+			</Panel>
+		);
+	}
 	return (
-		<Panel width={width} height={area.height - 4} areaWidth={area.width} areaHeight={area.height} title={copy.importScan.title} footer={copy.importScan.footer}>
+		<Panel width={width} height={area.height - 4} areaWidth={area.width} areaHeight={area.height} title={copy.importScan.title} footer={footer}>
 			{error ? <Text color={c.err}>{error}</Text> : null}
 			{!plan && !error ? <Text color={c.working}>{g.spinner[tick % g.spinner.length]} {copy.importScan.scanning}</Text> : null}
 			{(plan ?? []).map(m => (

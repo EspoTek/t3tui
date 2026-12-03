@@ -87,5 +87,5 @@ Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile
 ## Not done yet
 
 - Other machines must be set up with `t3tui link` before t3tui can connect to them.
-- The `~/git` import (`/import`) is a dry run only: it lists what would be added and changes nothing, because applying the import is not built yet.
+- The `~/git` import (`/import`) shows what it would add and imports only when you press Enter. Worktrees on other machines can't be attached automatically, because their parent repo can't be read through T3.
 - New projects can only be created on this Mac.

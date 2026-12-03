@@ -75,13 +75,16 @@ export type ModelChoice = {provider: Provider; providerInstanceId: string; id: s
 export type ImportPlan = {
 	machineId: string;
 	machineName: string;
-	add: {name: string; path: string}[];
-	attach: {path: string; parent: string}[];
+	// `abs` paths are what T3 is given; `path`/`parent` are for display.
+	add: {name: string; path: string; abs: string}[];
+	attach: {path: string; abs: string; parent: string; parentAbs: string | null}[];
 	skipped: {name: string; why: string}[];
 	known: number;
 }[];
 
 // A new thread is created by its first message, so nothing empty is left behind.
+export type ImportResult = {added: number; attached: number; problems: string[]};
+
 export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; text: string};
 export type NewProject = {machineId: string; name: string; privateRepo: boolean};
 
@@ -123,5 +126,6 @@ export type Backend = {
 	createProject: (p: NewProject) => Promise<Project>;
 	search: (query: string) => Promise<SearchHit[]>;
 	planImport: () => Promise<ImportPlan>;
+	applyImport: (plan: ImportPlan) => Promise<ImportResult>;
 	openTerminal: (threadId: string, cols: number, rows: number) => Promise<TerminalSession>;
 };

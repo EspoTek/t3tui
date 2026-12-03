@@ -17,6 +17,7 @@ import type {
 	Approval,
 	Backend,
 	ImportPlan,
+	ImportResult,
 	Machine,
 	ModelChoice,
 	Msg,
@@ -62,7 +63,7 @@ type ShellThread = {
 	updatedAt: string;
 	lineage?: {parentThreadId: string | null};
 };
-type ShellProject = {id: string; title: string; workspaceRoot: string; archivedAt?: string | null; updatedAt: string};
+type ShellProject = {id: string; title: string; workspaceRoot: string; archivedAt?: string | null; updatedAt: string; trackedFolders?: {path: string; name: string; discovered?: boolean}[]};
 type ShellItem =
 	| {kind: 'snapshot'; snapshot: {threads: ShellThread[]; projects: ShellProject[]}}
 	| {kind: 'synchronized'}
@@ -590,8 +591,8 @@ export const createT3Backend = (): Backend => {
 				if (!inside.entries.some(x => x.name === '.git')) return plan.skipped.push({name: e.name, why: 'not a git repo'});
 				if (known.has(e.fullPath)) return plan.known++;
 				const gitDir = await browse(`${e.fullPath}/.git/`).catch(() => null);
-				if (gitDir) plan.add.push({name: e.name, path: `~/git/${e.name}`});
-				else plan.attach.push({path: `~/git/${e.name}`, parent: '(its repo)'});
+				if (gitDir) plan.add.push({name: e.name, path: `~/git/${e.name}`, abs: e.fullPath});
+				else plan.attach.push({path: `~/git/${e.name}`, abs: e.fullPath, parent: '(its repo, not visible from here)', parentAbs: null});
 			}),
 		);
 		plan.add.sort((a, b) => a.name.localeCompare(b.name));
@@ -739,11 +740,56 @@ export const createT3Backend = (): Backend => {
 					// A worktree: its .git file points into the parent repo's .git/worktrees.
 					const gitdir = /gitdir:\s*(.+)/.exec(readFileSync(dotGit, 'utf8'))?.[1]?.trim();
 					const parent = gitdir ? resolve(gitdir.replace(/\/\.git\/worktrees\/[^/]+$/, '')) : null;
-					plan.attach.push({path: path.replace(homedir(), '~'), parent: parent ? parent.replace(homedir(), '~') : '(unknown repo)'});
-				} else plan.add.push({name, path: path.replace(homedir(), '~')});
+					plan.attach.push({path: path.replace(homedir(), '~'), abs: path, parent: parent ? parent.replace(homedir(), '~') : '(unknown repo)', parentAbs: parent});
+				} else plan.add.push({name, path: path.replace(homedir(), '~'), abs: path});
 			}
 			const others = await Promise.all([...envs.values()].filter(e => !e.local).map(e => (e.conn && e.state.state === 'ready' ? planRemote(e) : {machineId: e.id, machineName: e.label, add: [], attach: [], skipped: [{name: '~/git', why: 'machine not connected'}], known: 0})));
 			return [plan, ...others];
+		},
+		// Carries out a plan the user has seen: each repo becomes a project, and
+		// each worktree is added to its repo's project as a tracked folder.
+		applyImport: async plan => {
+			const result: ImportResult = {added: 0, attached: 0, problems: []};
+			for (const m of plan) {
+				const env = envs.get(m.machineId);
+				if (!env?.conn || env.state.state !== 'ready') {
+					if (m.add.length || m.attach.length) result.problems.push(`${m.machineName}: not connected`);
+					continue;
+				}
+				const created = new Map<string, string>();
+				for (const a of m.add) {
+					const projectId = randomUUID();
+					try {
+						await env.conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: a.name, workspaceRoot: a.abs});
+						created.set(resolve(a.abs), projectId);
+						result.added++;
+					} catch (e) {
+						result.problems.push(`${m.machineName} ${a.name}: ${(e as Error).message}`);
+					}
+				}
+				for (const w of m.attach) {
+					const name = w.abs.split('/').pop()!;
+					if (!w.parentAbs) {
+						result.problems.push(`${m.machineName} ${name}: its repo couldn't be identified, so it wasn't attached`);
+						continue;
+					}
+					const parent = [...env.projects.values()].find(p => resolve(p.workspaceRoot) === resolve(w.parentAbs!));
+					const parentId = parent?.id ?? created.get(resolve(w.parentAbs));
+					if (!parentId) {
+						result.problems.push(`${m.machineName} ${name}: its repo ${w.parent} isn't a T3 project, so it wasn't attached`);
+						continue;
+					}
+					// trackedFolders replaces the whole list; folders T3 discovered itself are its own to keep.
+					const kept = (parent?.trackedFolders ?? []).filter(f => !f.discovered).map(f => ({path: f.path, name: f.name}));
+					try {
+						await env.conn.call('projects.mutate', {type: 'project.update', commandId: randomUUID(), projectId: parentId, trackedFolders: [...kept, {path: w.abs, name}]});
+						result.attached++;
+					} catch (e) {
+						result.problems.push(`${m.machineName} ${name}: ${(e as Error).message}`);
+					}
+				}
+			}
+			return result;
 		},
 		openTerminal: async (threadId, cols, rows) => {
 			const env = envOfThread(threadId);

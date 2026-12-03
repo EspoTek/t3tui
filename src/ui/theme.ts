@@ -1,35 +1,43 @@
-// Colours are the terminal's own: the default foreground for ordinary text
-// and the 16 named ANSI colours for everything else, so whatever profile the
-// terminal uses (Homebrew's green on black, Basic's black on white, any
-// custom palette) recolours the whole UI. Nothing paints a background, which
-// also keeps translucent windows translucent. Selection follows Claude Code's
-// menus: a pointer and the accent colour, no highlight bar. Only the
-// normal-intensity colours are used: the bright ones wash out on light profiles. The only fixed
-// colours are the ones statusline.sh itself uses (its ▌ block, the hash
-// colours and the band), so the native statusline matches the script.
+// Claude Code's dark theme, copied from what Claude Code 2.1 draws (captured
+// from the real thing in a terminal emulator). Ordinary text uses the
+// terminal's default foreground, as Claude Code's does, so the terminal
+// profile still sets the main text colour. Each colour here is the true colour
+// Claude Code sends where the terminal supports it; in a 256-colour terminal
+// such as Terminal.app it rounds to exactly the palette entry Claude Code uses
+// there (noted beside each one).
 
 export const c = {
-	accent: 'cyan',
 	text: undefined, // the terminal's default foreground
-	muted: 'gray', // ANSI bright black, as statusline.sh uses for its labels
-	faint: 'gray',
-	rule: 'gray',
-	attention: 'yellow',
-	working: 'cyan',
-	shelved: 'gray',
-	settled: 'green',
-	ok: 'green',
-	err: 'red',
-	warn: 'yellow',
-	add: 'green',
-	del: 'red',
-	model: 'magenta', // statusline.sh: 35
-	repo: 'cyan', // statusline.sh: bold 36
-	branch: 'green', // statusline.sh: bold 32
-	claude: 'yellow',
-	codex: 'cyan',
-	agy: 'green',
-	highlight: 'yellow',
+	claude: '#d77757', // 174: the spinner
+	shimmer: '#eb9f7f', // 216: the spinner's verb
+	muted: '#999999', // 246: secondary text everywhere
+	faint: '#999999',
+	subtle: '#505050', // 239: dashed dividers in prompts
+	rule: '#888888', // 244: the rules around the input
+	accent: '#b1b9f9', // 153: selection, dialog titles, inline code
+	userBg: '#373737', // 237: behind your messages
+	userText: '#ffffff', // 231
+	bullet: '#ffffff', // 231: the ⏺ before the agent's text
+	ok: '#4eba65', // 114: a tool that finished
+	err: '#ff6b80', // 204
+	warn: '#ffc107', // 220: notices; auto mode
+	attention: '#ffc107',
+	working: '#d77757',
+	shelved: '#999999',
+	settled: '#4eba65',
+	diffDel: '#dc5a5a', // 167: number and sign of a removed line
+	diffDelBg: '#3d0100', // 52
+	diffAdd: '#50c850', // 77
+	diffAddBg: '#022800', // 22
+	diffText: '#f8f8f2', // 231
+	acceptEdits: '#af87ff', // 147
+	plan: '#48968c', // 73
+	bypass: '#ff6b80', // 204
+	// statusline.sh's own ANSI colours, for the parts of t3tui that echo it.
+	model: 'magenta',
+	repo: 'cyan',
+	branch: 'green',
+	highlight: '#ffc107',
 } as const;
 
 // The statusline script's hash palette: a stable colour per session/worktree.
@@ -64,7 +72,9 @@ export const g = {
 	settled: '✓',
 	bullet: '⏺',
 	result: '⎿',
-	prompt: '>',
+	prompt: '❯',
+	edge: '▔',
+	dash: '╌',
 	model: '◆',
 	session: '✎',
 	worktree: '⌂',
@@ -73,9 +83,18 @@ export const g = {
 	empty: '░',
 	pr: '⇡',
 	check: '✓',
+	tick: '✔',
 	cross: '✗',
 	pending: '◌',
 	dot: '·',
 	arrow: '›',
+	play: '⏵⏵',
+	pause: '⏸',
+	search: '⌕',
+	caret: '▲',
+	// Claude Code's spinner: a star that grows and shrinks.
+	star: ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'],
+	done: '✻',
+	// The thread list's spinner.
 	spinner: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
 };

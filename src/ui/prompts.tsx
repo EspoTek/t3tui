@@ -2,14 +2,25 @@ import {useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Approval, Question} from './model.ts';
+import type {AgentCommand, Approval, Question} from './model.ts';
 import {useKeys} from './keys.tsx';
-import {pad, trunc} from './ui.tsx';
+import {trunc, wrapText} from './ui.tsx';
 
 const INLINE = 5;
 
-// Keys a prompt doesn't use (⌘K, ⌘S, shift+arrows…) go back to the workspace
-// through onOther, so a waiting thread never traps you.
+// Approvals and questions take the place of the input, laid out like Claude
+// Code's permission prompts: a rule in the accent colour, a bold title, what
+// is being asked, numbered options. Keys a prompt doesn't use (⌘K, ⌘S,
+// shift+arrows…) go back to the workspace through onOther, so a waiting
+// thread never traps you.
+
+const Option = ({selected, n, label, width}: {selected: boolean; n: number; label: string; width: number}) => (
+	<Text wrap="truncate-end">
+		<Text color={c.accent}>{selected ? ` ${g.prompt} ` : '   '}</Text>
+		<Text color={c.muted}>{`${n}. `}</Text>
+		<Text color={selected ? c.accent : undefined}>{trunc(label, width - 7)}</Text>
+	</Text>
+);
 
 export const ApprovalPrompt = ({
 	approval,
@@ -25,10 +36,12 @@ export const ApprovalPrompt = ({
 	onOther: (input: string, key: Key) => boolean;
 }) => {
 	const [sel, setSel] = useState(0);
-	const options = copy.approval.options();
+	const options = copy.approval.options;
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
+			// Esc is "No", as in Claude Code.
+			if (key.escape) return onAnswer(2);
 			if (key.upArrow) return setSel(s => Math.max(0, s - 1));
 			if (key.downArrow) return setSel(s => Math.min(options.length - 1, s + 1));
 			if (/^[123]$/.test(input)) return onAnswer((Number(input) - 1) as 0 | 1 | 2);
@@ -37,32 +50,35 @@ export const ApprovalPrompt = ({
 		INLINE,
 		active,
 	);
+	const title = copy.approval.titles[approval.tool] ?? copy.approval.titleOther;
 	return (
-		<Box width={width} flexShrink={0} borderStyle="round" borderColor={active ? c.attention : c.rule} flexDirection="column" paddingX={1}>
-			<Text color={c.attention} bold>
-				{copy.approval.title}
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Text color={c.accent}>{'─'.repeat(width)}</Text>
+			<Text color={c.accent} bold>
+				{` ${title}`}
 			</Text>
-			<Box paddingX={2} flexDirection="column" marginTop={1}>
-				<Text bold wrap="truncate-end">
-					{trunc(approval.command, width - 8)}
-				</Text>
-				{approval.reason ? <Text color={c.muted}>{trunc(approval.reason, width - 8)}</Text> : null}
-				{approval.cwd ? <Text color={c.faint}>in {trunc(approval.cwd, width - 11)}</Text> : null}
-			</Box>
-			<Text> </Text>
+			{approval.reason ? <Text color={c.muted}>{` ${trunc(approval.reason, width - 2)}`}</Text> : null}
+			{/* What is asked for, between dashed rules, as Claude Code shows the command. */}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{wrapText(approval.command, width - 2)
+				.slice(0, 6)
+				.map((l, i) => (
+					<Text key={i}>{` ${l}`}</Text>
+				))}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			<Text>{` ${copy.approval.question}`}</Text>
 			{options.map((o, i) => (
-				<Text key={o} color={i === sel ? c.accent : c.text}>
-					{i === sel ? `${g.arrow} ` : '  '}
-					{i + 1}. {o}
-				</Text>
+				<Option key={o} selected={i === sel} n={i + 1} label={o} width={width} />
 			))}
+			<Box marginTop={1}>
+				<Text color={c.muted}>{` ${copy.approval.footer}`}</Text>
+			</Box>
 		</Box>
 	);
 };
-export const approvalHeight = (a: Approval) => 9 + (a.reason ? 1 : 0) + (a.cwd ? 1 : 0);
 
 // A request can hold several questions: they're asked one after another and
-// sent together. "Other" hands the answer to the composer.
+// sent together. The last option hands the answer to the input.
 export const QuestionPrompt = ({
 	question,
 	width,
@@ -104,62 +120,105 @@ export const QuestionPrompt = ({
 		active,
 	);
 	return (
-		<Box width={width} flexShrink={0} borderStyle="round" borderColor={active ? c.attention : c.rule} flexDirection="column" paddingX={1}>
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Text color={c.accent}>{'─'.repeat(width)}</Text>
 			<Text wrap="truncate-end">
-				{item.header ? (
-					<Text color={c.attention} inverse>
-						{` ${item.header} `}
-					</Text>
-				) : null}
-				<Text bold>
-					{item.header ? '  ' : ''}
-					{item.question}
+				<Text color={c.accent} bold>
+					{` ${item.header || item.question}`}
 				</Text>
-				{question.items.length > 1 ? <Text color={c.faint}>{`  (${index + 1} of ${question.items.length})`}</Text> : null}
+				{question.items.length > 1 ? <Text color={c.muted}>{`  ${copy.question.of(index + 1, question.items.length)}`}</Text> : null}
 			</Text>
-			<Text> </Text>
-			{labels.map((label, i) => {
-				const desc = item.options[i]?.description;
-				return (
-					<Box key={label} flexDirection="column" flexShrink={0}>
-						<Text color={i === sel ? c.accent : c.text} bold={i === sel}>
-							{i === sel ? `${g.arrow} ` : '  '}
-							{i + 1}. {label}
-						</Text>
-						{desc ? <Text color={c.muted}>{'     ' + trunc(desc, width - 9)}</Text> : null}
-					</Box>
-				);
-			})}
+			{item.header ? (
+				<Box flexDirection="column" marginTop={1}>
+					{wrapText(item.question, width - 2).map((l, i) => (
+						<Text key={i}>{` ${l}`}</Text>
+					))}
+				</Box>
+			) : null}
+			<Box flexDirection="column" marginTop={1}>
+				{labels.map((label, i) => {
+					const desc = item.options[i]?.description;
+					return (
+						<Box key={label} flexDirection="column" flexShrink={0}>
+							<Option selected={i === sel} n={i + 1} label={label} width={width} />
+							{desc ? <Text color={c.muted}>{'      ' + trunc(desc, width - 7)}</Text> : null}
+						</Box>
+					);
+				})}
+			</Box>
+			<Box marginTop={1}>
+				<Text color={c.muted}>{` ${copy.question.footer}`}</Text>
+			</Box>
 		</Box>
 	);
 };
-export const questionHeight = (q: Question) => {
-	const item = q.items[0]!;
-	return 4 + item.options.length + item.options.filter(o => o.description).length + (item.allowCustom ? 1 : 0);
-};
 
-export type SlashCommand = (typeof copy.slash.commands)[number];
+// ---------------------------------------------------------------- slash commands
 
-export const slashMatches = (value: string): SlashCommand[] => {
+// t3tui's own commands first, then the agent's (its built-ins and skills, as
+// T3 lists them), without repeating a name t3tui handles itself.
+export type SlashItem = {name: string; description: string; agent: boolean};
+
+// `hidden` holds t3tui commands that don't apply right now (/unshelve on a
+// thread that isn't shelved, and so on).
+export const slashMatches = (value: string, agent: AgentCommand[], hidden: Set<string>): SlashItem[] => {
 	if (!value.startsWith('/') || value.includes(' ')) return [];
-	return copy.slash.commands.filter(cmd => cmd.name.startsWith(value) || (value.length > 1 && cmd.name.includes(value.slice(1))));
+	const own = copy.slash.commands.filter(cmd => !hidden.has(cmd.name)).map(cmd => ({...cmd, agent: false}));
+	const taken = new Set(own.map(cmd => cmd.name));
+	const all: SlashItem[] = [...own, ...agent.map(a => ({name: `/${a.name}`, description: a.description, agent: true})).filter(a => !taken.has(a.name))];
+	const q = value.slice(1).toLowerCase();
+	if (!q) return all;
+	const prefix = all.filter(cmd => cmd.name.slice(1).toLowerCase().startsWith(q));
+	const inside = all.filter(cmd => !prefix.includes(cmd) && cmd.name.toLowerCase().includes(q));
+	return [...prefix, ...inside];
 };
 
-// Listed under the composer like Claude Code's command menu.
-export const SlashMenu = ({items, sel, width, rows}: {items: SlashCommand[]; sel: number; width: number; rows: number}) => {
-	const start = Math.max(0, Math.min(sel - rows + 1, items.length - rows));
+// Rows the menu takes: each command is one line, or two when its description
+// wraps, up to `max` rows.
+const DESCRIPTION_LINES = 2;
+const menuLayout = (items: SlashItem[], width: number) => {
+	const nameWidth = Math.min(40, Math.max(16, ...items.slice(0, 40).map(i => i.name.length + 4)));
+	const descWidth = Math.max(10, width - 4 - nameWidth);
+	const lines = items.map(i => {
+		const wrapped = wrapText(i.description.replace(/\s+/g, ' '), descWidth);
+		if (wrapped.length <= DESCRIPTION_LINES) return wrapped;
+		const kept = wrapped.slice(0, DESCRIPTION_LINES);
+		kept[DESCRIPTION_LINES - 1] = trunc(kept[DESCRIPTION_LINES - 1]! + ' …', descWidth);
+		return kept;
+	});
+	return {nameWidth, lines};
+};
+
+// The run of items that fits in `max` rows and keeps the selection in view.
+const visibleItems = (lines: string[][], sel: number, max: number) => {
+	const rows = (i: number) => Math.max(1, lines[i]!.length);
+	let start = sel;
+	let used = rows(sel);
+	let end = sel + 1;
+	while (end < lines.length && used + rows(end) <= max) used += rows(end++);
+	while (start > 0 && used + rows(start - 1) <= max) used += rows(--start);
+	return Array.from({length: end - start}, (_, k) => start + k);
+};
+
+// Above the input, as Claude Code draws its command menu: the selected command
+// in the accent colour, the rest grey, descriptions in a second column.
+export const SlashMenu = ({items, sel, width, max}: {items: SlashItem[]; sel: number; width: number; max: number}) => {
+	const {nameWidth, lines} = menuLayout(items, width);
 	return (
-		<Box flexDirection="column" flexShrink={0} width={width} paddingX={1}>
-			{items.slice(start, start + rows).map((cmd, i) => {
-				const selected = start + i === sel;
+		<Box flexDirection="column" flexShrink={0} width={width}>
+			{visibleItems(lines, sel, max).map(i => {
+				const cmd = items[i]!;
+				const colour = i === sel ? c.accent : c.muted;
+				const desc = lines[i]!.length ? lines[i]! : [''];
 				return (
-					<Text key={cmd.name} wrap="truncate-end">
-						<Text color={selected ? c.accent : c.text} bold={selected}>
-							{pad(cmd.name, 12)}
-						</Text>
-						<Text color={selected ? c.text : c.muted}>{cmd.description}</Text>
-						{cmd.custom ? <Text color={c.faint}>{`  ${copy.slash.customTag}`}</Text> : null}
-					</Text>
+					<Box key={cmd.name} flexDirection="column" flexShrink={0}>
+						{desc.map((d, k) => (
+							<Text key={k} color={colour} wrap="truncate-end">
+								{k === 0 ? `  ${i === sel ? g.prompt : ' '} ${cmd.name.padEnd(nameWidth - 2)}` : ' '.repeat(nameWidth + 2)}
+								{d}
+							</Text>
+						))}
+					</Box>
 				);
 			})}
 		</Box>

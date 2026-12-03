@@ -31,25 +31,30 @@ In Terminal.app and over SSH, use `⌥` in place of `⌘`.
 
 | Key | Action |
 |---|---|
-| `⌘K` | Switch thread |
+| `⌘K` or `⌘F` | Find a thread (`/resume`): titles, projects and machines as you type, and message text from two letters on |
 | `⌘N` | Start a new thread |
+| `←` on empty input | Focus the thread list (`→` comes back) |
 | `Shift ↑` / `Shift ↓` | Previous or next thread |
 | `⌘S` | Shelve or unshelve the current thread |
-| `⌘B` | Show or hide the thread list |
+| `⌘B` | Focus the thread list, or hide it when it is focused |
 | `⌘T` | Show and focus the terminal, or hide it when focused (the shell keeps running) |
-| `⌘F` | Search every thread |
+| `⌘P` | Switch model (`/model`) |
 | `⌘U` | Show usage for every agent |
-| `⌘O` | Fold or unfold tool output |
-| `/` | Open slash commands |
-| `?` | Show shortcuts |
-| `Esc` | Interrupt the agent |
+| `⌘O` | Show or fold full tool output |
+| `Shift Tab` | Next mode: auto, manual, accept edits, plan, bypass permissions |
+| `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
+| `?` on empty input | Show shortcuts under the input |
+| `Esc` | Interrupt the agent (in a permission prompt, answers No) |
 | `Esc Esc` | Rewind to an earlier message, or clear what you typed |
 | `↑` on empty input | Recall your last message |
-| `^Z` | Restore deleted text (kept in memory only, never saved to disk) |
+| `Ctrl Z` | Restore deleted text (kept in memory only, never saved to disk) |
 | `\` then `Enter` | Insert a new line |
+| Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | `PgUp` / `PgDn` | Scroll the conversation |
 
-Starting a new thread (`⌘N`) asks for a project first—a repo, **No project** (T3's scratch area) or **New project…**—followed by model, effort and whether to work in a new worktree or the project folder; the thread itself is created when you send its first message.
+The mouse wheel is captured, so selecting text needs `Shift`-drag in the Dock app (Alacritty) and `Fn`-drag in Terminal.app.
+
+Starting a new thread (`⌘N`) asks where it runs: a repo, **No project** (T3's scratch area) or **New project…**, in a new worktree or the project folder (`Tab` switches). It starts with the current thread's model and effort, which `/model` and `/effort` change before you send; the thread itself is created when you send its first message.
 
 Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a worktree thread, whereas in a thread working in the project folder it moves only the conversation back because T3 only restores files in worktrees.
 
@@ -78,7 +83,7 @@ To capture scripted terminal screenshots as text, HTML and PNG, run `scripts/sho
 
 ```sh
 npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/run \
-  --steps "wait:1500 snap:start key:meta+k wait:300 snap:switcher" \
+  --steps "wait:1500 snap:start key:meta+k wait:300 snap:resume" \
   -- t3tui
 ```
 
@@ -89,3 +94,7 @@ Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile
 - Other machines must be set up with `t3tui link` before t3tui can connect to them.
 - The `~/git` import (`/import`) shows what it would add and imports only when you press Enter. Worktrees on other machines can't be attached automatically, because their parent repo can't be read through T3.
 - New projects can only be created on this Mac.
+
+## Licence
+
+MIT; see [LICENSE](LICENSE).

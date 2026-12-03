@@ -1,35 +1,50 @@
 import {useEffect, useRef, useState} from 'react';
-import {Box, Text, type Key} from 'ink';
+import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {ModelChoice, Project, Thread} from './model.ts';
-import {elapsed, useBackend, useSnapshot} from './backend.tsx';
+import {useBackend, useSnapshot} from './backend.tsx';
 import {useKeys, useTick} from './keys.tsx';
 import {Sidebar, navOrder} from './Sidebar.tsx';
-import {Header, Transcript} from './Transcript.tsx';
-import {ComposerView, composerHeight, useComposer} from './Composer.tsx';
+import {Header, Transcript, WorkingLine} from './Transcript.tsx';
+import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
-import {ApprovalPrompt, QuestionPrompt, SlashMenu, approvalHeight, questionHeight, slashMatches} from './prompts.tsx';
+import {ApprovalPrompt, QuestionPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
 import {TerminalPane, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onWheel, type Wheel} from './mouse.ts';
-import {EffortPicker, Help, ImportScan, ModelPicker, NewProjectForm, NewThreadPicker, Rewind, Search, Switcher, UsageView} from './overlays.tsx';
+import {EffortDialog, ImportDialog, ModelDialog, NewProjectDialog, NewThreadDialog, ResumeDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
 import {MOD, pad, sectionOf} from './ui.tsx';
 
-type Overlay = null | 'switcher' | 'newThread' | 'newProject' | 'rewind' | 'search' | 'help' | 'model' | 'effort' | 'usage' | 'import';
-type Draft = {project: Project; model: ModelChoice; effort: string | null; worktree: boolean};
+type Dialog = null | 'resume' | 'newThread' | 'newProject' | 'rewind' | 'model' | 'effort' | 'usage' | 'import';
+// A thread that exists only here until its first message creates it in T3.
+type Draft = {project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
 type TypedAnswer = {threadId: string; requestId: string; answers: Record<string, unknown>; questionId: string};
 
 const SIDEBAR_AUTO_WIDTH = 120;
+// Shift+Tab steps through these, in Claude Code's order with bypass last.
+const MODES = ['auto', 'approval-required', 'auto-accept-edits', 'plan', 'full-access'];
+const modeStyle: Record<string, {glyph: string; color: string; hint: boolean}> = {
+	auto: {glyph: g.play, color: c.warn, hint: true},
+	'approval-required': {glyph: g.pause, color: c.muted, hint: false},
+	'auto-accept-edits': {glyph: g.play, color: c.acceptEdits, hint: true},
+	plan: {glyph: g.pause, color: c.plan, hint: true},
+	'full-access': {glyph: g.play, color: c.bypass, hint: true},
+};
+const SLASH_ROWS = 8;
+const HELP_ROWS = Math.max(...copy.help.map(col => col.length));
 
 export const Workspace = ({width: W, height: H}: {width: number; height: number}) => {
 	const backend = useBackend();
 	const snap = useSnapshot();
+	const {exit} = useApp();
 	const order = navOrder(snap.threads);
 	const [currentId, setCurrentId] = useState<string | null>(null);
 	const [draft, setDraft] = useState<Draft | null>(null);
-	const [overlay, setOverlay] = useState<Overlay>(null);
+	const [dialog, setDialog] = useState<Dialog>(null);
+	// ? on an empty input: the shortcuts, under the input, until the next key.
+	const [help, setHelp] = useState(false);
 	const [sidebarOpen, setSidebarOpen] = useState(W >= SIDEBAR_AUTO_WIDTH);
-	// ⌘B: shows and focuses the thread list; pressed again while focused, hides it.
+	// ⌘B or ←: shows and focuses the thread list; ⌘B again while focused hides it.
 	const [sidebarFocused, setSidebarFocused] = useState(false);
 	const [term, setTerm] = useState({open: false, focused: false});
 	const [expanded, setExpanded] = useState(false);
@@ -55,7 +70,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const drafts = useRef(new Map<string, string>());
 	const composer = useComposer('', []);
 	const anyWorking = snap.threads.some(t => t.status === 'working');
-	const tick = useTick(150, anyWorking);
+	const tick = useTick(120, anyWorking);
 	useTick(1000, anyWorking); // elapsed times
 
 	const later = (ms: number, fn: () => void) => timers.current.push(setTimeout(fn, ms));
@@ -136,20 +151,45 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		if (!current) return;
 		setTerm(t => (!t.open ? {open: true, focused: true} : t.focused ? {open: false, focused: false} : {open: true, focused: true}));
 	};
+	const focusSidebar = () => {
+		setSidebarOpen(true);
+		setSidebarFocused(true);
+		setTerm(t => ({...t, focused: false}));
+	};
 
 	const detail = current ? snap.details[current.id] : undefined;
-	// The current thread's model as T3's model list has it (for /effort).
-	const effortModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
+	// The model as T3's list has it: the draft's, or the current thread's.
+	const threadModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
+	const activeModel = draft ? draft.model : threadModel;
 	const approval = detail?.approval ?? null;
 	const question = detail?.question && detail.question.requestId !== typedAnswer?.requestId ? detail.question : null;
 	const prompting = !draft && !!(approval || question);
-	const promptActive = prompting && !overlay && !term.focused && !sidebarFocused;
-	const slashItems = !overlay && !term.focused && !sidebarFocused && !prompting ? slashMatches(composer.value) : [];
+	const promptActive = prompting && !dialog && !term.focused && !sidebarFocused;
+	const typing = !dialog && !term.focused && !sidebarFocused && !prompting;
+	// The agent's own commands for the thread on screen (or the draft's model and folder).
+	const agentCommands = draft
+		? backend.agentCommands(draft.project.machineId, draft.model.providerInstanceId, draft.project.path)
+		: current
+			? backend.agentCommands(current.machineId, current.providerInstanceId, current.cwd)
+			: [];
+	// Only one of each opposite pair applies to the thread on screen.
+	const hiddenCommands = new Set([current?.shelved ? '/shelve' : '/unshelve', current?.status === 'settled' ? '/settle' : '/unsettle']);
+	const slashItems = typing ? slashMatches(composer.value, agentCommands, hiddenCommands) : [];
 
-	const runSlash = (name: string) => {
+	const startDraft = (project: Project, worktree: boolean, from: Thread | null) => {
+		const model = (from && snap.models.find(m => m.name === from.model && m.provider === from.provider)) ?? snap.models[0];
+		if (!model) return showToast('T3 offers no models to start a thread with', c.err);
+		setDraft({project, model, effort: from?.effort ?? null, worktree, mode: from?.mode ?? 'auto'});
+		setTerm({open: false, focused: false});
+		showToast(copy.newThread.ready(project.name));
+	};
+
+	const runSlash = (item: SlashItem): void => {
 		composer.set('');
 		setSlashSel(0);
-		switch (name) {
+		// The agent's own commands and skills go to it as the message.
+		if (item.agent) return submit(item.name);
+		switch (item.name) {
 			case '/shelve':
 				if (current && !current.shelved) toggleShelve(current);
 				return;
@@ -157,25 +197,23 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				if (current?.shelved) toggleShelve(current);
 				return;
 			case '/new':
-				return setOverlay('newThread');
+				return setDialog('newThread');
+			case '/resume':
+				return setDialog('resume');
 			case '/terminal':
 				return toggleTerminal();
-			case '/search':
-				return setOverlay('search');
 			case '/usage':
-				return setOverlay('usage');
+				return setDialog('usage');
 			case '/import':
-				return setOverlay('import');
-			case '/effort': {
-				if (!current) return;
+				return setDialog('import');
+			case '/effort':
 				// A model T3 no longer offers can't have its effort changed.
-				if (!effortModel) return showToast(`${current.model} isn't in T3's model list, so its effort can't be changed here`, c.err);
-				return setOverlay('effort');
-			}
+				if (!activeModel) return current ? showToast(`${current.model} isn't in T3's model list, so its effort can't be changed here`, c.err) : undefined;
+				return setDialog('effort');
 			case '/model':
-				return current ? setOverlay('model') : undefined;
+				return draft || current ? setDialog('model') : undefined;
 			case '/rewind':
-				return current ? setOverlay('rewind') : undefined;
+				return current ? setDialog('rewind') : undefined;
 			case '/settle':
 				if (current) act(backend.settle(current.id));
 				return;
@@ -200,30 +238,30 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				return;
 			case '/clear': {
 				// Claude Code's /clear: a fresh thread in the same project and model.
-				if (!current) return setOverlay('newThread');
-				const project = snap.projects.find(p => p.id === current.projectId);
-				const model = effortModel ?? snap.models[0];
-				if (!project || !model) return setOverlay('newThread');
-				setDraft({project, model, effort: current.effort, worktree: !!current.worktree});
-				return showToast(copy.newThread.ready(project.name));
+				const project = current && snap.projects.find(p => p.id === current.projectId);
+				if (!current || !project) return setDialog('newThread');
+				return startDraft(project, !!current.worktree, current);
 			}
 			case '/help':
-				return setOverlay('help');
+				return setHelp(true);
+			case '/exit':
+				return exit();
 		}
 	};
 
-	const submit = (text: string) => {
+	const submit = (text: string): void => {
 		const name = text.trim().split(' ')[0]!;
 		const rest = text.trim().slice(name.length).trim();
 		if (name === '/rename' && rest && current) {
 			act(backend.rename(current.id, rest).then(() => showToast(copy.toasts.renamed(rest))));
 			return;
 		}
-		if (name.startsWith('/') && copy.slash.commands.some(cmd => cmd.name === name)) return runSlash(name);
+		const own = copy.slash.commands.find(cmd => cmd.name === name);
+		if (own && !rest) return runSlash({...own, agent: false});
 		if (draft) {
 			const d = draft;
 			act(
-				backend.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, text}).then(id => {
+				backend.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text}).then(id => {
 					awaiting.current = id;
 					setCurrentId(id);
 					setDraft(null);
@@ -242,15 +280,23 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		act(backend.send(current.id, text));
 	};
 
+	const cycleMode = () => {
+		const now = draft ? draft.mode : (current?.mode ?? 'auto');
+		const next = MODES[(MODES.indexOf(now) + 1) % MODES.length]!;
+		if (draft) return setDraft({...draft, mode: next});
+		if (current) act(backend.setMode(current.id, next));
+	};
+
 	// ⌘/⌥ shortcuts and thread stepping, shared with the prompts and terminal.
 	const globalChord = (input: string, key: Key): boolean => {
 		if (key.meta) {
 			switch (input) {
 				case 'k':
-					setOverlay('switcher');
+				case 'f':
+					setDialog('resume');
 					return true;
 				case 'n':
-					setOverlay('newThread');
+					setDialog('newThread');
 					return true;
 				case 't':
 					setSidebarFocused(false);
@@ -260,17 +306,14 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 					if (sidebarOpen && sidebarFocused) {
 						setSidebarOpen(false);
 						setSidebarFocused(false);
-					} else {
-						setSidebarOpen(true);
-						setSidebarFocused(true);
-						setTerm(t => ({...t, focused: false}));
-					}
+					} else focusSidebar();
 					return true;
 				case 'u':
-					setOverlay('usage');
+					setDialog('usage');
 					return true;
-				case 'f':
-					setOverlay('search');
+				// Claude Code's opt+p: switch model.
+				case 'p':
+					if (draft || current) setDialog('model');
 					return true;
 				case 's':
 					if (current) toggleShelve(current);
@@ -281,13 +324,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 					return true;
 			}
 		}
-		// Shift+Tab steps the thread's mode, as in Claude Code.
-		if (key.shift && key.tab && current && !draft) {
-			const order = ['auto', 'approval-required', 'auto-accept-edits', 'full-access'];
-			const next = order[(order.indexOf(current.mode ?? 'auto') + 1) % order.length]!;
-			act(backend.setMode(current.id, next).then(() => showToast(copy.toasts.mode(copy.modes[next] ?? next))));
-			return true;
-		}
+		if (key.shift && key.tab) return cycleMode(), true;
 		if (key.shift && key.upArrow) return moveThread(-1), true;
 		if (key.shift && key.downArrow) return moveThread(1), true;
 		if (key.pageUp) return scrollBy(-Math.max(3, H - 12)), true;
@@ -296,6 +333,10 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	};
 
 	useKeys((input, key) => {
+		if (help) {
+			setHelp(false);
+			if (key.escape || input === '?') return;
+		}
 		if (globalChord(input, key)) return;
 		if (sidebarFocused) {
 			if (key.upArrow || input === 'k') return moveThread(-1);
@@ -303,9 +344,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			if (input === 's' && current) return toggleShelve(current);
 			if (input === 'n') {
 				setSidebarFocused(false);
-				return setOverlay('newThread');
+				return setDialog('newThread');
 			}
-			if (key.return || key.escape) return setSidebarFocused(false);
+			if (key.rightArrow || key.return || key.escape) return setSidebarFocused(false);
 			return;
 		}
 		if (key.escape) {
@@ -319,7 +360,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				lastEsc.current = 0;
 				if (composer.value) return composer.clear(true);
 				if (draft) return setDraft(null);
-				if (current) setOverlay('rewind');
+				if (current) setDialog('rewind');
 				return;
 			}
 			lastEsc.current = now;
@@ -330,9 +371,13 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			if (key.downArrow) return setSlashSel(s => Math.min(slashItems.length - 1, s + 1));
 			const item = slashItems[Math.min(slashSel, slashItems.length - 1)]!;
 			if (key.tab) return composer.set(item.name + ' ');
-			if (key.return) return runSlash(item.name);
+			if (key.return) return runSlash(item);
 		}
-		if (input === '?' && !composer.value) return setOverlay('help');
+		if (!composer.value) {
+			if (input === '?') return setHelp(true);
+			// ← on an empty input goes to the thread list, as Claude Code's goes to its agents.
+			if (key.leftArrow) return focusSidebar();
+		}
 		const r = composer.handle(input, key);
 		if (r.type === 'handled') setSlashSel(0);
 		if (r.type === 'submit') submit(r.text);
@@ -340,24 +385,23 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 
 	// ---------------------------------------------------------------- layout
 	// Claude Code's arrangement: the conversation; a line above the input with
-	// what's happening on the left and the effort on the right; the input
-	// between two rules; then, full width, the statusline and the mode line.
-	const MODE_LINE = 1;
-	const mainH = H - STATUS_HEIGHT - MODE_LINE;
+	// notices on the left and the effort on the right; the input between two
+	// rules; then the statusline and the mode line. A dialog or a permission
+	// prompt replaces everything from the line above the input down.
+	const takeover = !!dialog || prompting;
+	const footerH = takeover ? 0 : help ? HELP_ROWS : STATUS_HEIGHT + 1;
+	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
 	const mainW = sidebarOpen ? W - sideW - 1 : W;
 	const termH = term.open && current ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
 	const working = !draft && current?.status === 'working';
-	const promptH = prompting ? (approval ? approvalHeight(approval) : question ? questionHeight(question) : 0) : composerHeight(composer.value, mainW);
-	const slashRows = Math.min(slashItems.length, 8);
-	const transcriptH = Math.max(3, colH - 1 - promptH - slashRows);
 	const attentionCount = snap.threads.filter(t => sectionOf(t) === 'attention').length;
+	const dialogSize = {width: mainW, height: Math.max(10, colH - 4)};
 
 	// The wheel scrolls whatever is under the pointer: the thread list, the
-	// terminal pane, or (anywhere else) the conversation. Popups take no wheel.
+	// terminal pane, or (anywhere else) the conversation.
 	wheel.current = w => {
-		if (overlay) return;
 		if (sidebarOpen && w.x <= sideW) {
 			const {offset, max} = sideLayout.current;
 			if (w.x < sideW && max) setSideScroll(s => Math.max(0, Math.min((s ?? offset) + w.delta * WHEEL_LINES, max)));
@@ -372,27 +416,23 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	};
 	const below = scroll === null ? 0 : overflow - Math.min(scroll, overflow);
 
-	const above = toast
+	const notice = toast
 		? toast
 		: composer.notice
 			? {text: composer.notice, color: c.warn}
 			: snap.connection.state !== 'ready' && snap.connection.detail
 				? {text: copy.connection.failed(snap.connection.detail), color: c.err}
-				: working && current
-					? {text: `${g.spinner[tick % g.spinner.length]} ${copy.composer.working(current.model, elapsed(current.startedAt))}`, color: c.working}
-					: promptActive
-						? {text: approval ? copy.approval.footer : copy.question.footer, color: c.faint}
-						: slashItems.length
-							? {text: copy.slash.footer, color: c.faint}
-							: sidebarFocused
-								? {text: copy.sidebar.focusHint, color: c.accent}
-								: {text: '', color: c.faint};
+				: sidebarFocused
+					? {text: copy.sidebar.focusHint, color: c.accent}
+					: {text: '', color: c.muted};
 	const effort = draft ? draft.effort : (current?.effort ?? null);
 	// Scrolled back, the right of this line says how much is below instead.
-	const effortText = below ? copy.scroll.below(below) : effort ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
-	const mode = !draft && current?.mode ? (copy.modes[current.mode] ?? current.mode) : null;
-	const modeText = `${mode ? `►► ${mode} ${g.dot} ` : ''}${copy.composer.help}`;
-	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)}  ${MOD}B` : '';
+	const rightText = below ? copy.scroll.below(below) : effort ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
+	const mode = draft ? draft.mode : (current?.mode ?? null);
+	const style = mode ? (modeStyle[mode] ?? {glyph: g.play, color: c.muted, hint: false}) : null;
+	const modeHint = working ? ` ${g.dot} ${copy.interrupt}` : style?.hint ? ` ${copy.modeHint}` : '';
+	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
+	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 
 	const placeholder = draft
 		? copy.composer.placeholderNew(draft.project.name, draft.project.machineName)
@@ -412,9 +452,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			projectName: draft.project.name,
 			title: 'New thread',
 			provider: draft.model.provider,
+			providerInstanceId: draft.model.providerInstanceId,
+			runId: null,
 			model: draft.model.name,
 			effort: draft.effort,
-			mode: null,
+			mode: draft.mode,
 			status: 'attention',
 			reason: 'new',
 			shelved: false,
@@ -428,15 +470,19 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			ctxMax: null,
 		};
 		body = (
-			<Box height={transcriptH} width={mainW} flexDirection="column" flexShrink={0}>
+			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
 				<Header thread={pseudo} width={mainW} />
 			</Box>
 		);
 	} else if (current) {
-		body = <Transcript thread={current} messages={detail ? detail.messages : null} width={mainW} height={transcriptH} scroll={scroll} onOverflow={measured} tick={tick} expanded={expanded} />;
+		body = (
+			<Transcript thread={current} messages={detail ? detail.messages : null} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded}>
+				{working ? <WorkingLine seed={current.runId ?? current.id} seconds={Math.max(0, Math.floor((Date.now() - (current.startedAt ?? Date.now())) / 1000))} tick={tick} /> : null}
+			</Transcript>
+		);
 	} else {
 		body = (
-			<Box height={transcriptH} width={mainW} flexDirection="column" justifyContent="center" alignItems="center" flexShrink={0}>
+			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" justifyContent="center" alignItems="center">
 				<Text color={snap.connection.state === 'error' ? c.err : c.muted}>
 					{awaiting.current ? copy.connection.starting : snap.connection.state === 'ready' ? copy.connection.empty : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
 				</Text>
@@ -444,13 +490,170 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		);
 	}
 
-	const area = {width: W, height: H};
+	const close = () => setDialog(null);
+	let bottom;
+	if (dialog === 'resume') {
+		bottom = (
+			<ResumeDialog
+				size={dialogSize}
+				threads={snap.threads}
+				currentId={current?.id ?? null}
+				tick={tick}
+				onPick={id => {
+					select(id);
+					close();
+				}}
+				onShelve={id => {
+					const t = snap.threads.find(x => x.id === id);
+					if (t) toggleShelve(t);
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'newThread') {
+		bottom = (
+			<NewThreadDialog
+				size={dialogSize}
+				snapshot={snap}
+				onPick={(project, worktree) => {
+					close();
+					startDraft(project, worktree, current);
+				}}
+				onCreateProject={() => setDialog('newProject')}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'newProject') {
+		bottom = (
+			<NewProjectDialog
+				size={dialogSize}
+				machineName={snap.machines.find(m => m.local)?.name ?? 'this machine'}
+				onCreate={(name, privateRepo) => {
+					const machine = snap.machines.find(m => m.local);
+					if (!machine) return showToast('This machine is not connected to T3', c.err);
+					close();
+					act(backend.createProject({machineId: machine.id, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), startDraft(p, false, current))));
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'rewind' && current) {
+		bottom = (
+			<RewindDialog
+				size={dialogSize}
+				messages={detail?.messages ?? []}
+				worktree={!!current.worktree}
+				onRewind={id => {
+					close();
+					act(
+						backend.rewind(current.id, id).then(text => {
+							composer.set(text);
+							showToast(copy.rewind.done);
+						}),
+					);
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'usage') {
+		bottom = <UsageDialog size={dialogSize} snapshot={snap} onClose={close} />;
+	} else if (dialog === 'import') {
+		bottom = <ImportDialog size={dialogSize} onClose={close} />;
+	} else if (dialog === 'model' && (draft || current)) {
+		bottom = (
+			<ModelDialog
+				size={dialogSize}
+				models={snap.models}
+				usage={snap.usage}
+				currentModel={draft ? draft.model.name : current!.model}
+				currentEffort={draft ? draft.effort : current!.effort}
+				onPick={(m, e) => {
+					close();
+					if (draft) return setDraft({...draft, model: m, effort: e});
+					act(backend.setModel(current!.id, m, e).then(() => showToast(copy.model.switched(m.name))));
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'effort' && activeModel) {
+		bottom = (
+			<EffortDialog
+				size={dialogSize}
+				levels={activeModel.efforts}
+				current={effort}
+				onPick={e => {
+					close();
+					if (draft) return setDraft({...draft, effort: e});
+					act(backend.setModel(current!.id, activeModel, e).then(() => showToast(copy.effort.set(e))));
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (prompting && approval && current) {
+		bottom = (
+			<ApprovalPrompt
+				key={approval.requestId}
+				approval={approval}
+				width={mainW}
+				active={promptActive}
+				onOther={globalChord}
+				onAnswer={choice => {
+					act(backend.answerApproval(current.id, approval.requestId, choice === 0 ? 'accept' : choice === 1 ? 'acceptForProject' : 'decline'));
+					if (choice === 2) composer.setNotice(copy.composer.sayInstead);
+				}}
+			/>
+		);
+	} else if (prompting && question && current) {
+		bottom = (
+			<QuestionPrompt
+				key={question.requestId}
+				question={question}
+				width={mainW}
+				active={promptActive}
+				onOther={globalChord}
+				onDone={answers => act(backend.answerQuestion(current.id, question.requestId, answers))}
+				onTypeAnswer={(answers, questionId) => {
+					setTypedAnswer({threadId: current.id, requestId: question.requestId, answers, questionId});
+					composer.setNotice(copy.composer.typeAnswer);
+				}}
+			/>
+		);
+	} else {
+		bottom = (
+			<>
+				{slashItems.length ? (
+					<SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={mainW} max={SLASH_ROWS} />
+				) : (
+					<Text wrap="truncate-end">
+						<Text color={notice.color}>{pad(notice.text ? `  ${notice.text}` : '', mainW - rightText.length - 1)}</Text>
+						<Text color={below ? c.accent : c.muted}>{rightText}</Text>
+					</Text>
+				)}
+				<ComposerView composer={composer} width={mainW} focused={typing} dim={working} placeholder={placeholder} />
+			</>
+		);
+	}
+
+	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
 	return (
 		<Box width={W} height={H} flexDirection="column">
 			<Box width={W} height={mainH} flexDirection="row" flexShrink={0}>
 				{sidebarOpen ? (
 					<>
-						<Sidebar threads={snap.threads} machineCount={snap.machines.length} width={sideW} height={mainH} currentId={draft ? null : (current?.id ?? null)} focused={sidebarFocused && !overlay} tick={tick} flashId={flashId} scroll={sideScroll} onLayout={l => (sideLayout.current = l)} />
+						<Sidebar
+							threads={snap.threads}
+							machineCount={snap.machines.length}
+							width={sideW}
+							height={mainH}
+							currentId={draft ? null : (current?.id ?? null)}
+							focused={sidebarFocused && !dialog}
+							tick={tick}
+							flashId={flashId}
+							scroll={sideScroll}
+							onLayout={l => {
+								sideLayout.current = l;
+							}}
+						/>
 						<Box width={1} height={mainH} flexShrink={0} flexDirection="column">
 							{Array.from({length: mainH}, (_, i) => (
 								<Text key={i} color={sidebarFocused ? c.accent : c.rule}>
@@ -463,163 +666,36 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				<Box width={mainW} height={mainH} flexDirection="column" flexShrink={0}>
 					<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
 						{body}
-						<Text wrap="truncate-end">
-							<Text color={above.color}>{pad(above.text, mainW - effortText.length - 1)}</Text>
-							<Text color={below ? c.accent : c.faint}>{effortText}</Text>
-						</Text>
-						{prompting && approval && current ? (
-							<ApprovalPrompt
-								key={approval.requestId}
-								approval={approval}
-								width={mainW}
-								active={promptActive}
-								onOther={globalChord}
-								onAnswer={choice => {
-									act(backend.answerApproval(current.id, approval.requestId, choice === 0 ? 'accept' : choice === 1 ? 'acceptForProject' : 'decline'));
-									if (choice === 2) composer.setNotice(copy.composer.sayInstead);
-								}}
-							/>
-						) : prompting && question && current ? (
-							<QuestionPrompt
-								key={question.requestId}
-								question={question}
-								width={mainW}
-								active={promptActive}
-								onOther={globalChord}
-								onDone={answers => act(backend.answerQuestion(current.id, question.requestId, answers))}
-								onTypeAnswer={(answers, questionId) => {
-									setTypedAnswer({threadId: current.id, requestId: question.requestId, answers, questionId});
-									composer.setNotice(copy.composer.typeAnswer);
-								}}
-							/>
-						) : (
-							<ComposerView composer={composer} width={mainW} focused={!overlay && !term.focused && !sidebarFocused} placeholder={placeholder} />
-						)}
-						{slashRows ? <SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={mainW} rows={slashRows} /> : null}
+						{bottom}
 					</Box>
 					{term.open && current ? (
-						<TerminalPane key={current.id} threadId={current.id} label={`${current.machineName}  ${current.cwd}`} width={mainW} height={termH} focused={term.focused && !overlay} onGlobal={globalChord} />
+						<TerminalPane key={current.id} threadId={current.id} label={`${current.machineName}  ${current.cwd}`} width={mainW} height={termH} focused={term.focused && !dialog} onGlobal={globalChord} />
 					) : null}
 				</Box>
 			</Box>
-			{current && !draft ? (
-				<StatusLine thread={current} usage={snap.usage} local={snap.machines.find(m => m.id === current.machineId)?.local ?? false} width={W} />
+			{takeover ? null : help ? (
+				<Box flexDirection="column" height={HELP_ROWS} flexShrink={0}>
+					{Array.from({length: HELP_ROWS}, (_, row) => (
+						<Text key={row} color={c.muted} wrap="truncate-end">
+							{'  ' + copy.help.map((col, i) => pad(col[row] ?? '', helpWidths[i]!)).join('')}
+						</Text>
+					))}
+				</Box>
 			) : (
-				<Box height={STATUS_HEIGHT} flexShrink={0} />
+				<>
+					{current && !draft ? (
+						<StatusLine thread={current} usage={snap.usage} local={snap.machines.find(m => m.id === current.machineId)?.local ?? false} width={W} />
+					) : (
+						<Box height={STATUS_HEIGHT} flexShrink={0} />
+					)}
+					<Text wrap="truncate-end">
+						{'  '}
+						{style && mode ? <Text color={style.color}>{`${style.glyph} ${copy.modes[mode] ?? mode}`}</Text> : null}
+						<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, W - 2 - (style && mode ? `${style.glyph} ${copy.modes[mode] ?? mode}`.length : 0) - badge.length - 1)}</Text>
+						<Text color={c.attention}>{badge}</Text>
+					</Text>
+				</>
 			)}
-			<Text wrap="truncate-end">
-				<Text color={c.faint}>{pad(modeText, W - badge.length - 1)}</Text>
-				<Text color={c.attention}>{badge}</Text>
-			</Text>
-
-			{overlay === 'switcher' ? (
-				<Switcher
-					area={area}
-					threads={snap.threads}
-					currentId={current?.id ?? null}
-					tick={tick}
-					onPick={id => {
-						select(id);
-						setOverlay(null);
-					}}
-					onShelve={id => {
-						const t = snap.threads.find(x => x.id === id);
-						if (t) toggleShelve(t);
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'newThread' ? (
-				<NewThreadPicker
-					area={area}
-					snapshot={snap}
-					defaultModel={snap.models.find(m => m.name === current?.model) ?? snap.models[0] ?? null}
-					onReady={(project, model, effort, worktree) => {
-						setDraft({project, model, effort, worktree});
-						setOverlay(null);
-						setTerm({open: false, focused: false});
-						showToast(copy.newThread.ready(project.name));
-					}}
-					onCreateProject={() => setOverlay('newProject')}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'newProject' ? (
-				<NewProjectForm
-					area={area}
-					machineName={snap.machines.find(m => m.local)?.name ?? 'this machine'}
-					onCreate={(name, privateRepo) => {
-						const machine = snap.machines.find(m => m.local);
-						if (!machine) return showToast('This machine is not connected to T3', c.err);
-						setOverlay(null);
-						act(
-							backend.createProject({machineId: machine.id, name, privateRepo}).then(p => {
-								showToast(copy.newProject.created(p.name));
-								const model = snap.models.find(m => m.name === current?.model) ?? snap.models[0];
-								if (model) setDraft({project: p, model, effort: null, worktree: false});
-							}),
-						);
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'rewind' && current ? (
-				<Rewind
-					area={area}
-					messages={detail?.messages ?? []}
-					worktree={!!current.worktree}
-					onRewind={id => {
-						setOverlay(null);
-						act(
-							backend.rewind(current.id, id).then(text => {
-								composer.set(text);
-								showToast(copy.rewind.done);
-							}),
-						);
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'search' ? (
-				<Search
-					area={area}
-					threads={snap.threads}
-					tick={tick}
-					onOpen={id => {
-						select(id);
-						setOverlay(null);
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'help' ? <Help area={area} onClose={() => setOverlay(null)} /> : null}
-			{overlay === 'usage' ? <UsageView area={area} snapshot={snap} onClose={() => setOverlay(null)} /> : null}
-			{overlay === 'import' ? <ImportScan area={area} onClose={() => setOverlay(null)} /> : null}
-			{overlay === 'model' && current ? (
-				<ModelPicker
-					area={area}
-					models={snap.models}
-					usage={snap.usage}
-					current={current}
-					onPick={(m, effort) => {
-						setOverlay(null);
-						act(backend.setModel(current.id, m, effort).then(() => showToast(copy.model.switched(m.name))));
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
-			{overlay === 'effort' && current && effortModel ? (
-				<EffortPicker
-					area={area}
-					model={effortModel}
-					current={current.effort}
-					onPick={effort => {
-						setOverlay(null);
-						act(backend.setModel(current.id, effortModel, effort).then(() => showToast(copy.effort.set(effort))));
-					}}
-					onClose={() => setOverlay(null)}
-				/>
-			) : null}
 		</Box>
 	);
 };

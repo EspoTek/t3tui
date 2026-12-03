@@ -76,7 +76,8 @@ export const StatusLine = ({thread, usage, local, width}: {thread: Thread; usage
 	}, [input, tick]);
 
 	return (
-		<Box flexDirection="column" width={width} height={STATUS_HEIGHT} overflow="hidden" flexShrink={0}>
+		// Indented two columns, as Claude Code places it.
+		<Box flexDirection="column" width={width} height={STATUS_HEIGHT} overflow="hidden" flexShrink={0} paddingLeft={2}>
 			{error ? (
 				<Text color={c.err} wrap="truncate-end">
 					{error}

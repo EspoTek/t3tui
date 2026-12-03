@@ -1,5 +1,5 @@
 import type {ReactElement} from 'react';
-import {Text} from 'ink';
+import {Box, Text} from 'ink';
 import {c} from './theme.ts';
 import {trunc, wrapText} from './ui.tsx';
 
@@ -60,11 +60,77 @@ const Line = ({spans, prefix, bold}: {spans: Span[]; prefix?: string; bold?: boo
 // Markdown links count only their text towards the width.
 const visible = (line: string) => line.replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1');
 
+// ---- tables
+
+const isRow = (line: string) => /^\s*\|.*\|\s*$/.test(line);
+const isDivider = (line: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
+const cellsOf = (line: string) =>
+	line
+		.trim()
+		.replace(/^\|/, '')
+		.replace(/\|$/, '')
+		.split('|')
+		.map(cell => cell.trim());
+// What a cell shows once its **bold** and `code` markers are drawn as styles.
+const shown = (cell: string) => visible(cell).replace(/\*\*|`/g, '');
+
+// A Markdown table drawn with box lines, its header bold. Columns that don't
+// fit are narrowed from the widest down, and their cells end in …
+const Table = ({rows, width}: {rows: string[][]; width: number}) => {
+	const cols = Math.max(...rows.map(r => r.length));
+	const widths = Array.from({length: cols}, (_, i) => Math.max(1, ...rows.map(r => shown(r[i] ?? '').length)));
+	const room = width - (cols * 3 + 1);
+	while (widths.reduce((a, b) => a + b, 0) > room && Math.max(...widths) > 3) widths[widths.indexOf(Math.max(...widths))]!--;
+	const line = (l: string, m: string, r: string) => (
+		<Text color={c.muted}>{l + widths.map(w => '─'.repeat(w + 2)).join(m) + r}</Text>
+	);
+	const row = (r: string[], header: boolean, k: number) => (
+		<Text key={k}>
+			{widths.map((w, i) => {
+				const cell = r[i] ?? '';
+				const fits = shown(cell).length <= w;
+				return (
+					<Text key={i}>
+						<Text color={c.muted}>{i === 0 ? '│ ' : ' │ '}</Text>
+						{fits ? <Line spans={inline(cell, {bold: false, code: false})} bold={header} /> : <Text bold={header}>{trunc(shown(cell), w)}</Text>}
+						<Text>{' '.repeat(Math.max(0, w - Math.min(w, shown(cell).length)))}</Text>
+					</Text>
+				);
+			})}
+			<Text color={c.muted}>{' │'}</Text>
+		</Text>
+	);
+	return (
+		<>
+			{line('┌', '┬', '┐')}
+			{row(rows[0]!, true, 0)}
+			{line('├', '┼', '┤')}
+			{rows.slice(1).map((r, k) => row(r, false, k + 1))}
+			{line('└', '┴', '┘')}
+		</>
+	);
+};
+
 export const Markdown = ({text, width}: {text: string; width: number}) => {
 	const out: ReactElement[] = [];
 	let fence = false;
 	let key = 0;
-	for (const raw of text.split('\n')) {
+	const all = text.split('\n');
+	for (let n = 0; n < all.length; n++) {
+		const raw = all[n]!;
+		// A header row followed by a |---| divider starts a table.
+		if (!fence && isRow(raw) && isDivider(all[n + 1] ?? '')) {
+			const rows = [cellsOf(raw)];
+			n += 2;
+			while (n < all.length && isRow(all[n]!)) rows.push(cellsOf(all[n++]!));
+			n--;
+			out.push(
+				<Box key={key++} flexDirection="column" flexShrink={0}>
+					<Table rows={rows} width={width} />
+				</Box>,
+			);
+			continue;
+		}
 		if (/^\s*```/.test(raw)) {
 			fence = !fence;
 			continue;

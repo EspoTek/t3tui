@@ -21,8 +21,11 @@ export type Msg =
 	| {kind: 'user'; id: string; text: string; at: number}
 	| {kind: 'assistant'; id: string; text: string}
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]}
-	| {kind: 'diff'; id: string; file: string; summary: string; lines: {n: number; s: ' ' | '+' | '-'; t: string}[]}
-	| {kind: 'error'; id: string; text: string};
+	| {kind: 'diff'; id: string; file: string; added: number | null; removed: number | null; created: boolean; lines: {n: number; s: ' ' | '+' | '-'; t: string}[]}
+	| {kind: 'error'; id: string; text: string}
+	// The end of a run: how long the agent took, and when it finished.
+	| {kind: 'turn'; id: string; seconds: number; at: number}
+	| {kind: 'interrupted'; id: string};
 
 export type Approval = {requestId: string; command: string; cwd: string; reason: string; tool: string};
 export type QuestionItem = {id: string; header: string; question: string; options: {label: string; description: string; value: unknown}[]; allowCustom: boolean};
@@ -51,8 +54,12 @@ export type Thread = {
 	provider: Provider;
 	model: string;
 	effort: string | null;
-	// T3's runtime mode: auto, approval-required, auto-accept-edits or full-access.
-	mode: string | null;
+	// T3's runtime mode (auto, approval-required, auto-accept-edits or
+	// full-access), or 'plan' while T3's plan interaction mode is on.
+	mode: string;
+	providerInstanceId: string;
+	// The run in progress, or the last one: names the spinner's verb.
+	runId: string | null;
 	status: Status;
 	reason: AttentionReason | null;
 	shelved: boolean;
@@ -87,7 +94,11 @@ export type ImportPlan = {
 // A new thread is created by its first message, so nothing empty is left behind.
 export type ImportResult = {added: number; attached: number; problems: string[]};
 
-export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; text: string};
+export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string};
+
+// A slash command the thread's agent offers itself (its built-ins and skills),
+// as T3 reports them. t3tui sends these to the agent as the message text.
+export type AgentCommand = {name: string; description: string; hint: string | null};
 export type NewProject = {machineId: string; name: string; privateRepo: boolean};
 
 export type SearchHit = {threadId: string; before: string; match: string; after: string; more: number};
@@ -126,7 +137,10 @@ export type Backend = {
 	settle: (threadId: string) => Promise<void>;
 	unsettle: (threadId: string) => Promise<void>;
 	rename: (threadId: string, title: string) => Promise<void>;
+	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
 	setMode: (threadId: string, mode: string) => Promise<void>;
+	// The slash commands the agent on this machine offers in this folder.
+	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.
 	stop: (threadId: string) => Promise<void>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.

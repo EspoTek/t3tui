@@ -1,4 +1,5 @@
 import type {ReactNode} from 'react';
+import {homedir} from 'node:os';
 import {Box, Text} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
@@ -69,52 +70,81 @@ export const prLong = (pr: PullRequest): {text: string; color?: string}[] => {
 	return parts;
 };
 
-// A centred popup over whatever is underneath. It has no background colour:
-// a layer of plain spaces blanks out what's below, so the popup takes the
-// terminal's own background (and its translucency).
-export const Panel = ({
-	width,
-	height,
-	areaWidth,
-	areaHeight,
-	title,
-	footer,
-	children,
-}: {
-	width: number;
-	height: number;
-	areaWidth: number;
-	areaHeight: number;
-	title: string;
-	footer?: string;
-	children: ReactNode;
-}) => {
-	const w = Math.min(width, areaWidth - 2);
-	const h = Math.min(height, areaHeight - 2);
-	const left = Math.max(0, Math.floor((areaWidth - w) / 2));
-	const top = Math.max(0, Math.floor((areaHeight - h) / 3));
-	return (
-		<>
-			<Box position="absolute" left={left} top={top} width={w} height={h} flexDirection="column">
-				{Array.from({length: h}, (_, i) => (
-					<Text key={i}>{' '.repeat(w)}</Text>
-				))}
+// Claude Code opens its dialogs (/model, /effort, /resume) at the bottom, in
+// place of the input: a ▔ edge in the accent colour, a bold title, an optional
+// grey subtitle, the body, and an italic grey footer.
+// `gap` is the blank row before the body; a search box sits right under the title.
+export const Dialog = ({width, title, subtitle, footer, gap = true, children}: {width: number; title: string; subtitle?: string; footer?: string; gap?: boolean; children: ReactNode}) => (
+	<Box flexDirection="column" width={width} flexShrink={0}>
+		<Text color={c.accent}>{g.edge.repeat(width)}</Text>
+		<Box flexDirection="column" paddingX={2} width={width}>
+			<Text color={c.accent} bold wrap="truncate-end">
+				{title}
+			</Text>
+			{subtitle ? <Text color={c.muted}>{subtitle}</Text> : null}
+			<Box flexDirection="column" marginTop={gap ? 1 : 0}>
+				{children}
 			</Box>
-			<Box position="absolute" left={left} top={top} width={w} height={h} borderStyle="round" borderColor={c.accent} flexDirection="column" paddingX={1}>
-				<Text color={c.accent} bold wrap="truncate-end">
-					{title}
-				</Text>
-				<Box flexDirection="column" flexGrow={1} overflow="hidden">
-					{children}
-				</Box>
-				{footer ? (
-					<Text color={c.muted} wrap="truncate-end">
+			{footer ? (
+				<Box marginTop={1}>
+					<Text color={c.muted} italic wrap="truncate-end">
 						{footer}
 					</Text>
-				) : null}
-			</Box>
-		</>
+				</Box>
+			) : null}
+		</Box>
+	</Box>
+);
+// Rows a Dialog adds around its body.
+export const dialogChrome = (subtitle: string | undefined, width: number, footer = true) => 3 + (subtitle ? wrapText(subtitle, width - 4).length : 0) + (footer ? 2 : 0);
+
+// The rounded search box at the top of Claude Code's /resume.
+export const SearchBox = ({value, placeholder, width, focused = true}: {value: string; placeholder: string; width: number; focused?: boolean}) => (
+	<Box borderStyle="round" borderDimColor width={width} flexShrink={0} paddingX={1}>
+		<Text wrap="truncate-end">
+			<Text color={c.muted}>{g.search} </Text>
+			{value ? <Text>{value}</Text> : null}
+			{value ? (focused ? <Text inverse> </Text> : null) : (
+				<>
+					<Text color={c.muted} inverse={focused}>
+						{placeholder[0]}
+					</Text>
+					<Text color={c.muted}>{placeholder.slice(1)}</Text>
+				</>
+			)}
+		</Text>
+	</Box>
+);
+export const SEARCH_BOX_ROWS = 3;
+
+// One choice in a dialog list: the ❯ pointer, an optional number, the label
+// (green with ✔ when it is the current one, accent when selected).
+export const Choice = ({selected, label, number, current, labelWidth, detail}: {selected: boolean; label: string; number?: number; current?: boolean; labelWidth?: number; detail?: string}) => {
+	const shown = current ? `${label} ${g.tick}` : label;
+	return (
+		<Text wrap="truncate-end">
+			<Text color={c.accent}>{selected ? `${g.prompt} ` : '  '}</Text>
+			{number !== undefined ? <Text color={c.muted}>{`${number}.`.padEnd(4)}</Text> : null}
+			<Text color={current ? c.ok : selected ? c.accent : undefined}>{labelWidth ? pad(shown, labelWidth) : shown}</Text>
+			{detail ? <Text color={c.muted}>{(labelWidth ? ' ' : '  ') + detail}</Text> : null}
+		</Text>
 	);
+};
+
+// The slice of a list to show so that the selected item stays in view.
+export const windowAround = <T,>(items: T[], sel: number, rows: number) => {
+	const start = Math.max(0, Math.min(sel - Math.floor(rows / 2), items.length - rows));
+	return {start, items: items.slice(start, start + rows)};
+};
+
+// A long folder keeps its end: "/…/scratchpad/ccrun", as Claude Code shortens it.
+export const shortPath = (path: string, width: number) => {
+	const p = path.replace(homedir(), '~');
+	if (p.length <= width) return p;
+	const parts = p.split('/');
+	let tail = parts.pop()!;
+	while (parts.length && `/…/${parts.at(-1)}/${tail}`.length <= width) tail = `${parts.pop()}/${tail}`;
+	return trunc(`/…/${tail}`, width);
 };
 
 // Plain fuzzy match: every character of the query appears in order.
@@ -168,6 +198,7 @@ export const wrapText = (text: string, width: number): string[] => {
 	return out;
 };
 
-// ⌘ in the t3tui Dock app (Alacritty sends ESC + key for ⌘ + key), ⌥ in
-// Terminal.app with "Use Option as Meta key", and over SSH.
-export const MOD = process.env['T3TUI_DOCK'] === '1' ? '⌘' : '⌥';
+// cmd in the t3tui Dock app (Alacritty sends ESC + key for ⌘ + key), opt in
+// Terminal.app with "Use Option as Meta key", and over SSH; written as
+// Claude Code writes keys, e.g. opt+b.
+export const MOD = process.env['T3TUI_DOCK'] === '1' ? 'cmd' : 'opt';

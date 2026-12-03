@@ -84,6 +84,14 @@ const crash = (error: unknown) => {
 	// resolves normally and reports `crashed` itself.
 	app.unmount();
 };
+// Closing the window takes the terminal away under t3tui, and its next write
+// fails with EIO (EPIPE over ssh). That is the end of the session, not a
+// crash, and there is no screen left to report to. Any other error still crashes.
+const TERMINAL_GONE = new Set(['EIO', 'EPIPE']);
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+	if (TERMINAL_GONE.has(error.code ?? '')) process.exit(0);
+	crash(error);
+});
 process.on('uncaughtException', crash);
 process.on('unhandledRejection', crash);
 

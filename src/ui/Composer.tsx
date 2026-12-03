@@ -158,20 +158,13 @@ export const useComposer = (initial = '', history: string[] = []) => {
 
 export type Composer = ReturnType<typeof useComposer>;
 
-// Rows the composer needs for its current text at this width: the text plus
-// the rule above and below it.
-export const composerHeight = (value: string, width: number) => {
-	const inner = Math.max(10, width - 2);
-	const rows = (value || ' ').split('\n').reduce((n, line) => n + Math.max(1, Math.ceil((line.length + 1) / inner)), 0);
-	return Math.min(rows, 8) + 2;
-};
-
-// Claude Code's input: a ❯ prompt between two horizontal rules.
-export const ComposerView = ({composer, width, focused, placeholder}: {composer: Composer; width: number; focused: boolean; placeholder: string}) => {
+// Claude Code's input: a ❯ prompt between two grey rules. The ❯ turns grey
+// while the agent works (`dim`), and the placeholder is dimmed text.
+export const ComposerView = ({composer, width, focused, dim, placeholder}: {composer: Composer; width: number; focused: boolean; dim: boolean; placeholder: string}) => {
 	const {value, cursor} = composer;
 	const lines = value.split('\n');
 	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
-	const prompt = (first: boolean) => <Text color={focused ? c.text : c.muted}>{first ? '❯ ' : '  '}</Text>;
+	const prompt = (first: boolean) => <Text color={focused && !dim ? c.text : c.muted}>{first ? '❯ ' : '  '}</Text>;
 	let offset = 0;
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
@@ -179,8 +172,11 @@ export const ComposerView = ({composer, width, focused, placeholder}: {composer:
 			{value === '' ? (
 				<Text wrap="truncate-end">
 					{prompt(true)}
-					{focused ? <Text inverse> </Text> : <Text> </Text>}
-					<Text color={c.faint}>{placeholder}</Text>
+					{/* The cursor sits on the placeholder's first letter, as Claude Code's does. */}
+					<Text inverse={focused} dimColor={!focused}>
+						{placeholder[0]}
+					</Text>
+					<Text dimColor>{placeholder.slice(1)}</Text>
 				</Text>
 			) : (
 				lines.map((line, i) => {

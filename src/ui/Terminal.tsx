@@ -170,7 +170,7 @@ export const TerminalPane = ({
 	);
 
 	const title = copy.terminal.title(label);
-	const hint = `${MOD}T ${focused ? copy.terminal.hide : copy.terminal.focus}`;
+	const hint = `${MOD}+t ${focused ? copy.terminal.hide : copy.terminal.focus}`;
 	const buf = entry.emulator.buffer.active;
 	const cursorRow = focused && buf.viewportY === buf.baseY ? buf.cursorY : -1;
 	return (

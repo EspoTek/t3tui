@@ -160,7 +160,10 @@ export const Sidebar = ({
 		offset = scroll === null ? (at > body - 3 ? Math.min(at - body + 3, max) : 0) : Math.max(0, Math.min(scroll, max));
 		lines = all.slice(offset, offset + body);
 	}
-	useEffect(() => onLayout({offset, max}), [offset, max]);
+	// Braces: an effect may only return a cleanup function, never the callback's result.
+	useEffect(() => {
+		onLayout({offset, max});
+	}, [offset, max]);
 
 	return (
 		<Box width={W} height={height} flexDirection="column" overflow="hidden" flexShrink={0}>

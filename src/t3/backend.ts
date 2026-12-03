@@ -46,6 +46,7 @@ type ShellThread = {
 	title: string;
 	modelSelection: ModelSelection;
 	runtimeMode: string;
+	interactionMode: string;
 	branch: string | null;
 	worktreePath: string | null;
 	status: string;
@@ -62,7 +63,7 @@ type ShellThread = {
 	archivedAt: string | null;
 	deletedAt?: string | null;
 	updatedAt: string;
-	lineage?: {parentThreadId: string | null};
+	lineage?: {parentThreadId: string | null; relationshipToParent: 'fork' | 'subagent' | null};
 };
 type ShellProject = {id: string; title: string; workspaceRoot: string; archivedAt?: string | null; updatedAt: string; trackedFolders?: {path: string; name: string; discovered?: boolean}[]};
 type ShellItem =
@@ -74,9 +75,10 @@ type ShellItem =
 	| {kind: 'thread.updated'; location: 'active' | 'archive'; thread: ShellThread}
 	| {kind: 'thread.removed'; threadId: string};
 type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; [k: string]: unknown};
+type Run = {id: string; ordinal: number; userMessageId: string | null; status: string; startedAt: string | null; completedAt: string | null};
 type Projection = {
 	thread: ShellThread;
-	runs: {id: string; ordinal: number; userMessageId: string | null}[];
+	runs: Run[];
 	checkpoints: {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number}[];
 	runtimeRequests: {id: string; status: string}[];
 	visibleTurnItems: {item: TurnItem}[];
@@ -88,7 +90,12 @@ type ServerProvider = {
 	enabled?: boolean;
 	models?: {slug: string; name: string; isLegacy?: boolean}[];
 	usageLimits?: {windows?: {label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
+	// The agent's own slash commands (built-ins and skills); a workspace
+	// snapshot holds the ones it offers in a particular folder.
+	slashCommands?: SlashCommandInfo[];
+	workspaceSnapshots?: {cwd: string; slashCommands: SlashCommandInfo[]}[];
 };
+type SlashCommandInfo = {name: string; description?: string; input?: {hint?: string}};
 type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string};
 type PeerLink = {environmentId: string; label: string; urls: string[]; status: string};
 
@@ -130,9 +137,19 @@ const itemStatus = (it: TurnItem): 'ok' | 'err' | 'run' => {
 	return 'run';
 };
 
-const toMessages = (items: TurnItem[], cwd: string): Msg[] => {
+// A run that has finished ends with a line saying how long it took, as Claude
+// Code ends each turn.
+type DiffLine = {n: number; s: ' ' | '+' | '-'; t: string};
+const FINISHED_RUN = new Set(['completed', 'failed']);
+
+const toMessages = (items: TurnItem[], cwd: string, runs: Run[]): Msg[] => {
 	const out: Msg[] = [];
-	for (const it of items) {
+	const endRun = (runId: unknown) => {
+		const r = runs.find(x => x.id === runId);
+		if (!r || !FINISHED_RUN.has(r.status) || !r.startedAt || !r.completedAt) return;
+		out.push({kind: 'turn', id: `turn-${r.id}`, seconds: Math.max(1, Math.round((time(r.completedAt) - time(r.startedAt)) / 1000)), at: time(r.completedAt)});
+	};
+	items.forEach((it, i) => {
 		switch (it.type) {
 			case 'user_message':
 				out.push({kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)});
@@ -140,18 +157,20 @@ const toMessages = (items: TurnItem[], cwd: string): Msg[] => {
 			case 'assistant_message':
 				if (String(it['text'] ?? '').trim()) out.push({kind: 'assistant', id: it.id, text: String(it['text'])});
 				break;
-			case 'command_execution':
+			case 'command_execution': {
 				// T3's own "Preparing workspace" step isn't something the agent did.
 				if (it['input'] === 'Preparing workspace') break;
+				const failed = it['outputIndicatesFailure'] === true || (typeof it['exitCode'] === 'number' && it['exitCode'] !== 0);
 				out.push({
 					kind: 'tool',
 					id: it.id,
 					name: 'Bash',
 					arg: toolArg(it['input']),
-					status: itemStatus(it),
+					status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
 					out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
 				});
 				break;
+			}
 			case 'dynamic_tool':
 			case 'file_search':
 			case 'web_search':
@@ -159,36 +178,55 @@ const toMessages = (items: TurnItem[], cwd: string): Msg[] => {
 					kind: 'tool',
 					id: it.id,
 					name: String(it['toolName'] ?? (it.type === 'web_search' ? 'WebSearch' : 'Search')),
-					arg: toolArg(it['input'] ?? it['query'] ?? it.title),
+					arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
 					status: itemStatus(it),
-					out: lines(it['output']),
+					out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
 				});
 				break;
 			case 'file_change': {
 				const file = String(it['fileName'] ?? '');
 				const add = it['additions'];
 				const del = it['deletions'];
-				const diff = lines(it['diffStr']);
-				let n = 0;
+				const oldStr = typeof it['oldStr'] === 'string' ? it['oldStr'] : null;
+				const newStr = typeof it['newStr'] === 'string' ? it['newStr'] : null;
+				let oldN = 0;
+				let newN = 0;
+				// The diff when T3 has one; otherwise the old and new text of the edit, unnumbered.
+				const diff = lines(it['diffStr']).length
+					? lines(it['diffStr'])
+							.filter(l => !l.startsWith('+++') && !l.startsWith('---'))
+							.flatMap((l): DiffLine[] => {
+								// A hunk header only sets where each side's numbering continues.
+								// Removed lines carry their old line number, others their new one.
+								const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+								if (hunk) {
+									oldN = Number(hunk[1]) - 1;
+									newN = Number(hunk[2]) - 1;
+									return [];
+								}
+								const s = l[0] === '+' ? '+' : l[0] === '-' ? '-' : ' ';
+								if (s === '-') return [{n: ++oldN, s, t: l.slice(1)}];
+								if (s === '+') return [{n: ++newN, s, t: l.slice(1)}];
+								oldN++;
+								return [{n: ++newN, s, t: l.slice(1)}];
+							})
+					: [...lines(oldStr).map((t): DiffLine => ({n: 0, s: '-', t})), ...lines(newStr).map((t): DiffLine => ({n: 0, s: '+', t}))];
 				out.push({
 					kind: 'diff',
 					id: it.id,
 					file: file.startsWith('/') ? relative(cwd, file) || file : file,
-					summary: typeof add === 'number' && typeof del === 'number' ? `${add} additions, ${del} removals` : 'changed',
-					lines: diff
-						.filter(l => !l.startsWith('+++') && !l.startsWith('---'))
-						.map(l => {
-							const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(l);
-							if (hunk) n = Number(hunk[1]) - 1;
-							const s = l[0] === '+' ? '+' : l[0] === '-' ? '-' : ' ';
-							if (s !== '-') n++;
-							return {n, s, t: l.slice(1)};
-						}),
+					added: typeof add === 'number' ? add : null,
+					removed: typeof del === 'number' ? del : null,
+					created: newStr !== null && !oldStr,
+					lines: diff,
 				});
 				break;
 			}
 			case 'subagent':
 				out.push({kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])});
+				break;
+			case 'run_interrupt_result':
+				out.push({kind: 'interrupted', id: it.id});
 				break;
 			case 'error': {
 				const f = it['failure'] as {message?: string} | undefined;
@@ -199,9 +237,13 @@ const toMessages = (items: TurnItem[], cwd: string): Msg[] => {
 				// reasoning, checkpoints, notices, plans and requests are not transcript lines.
 				break;
 		}
-	}
+		// The last item of a finished run is followed by its duration.
+		const next = items[i + 1];
+		if (it['runId'] && (!next || next['runId'] !== it['runId'])) endRun(it['runId']);
+	});
 	return out;
 };
+
 
 const pendingRequests = (p: Projection): {approval: Approval | null; question: Question | null} => {
 	const pending = new Set(p.runtimeRequests.filter(r => r.status === 'pending').map(r => r.id));
@@ -410,7 +452,8 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const toThread = (env: Env, t: ShellThread): Thread | null => {
-		if (t.archivedAt || t.deletedAt || t.lineage?.parentThreadId) return null;
+		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
+		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return null;
 		const project = env.projects.get(t.projectId);
 		if (!project || project.archivedAt) return null;
 		const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
@@ -452,7 +495,9 @@ export const createT3Backend = (): Backend => {
 			provider: providerOf(t.modelSelection.instanceId),
 			model: modelName(env, t.modelSelection),
 			effort: effortOf(t.modelSelection),
-			mode: t.runtimeMode,
+			mode: t.interactionMode === 'plan' ? 'plan' : t.runtimeMode,
+			providerInstanceId: t.modelSelection.instanceId,
+			runId: t.activeRunId ?? t.latestRunId,
 			status,
 			reason,
 			shelved: (t.tags ?? []).includes(SHELVED_TAG),
@@ -491,7 +536,7 @@ export const createT3Backend = (): Backend => {
 		for (const [id, p] of projections) {
 			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
 			const {approval, question} = pendingRequests(p);
-			details[id] = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir()), approval, question};
+			details[id] = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir(), p.runs), approval, question};
 		}
 		const usage: Usage = (local.config?.providers ?? [])
 			.filter(p => p.usageLimits?.windows?.length)
@@ -664,7 +709,24 @@ export const createT3Backend = (): Backend => {
 		settle: threadId => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId}),
 		unsettle: threadId => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'}),
 		rename: (threadId, title) => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title}),
-		setMode: (threadId, mode) => dispatch(envOfThread(threadId), {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode}),
+		// Plan is T3's interaction mode, separate from the runtime mode; leaving
+		// plan turns it off before the next runtime mode is set.
+		setMode: async (threadId, mode) => {
+			const env = envOfThread(threadId);
+			if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
+			if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
+			await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
+		},
+		agentCommands: (machineId, providerInstanceId, cwd) => {
+			const env = envs.get(machineId);
+			if (!env) throw new Error(`agentCommands: no machine ${machineId}`);
+			const provider = (env.config ?? local.config)?.providers.find(p => p.instanceId === providerInstanceId);
+			if (!provider) return [];
+			// T3 keeps a per-folder list (project commands and skills) next to the
+			// agent's general one, and its own client uses the folder's when it has it.
+			const list = provider.workspaceSnapshots?.find(w => w.cwd === cwd)?.slashCommands ?? provider.slashCommands ?? [];
+			return list.map(c => ({name: c.name, description: c.description ?? '', hint: c.input?.hint ?? null}));
+		},
 		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
 		fork: async threadId => {
 			const targetThreadId = randomUUID();
@@ -708,8 +770,8 @@ export const createT3Backend = (): Backend => {
 				title: t.text.split('\n')[0]!.slice(0, 80),
 				generateTitle: true,
 				modelSelection: {instanceId: t.model.providerInstanceId, model: t.model.id, ...(t.effort && t.model.effortOption ? {options: [{id: t.model.effortOption, value: t.effort}]} : {})},
-				runtimeMode: 'auto',
-				interactionMode: 'default',
+				runtimeMode: t.mode === 'plan' ? 'auto' : t.mode,
+				interactionMode: t.mode === 'plan' ? 'plan' : 'default',
 				workspaceStrategy: t.worktree && !scratch ? {type: 'worktree', baseRef: 'HEAD'} : {type: 'root'},
 				initialMessage: {messageId: randomUUID(), text: t.text, attachments: []},
 			});

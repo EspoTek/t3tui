@@ -1,0 +1,25 @@
+{
+  "name": "t3tui",
+  "version": "0.0.0",
+  "description": "Unofficial keyboard-driven terminal client for T3 Code servers (mockups so far)",
+  "scripts": {
+    "mockups": "tsx src/mockups/index.tsx",
+    "typecheck": "tsc"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "ink": "^8.0.0",
+    "react": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@xterm/headless": "^6.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

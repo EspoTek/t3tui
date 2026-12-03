@@ -1,0 +1,198 @@
+// Drive a terminal program under a pseudo-terminal, press keys, and save what
+// the screen looks like as text, HTML and (optionally) PNG.
+//
+//   npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/01 \
+//     --steps "wait:1500 snap:start key:ctrl+k wait:300 snap:switcher" \
+//     -- npx tsx src/mockups/index.tsx 1
+//
+// Steps: wait:<ms>  key:<name>  type:<text, _ for space>  snap:<name>
+//        exited:<ms>  (fail unless the program has quit within ms)
+// Options: --profile homebrew|basic  Terminal.app profile colours (default homebrew)
+// Keys:  ctrl+<letter> esc enter tab backspace up down left right
+//        shift+up shift+down pgup pgdn
+//
+// The child sees TERM_PROGRAM=Apple_Terminal and no COLORTERM, so colour
+// output is limited to 256 colours exactly as in macOS Terminal.app.
+
+import {spawn, execFileSync} from 'node:child_process';
+import {mkdirSync, writeFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+import xterm from '@xterm/headless';
+import {xterm256} from '../src/mockups/theme.ts';
+
+const args = process.argv.slice(2);
+const dash = args.indexOf('--');
+if (dash === -1) throw new Error('shoot: put the command to run after --');
+const opts = Object.fromEntries(
+	args
+		.slice(0, dash)
+		.join(' ')
+		.split(/\s(?=--)/)
+		.map(s => s.replace(/^--/, '').split(/\s(.*)/s).slice(0, 2)),
+) as Record<string, string>;
+const command = args.slice(dash + 1).join(' ');
+const cols = Number(opts['cols'] ?? 120);
+const rows = Number(opts['rows'] ?? 36);
+const out = resolve(opts['out'] ?? 'shots/run');
+const steps = (opts['steps'] ?? 'wait:1500 snap:screen').split(/\s+/).filter(Boolean);
+const png = opts['png'] !== 'no';
+mkdirSync(out, {recursive: true});
+
+const keys: Record<string, string> = {
+	esc: '\x1b',
+	enter: '\r',
+	tab: '\t',
+	backspace: '\x7f',
+	up: '\x1b[A',
+	down: '\x1b[B',
+	right: '\x1b[C',
+	left: '\x1b[D',
+	'shift+up': '\x1b[1;2A',
+	'shift+down': '\x1b[1;2B',
+	pgup: '\x1b[5~',
+	pgdn: '\x1b[6~',
+	space: ' ',
+};
+const encodeKey = (name: string): string => {
+	const ctrl = /^ctrl\+([a-z\\\]])$/.exec(name);
+	if (ctrl) return String.fromCharCode(ctrl[1]!.charCodeAt(0) & 0x1f);
+	const k = keys[name];
+	if (k === undefined) throw new Error(`shoot: unknown key "${name}"`);
+	return k;
+};
+
+// Terminal.app's built-in 16-colour palette (profiles that don't override it,
+// Homebrew included), and the default text and background of two profiles:
+// Homebrew (read from this Mac's Terminal preferences) and Basic.
+const base16 = [
+	'#000000', '#c23621', '#25bc24', '#adad27', '#492ee1', '#d338d3', '#33bbc8', '#cbcccd',
+	'#818383', '#fc391f', '#31e722', '#eaec23', '#5833ff', '#f935f8', '#14f0f0', '#e9ebeb',
+];
+const profiles: Record<string, {fg: string; bg: string; bold: string}> = {
+	homebrew: {fg: '#28fe14', bg: '#000000', bold: '#00ff00'},
+	basic: {fg: '#000000', bg: '#ffffff', bold: '#000000'},
+};
+const profile = profiles[opts['profile'] ?? 'homebrew'];
+if (!profile) throw new Error(`shoot: unknown --profile ${opts['profile']} (have ${Object.keys(profiles).join(', ')})`);
+const palette = (n: number) => (n < 16 ? base16[n]! : xterm256(n));
+const DEFAULT_FG = profile.fg;
+const DEFAULT_BG = profile.bg;
+
+const term = new xterm.Terminal({cols, rows, allowProposedApi: true});
+// A small Python pty bridge gives the program a real terminal of the given
+// size; Node's own pipes are sockets, which BSD script(1) refuses.
+const bridge = resolve(import.meta.dirname, 'ptybridge.py');
+const child = spawn('uv', ['run', '--no-project', 'python', '-I', bridge, String(cols), String(rows), 'sh', '-c', `exec ${command}`], {
+	stdio: ['pipe', 'pipe', 'inherit'],
+	// Own process group, so the whole tree (uv, python, npx, node) can be
+	// stopped at the end even if the program ignores ^C.
+	detached: true,
+	env: {...process.env, TERM: 'xterm-256color', TERM_PROGRAM: 'Apple_Terminal', COLORTERM: '', FORCE_COLOR: ''},
+});
+const send = (s: string) => child.stdin.write(s);
+child.stdout.on('data', (d: Buffer) => term.write(d));
+let exited = false;
+child.on('exit', () => {
+	exited = true;
+});
+
+const flush = () => new Promise<void>(r => term.write('', () => r()));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+const snap = async (name: string) => {
+	await flush();
+	const buf = term.buffer.active;
+	const text: string[] = [];
+	const html: string[] = [];
+	const cell = buf.getNullCell();
+	for (let y = 0; y < rows; y++) {
+		const line = buf.getLine(buf.viewportY + y);
+		if (!line) continue;
+		text.push(line.translateToString(true));
+		let row = '';
+		for (let x = 0; x < cols; x++) {
+			line.getCell(x, cell);
+			const w = cell.getWidth();
+			if (w === 0) continue;
+			let fg = cell.isFgDefault() ? (cell.isBold() ? profile.bold : DEFAULT_FG) : cell.isFgRGB() ? '#' + cell.getFgColor().toString(16).padStart(6, '0') : palette(cell.getFgColor());
+			let bg = cell.isBgDefault() ? DEFAULT_BG : cell.isBgRGB() ? '#' + cell.getBgColor().toString(16).padStart(6, '0') : palette(cell.getBgColor());
+			if (cell.isInverse()) [fg, bg] = [bg, fg];
+			const style = [`color:${fg}`, `background:${bg}`];
+			if (cell.isBold()) style.push('font-weight:bold');
+			if (cell.isDim()) style.push('opacity:0.6');
+			if (cell.isItalic()) style.push('font-style:italic');
+			if (cell.isUnderline()) style.push('text-decoration:underline');
+			const ch = cell.getChars() || ' ';
+			row += `<span style="${style.join(';')}${w === 2 ? ';width:2ch' : ''}">${esc(ch)}</span>`;
+		}
+		html.push(`<div class="r">${row}</div>`);
+	}
+	writeFileSync(`${out}/${name}.txt`, text.join('\n') + '\n');
+	const page = `<!doctype html><meta charset="utf-8"><style>
+body{margin:0;background:${DEFAULT_BG}}
+.t{font:15px/19px Menlo,monospace;white-space:pre;padding:8px;width:${cols}ch}
+.r{height:19px;display:flex}
+.r span{display:inline-block;width:1ch;height:19px;line-height:19px}
+</style><div class="t">${html.join('')}</div>`;
+	const htmlPath = `${out}/${name}.html`;
+	writeFileSync(htmlPath, page);
+	if (png) {
+		const width = Math.ceil(cols * 9.03) + 16;
+		const height = rows * 19 + 16;
+		const shot = () =>
+			execFileSync(
+				'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+				[
+					'--headless=new',
+					'--disable-gpu',
+					'--hide-scrollbars',
+					`--user-data-dir=${out}/.chrome`,
+					`--window-size=${width},${height}`,
+					`--screenshot=${out}/${name}.png`,
+					`file://${htmlPath}`,
+				],
+				{stdio: 'ignore', timeout: 30_000, killSignal: 'SIGKILL'},
+			);
+		// Headless Chrome occasionally hangs on start-up; one retry, then fail loudly.
+		try {
+			shot();
+		} catch (error) {
+			console.log(`shoot: screenshot ${name} failed (${(error as Error).message.split('\n')[0]}), retrying once`);
+			shot();
+		}
+	}
+	console.log(`shoot: saved ${name} (${out}/${name}.${png ? 'png' : 'txt'})`);
+};
+
+const started = Date.now();
+const stopTree = () => {
+	if (!exited) process.kill(-child.pid!, 'SIGTERM');
+};
+try {
+	for (const step of steps) {
+		const [kind, ...rest] = step.split(':');
+		const arg = rest.join(':');
+		if (kind === 'exited') {
+			await sleep(Number(arg || 1500));
+			if (!exited) throw new Error('shoot: expected the program to have quit, but it is still running');
+			console.log('shoot: program quit as expected');
+			continue;
+		}
+		if (exited) throw new Error(`shoot: program exited before step "${step}"`);
+		if (kind === 'wait') await sleep(Number(arg));
+		else if (kind === 'key') {
+			send(arg.length === 1 ? arg : encodeKey(arg));
+			await sleep(120);
+		} else if (kind === 'type') {
+			send(arg.replace(/_/g, ' '));
+			await sleep(150);
+		} else if (kind === 'snap') await snap(arg);
+		else throw new Error(`shoot: unknown step "${step}"`);
+	}
+} finally {
+	// The program's own children hold our stderr open, so always stop the tree.
+	stopTree();
+}
+console.log(`shoot: done in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+process.exit(0);

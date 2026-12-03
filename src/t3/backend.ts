@@ -251,7 +251,7 @@ type Env = {
 // (used to test against a separate server that can't touch real threads).
 const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
 
-const runtimeOrigin = (): string => {
+export const runtimeOrigin = (): string => {
 	const file = join(T3_HOME, 'userdata', 'server-runtime.json');
 	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing). Open T3 Code or run \`t3 serve\`.`);
 	return (JSON.parse(readFileSync(file, 'utf8')) as {origin: string}).origin;
@@ -259,7 +259,13 @@ const runtimeOrigin = (): string => {
 
 // A bearer token for this machine's server, minted from the local T3 state
 // the same way T3's own CLI does it.
-const localToken = (): string => execFileSync('t3', ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+export const localToken = (): string => execFileSync('t3', ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+
+// Tokens for the other machines, minted there by `t3tui link` and kept in a
+// file only you can read: {environmentId: {label, url, token}}.
+export const TOKENS_FILE = join(homedir(), '.config', 't3tui', 'tokens.json');
+export type SavedToken = {label: string; url: string; token: string};
+export const readTokens = (): Record<string, SavedToken> => (existsSync(TOKENS_FILE) ? (JSON.parse(readFileSync(TOKENS_FILE, 'utf8')) as Record<string, SavedToken>) : {});
 
 export const createT3Backend = (): Backend => {
 	const listeners = new Set<() => void>();
@@ -276,84 +282,92 @@ export const createT3Backend = (): Backend => {
 		listeners.forEach(fn => fn());
 	};
 
-	const token = localToken();
+	// One live connection per machine: its threads and projects stream in,
+	// and its config (providers, usage) is refreshed every minute.
+	const attach = (env: Env, base: () => string, token: string) => {
+		const conn = new RpcConnection(
+			env.label,
+			async () => {
+				const origin = base();
+				const res = await fetch(`${origin}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}});
+				if (res.status === 401) throw new Error(`${env.label} rejected t3tui's token (expired or revoked); run \`t3tui link\``);
+				if (!res.ok) throw new Error(`${env.label} refused a connection ticket (HTTP ${res.status})`);
+				const {ticket} = (await res.json()) as {ticket: string};
+				return `${origin.replace(/^http/, 'ws')}/ws?orchestrationProtocol=2&clientSurface=cli&wsTicket=${encodeURIComponent(ticket)}`;
+			},
+			state => {
+				env.state = state;
+				if (env.local) connection = state;
+				changed();
+			},
+		);
+		env.conn = conn;
+		conn.stream('orchestration.subscribeShell', {requestCompletionMarker: true}, values => {
+			for (const v of values as ShellItem[]) {
+				if (v.kind === 'snapshot') {
+					// A snapshot can come in parts (a later part may carry only
+					// repository details), so each part replaces only what it has.
+					if (v.snapshot.threads.length) env.threads = new Map(v.snapshot.threads.map(t => [t.id, t]));
+					if (v.snapshot.projects.length) env.projects = new Map(v.snapshot.projects.map(p => [p.id, p]));
+				} else if (v.kind === 'thread.updated') {
+					if (v.location === 'archive') env.threads.delete(v.thread.id);
+					else env.threads.set(v.thread.id, v.thread);
+				} else if (v.kind === 'thread.removed') env.threads.delete(v.threadId);
+				else if (v.kind === 'project.updated') env.projects.set(v.project.id, v.project);
+				else if (v.kind === 'project.removed') env.projects.delete(v.projectId);
+			}
+			changed();
+		});
+		const refreshConfig = () =>
+			conn.call<ServerConfig>('server.getConfig', {}).then(
+				config => {
+					env.config = config;
+					changed();
+				},
+				(e: Error) => {
+					env.state = {state: 'error', detail: `server.getConfig: ${e.message}`};
+					if (env.local) connection = env.state;
+					changed();
+				},
+			);
+		void refreshConfig();
+		setInterval(() => void refreshConfig(), 60_000).unref();
+	};
+
 	const origin = runtimeOrigin();
 	const local: Env = {id: 'local', label: 'this machine', local: true, conn: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
 	envs.set(local.id, local);
+	attach(local, runtimeOrigin, localToken());
+	const conn = local.conn!;
 
-	local.conn = new RpcConnection(
-		'this machine',
-		async () => {
-			const base = runtimeOrigin();
-			const res = await fetch(`${base}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}});
-			if (!res.ok) throw new Error(`T3 refused a connection ticket (HTTP ${res.status})`);
-			const {ticket} = (await res.json()) as {ticket: string};
-			return `${base.replace(/^http/, 'ws')}/ws?orchestrationProtocol=2&clientSurface=cli&wsTicket=${encodeURIComponent(ticket)}`;
-		},
-		state => {
-			local.state = state;
-			connection = state;
-			changed();
-		},
-	);
-	const conn = local.conn;
-
-	// Who this machine is, and which other machines it's linked to.
+	// Who this machine is, and the other machines it's linked to. A linked
+	// machine with a t3tui token (from `t3tui link`) gets its own connection.
 	void (async () => {
 		const descriptor = (await (await fetch(`${origin}/.well-known/t3/environment`)).json()) as {environmentId: string; label: string};
 		local.label = shortLabel(descriptor.label);
+		const tokens = readTokens();
 		const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
 		for (const l of links) {
-			envs.set(l.environmentId, {
+			const env: Env = {
 				id: l.environmentId,
 				label: shortLabel(l.label),
 				local: false,
 				conn: null,
-				state: {state: 'error', detail: 'not connected yet: needs a t3tui token on that machine'},
+				state: {state: 'error', detail: 'not connected: run `t3tui link` to give t3tui a token there'},
 				projects: new Map(),
 				threads: new Map(),
 				config: null,
-			});
+			};
+			envs.set(env.id, env);
+			const saved = tokens[l.environmentId];
+			const url = l.urls[0];
+			if (saved && url) attach(env, () => url, saved.token);
 		}
 		changed();
 	})().catch((e: Error) => {
 		connection = {state: 'error', detail: e.message};
 		changed();
 	});
-
-	conn.stream('orchestration.subscribeShell', {requestCompletionMarker: true}, values => {
-		for (const v of values as ShellItem[]) {
-			if (v.kind === 'snapshot') {
-				// A snapshot can come in parts (a later part may carry only
-				// repository details), so each part replaces only what it has.
-				if (v.snapshot.threads.length) local.threads = new Map(v.snapshot.threads.map(t => [t.id, t]));
-				if (v.snapshot.projects.length) local.projects = new Map(v.snapshot.projects.map(p => [p.id, p]));
-			} else if (v.kind === 'thread.updated') {
-				if (v.location === 'archive') local.threads.delete(v.thread.id);
-				else local.threads.set(v.thread.id, v.thread);
-			} else if (v.kind === 'thread.removed') local.threads.delete(v.threadId);
-			else if (v.kind === 'project.updated') local.projects.set(v.project.id, v.project);
-			else if (v.kind === 'project.removed') local.projects.delete(v.projectId);
-		}
-		changed();
-	});
-
-	const refreshConfig = async () => {
-		local.config = await conn.call<ServerConfig>('server.getConfig', {});
-		changed();
-	};
-	void refreshConfig().catch((e: Error) => {
-		connection = {state: 'error', detail: `server.getConfig: ${e.message}`};
-		changed();
-	});
-	setInterval(
-		() =>
-			void refreshConfig().catch((e: Error) => {
-				connection = {state: 'error', detail: `server.getConfig: ${e.message}`};
-				changed();
-			}),
-		60_000,
-	).unref();
 
 	// ---- view model ----
 
@@ -373,8 +387,8 @@ export const createT3Backend = (): Backend => {
 					})),
 			);
 
-	const modelName = (sel: ModelSelection) => {
-		const p = local.config?.providers.find(x => x.instanceId === sel.instanceId);
+	const modelName = (env: Env, sel: ModelSelection) => {
+		const p = (env.config ?? local.config)?.providers.find(x => x.instanceId === sel.instanceId);
 		return p?.models?.find(m => m.slug === sel.model)?.name ?? sel.model;
 	};
 
@@ -419,7 +433,7 @@ export const createT3Backend = (): Backend => {
 			projectName: scratch ? 'No project' : project.title,
 			title: t.title,
 			provider: providerOf(t.modelSelection.instanceId),
-			model: modelName(t.modelSelection),
+			model: modelName(env, t.modelSelection),
 			effort: effortOf(t.modelSelection),
 			status,
 			reason,
@@ -457,7 +471,7 @@ export const createT3Backend = (): Backend => {
 		const threads = [...envs.values()].flatMap(e => [...e.threads.values()].map(t => toThread(e, t)).filter((t): t is Thread => t !== null));
 		const details: Record<string, ThreadDetail> = {};
 		for (const [id, p] of projections) {
-			const project = local.projects.get(p.thread.projectId);
+			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
 			const {approval, question} = pendingRequests(p);
 			details[id] = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir()), approval, question};
 		}
@@ -521,12 +535,14 @@ export const createT3Backend = (): Backend => {
 
 	// PR check summaries for threads that have a PR, refreshed every two minutes.
 	const refreshChecks = async () => {
-		for (const t of local.threads.values()) {
+		for (const env of envs.values()) {
+		if (!env.conn || env.state.state !== 'ready') continue;
+		for (const t of env.threads.values()) {
 			const link = t.linkedPullRequest;
 			if (!link || t.archivedAt) continue;
 			if (t.settledOverride === 'settled' || t.settledAt) continue;
 			// A repo whose checks can't be read shows its PR with a '?' rather than as having none.
-			const r = await conn
+			const r = await env.conn
 				.call<{checks: {status: string}[]} | null>('pullRequests.checks', {projectId: link.projectId, repository: link.repository, number: link.number, allowStale: true})
 				.catch(() => 'error' as const);
 			if (r === 'error') {
@@ -538,10 +554,34 @@ export const createT3Backend = (): Backend => {
 			const failed = r.checks.some(c => c.status === 'failure' || c.status === 'cancelled');
 			prChecks.set(`${t.id}#${link.number}`, {passed, total: r.checks.length, checks: failed ? 'fail' : passed === r.checks.length ? 'pass' : 'pending'});
 		}
+		}
 		changed();
 	};
 	setTimeout(() => void refreshChecks(), 4000).unref();
 	setInterval(() => void refreshChecks(), 120_000).unref();
+
+	// The same dry run on another machine, through T3's directory listing. A
+	// worktree's .git is a file, which can't be listed as a folder; its parent
+	// repo can't be read that way, so it is named only when the import is applied.
+	const planRemote = async (env: Env): Promise<ImportPlan[number]> => {
+		const browse = (path: string) => env.conn!.call<{entries: {name: string; fullPath: string}[]}>('filesystem.browse', {partialPath: path});
+		const known = new Set([...env.projects.values()].map(p => p.workspaceRoot));
+		const plan: ImportPlan[number] = {machineId: env.id, machineName: env.label, add: [], attach: [], skipped: [], known: 0};
+		const {entries} = await browse('~/git/');
+		await Promise.all(
+			entries.map(async e => {
+				const inside = await browse(`${e.fullPath}/`).catch(() => null);
+				if (!inside) return plan.skipped.push({name: e.name, why: 'not a folder'});
+				if (!inside.entries.some(x => x.name === '.git')) return plan.skipped.push({name: e.name, why: 'not a git repo'});
+				if (known.has(e.fullPath)) return plan.known++;
+				const gitDir = await browse(`${e.fullPath}/.git/`).catch(() => null);
+				if (gitDir) plan.add.push({name: e.name, path: `~/git/${e.name}`});
+				else plan.attach.push({path: `~/git/${e.name}`, parent: '(its repo)'});
+			}),
+		);
+		plan.add.sort((a, b) => a.name.localeCompare(b.name));
+		return plan;
+	};
 
 	const backend: Backend = {
 		snapshot: () => (cached ??= build()),
@@ -682,7 +722,7 @@ export const createT3Backend = (): Backend => {
 					plan.attach.push({path: path.replace(homedir(), '~'), parent: parent ? parent.replace(homedir(), '~') : '(unknown repo)'});
 				} else plan.add.push({name, path: path.replace(homedir(), '~')});
 			}
-			const others = [...envs.values()].filter(e => !e.local).map(e => ({machineId: e.id, machineName: e.label, add: [], attach: [], skipped: [{name: '~/git', why: 'machine not connected yet'}], known: 0}));
+			const others = await Promise.all([...envs.values()].filter(e => !e.local).map(e => (e.conn && e.state.state === 'ready' ? planRemote(e) : {machineId: e.id, machineName: e.label, add: [], attach: [], skipped: [{name: '~/git', why: 'machine not connected'}], known: 0})));
 			return [plan, ...others];
 		},
 		openTerminal: async (threadId, cols, rows) => {

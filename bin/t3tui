@@ -1,4 +1,4 @@
 #!/bin/sh
 # t3tui launcher: runs the TypeScript entry point with the repo's own tsx.
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-exec "$here/node_modules/.bin/tsx" "$here/src/app/main.tsx" "$@"
+exec "$here/node_modules/.bin/tsx" --tsconfig "$here/tsconfig.json" "$here/src/app/main.tsx" "$@"

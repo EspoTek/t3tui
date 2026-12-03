@@ -18,7 +18,8 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
 	console.log(`t3tui: a terminal client for T3 Code servers
 ${UNOFFICIAL}
 
-Usage: t3tui
+Usage: t3tui          open t3tui
+       t3tui link     give t3tui a login on each linked machine (over ssh)
 
 Needs a running T3 Code server on this machine (the desktop app, \`t3 serve\` or
 the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
@@ -46,6 +47,12 @@ const App = ({backend}: {backend: Backend}) => {
 		</KeyBusContext.Provider>
 	);
 };
+
+if (process.argv[2] === 'link') {
+	const {link} = await import('./link.ts');
+	await link();
+	process.exit();
+}
 
 let backend: Backend;
 try {

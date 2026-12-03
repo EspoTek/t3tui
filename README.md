@@ -2,52 +2,90 @@
 
 > **Unofficial project.** t3tui is not affiliated with, endorsed by or maintained by T3 Tools, Inc. "T3 Code" is their trademark, and t3tui uses none of their logos or branding. It is a separate client that talks to T3 Code servers.
 
-t3tui is a keyboard-driven terminal client for the T3 Code servers on your machines, meant to feel as much like Claude Code as possible while adding things T3 Code doesn't do: a Shelved section for threads you want out of the way, automatic import of every repo in `~/git`, a terminal pane on the thread's own machine, and search across every machine.
+t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code servers, designed to look and behave like Claude Code. It connects to the T3 Code server on this Mac over its WebSocket API, and to your other machines once `t3tui link` has given it a login on each.
 
-**Status:** mockups only. Nothing here talks to a server yet; every machine, project and thread on screen is invented.
+## Requirements
 
-## Running the mockups
+- Node 22 or newer.
+- A running T3 Code server on this Mac: the T3 Code desktop app, `t3 serve`, or the background service from `t3 up`.
+- [Alacritty](https://alacritty.org/) if you want the macOS Dock app.
+- `uv` and Google Chrome only if you want to run the screenshot tool.
 
-You need Node 22 or newer.
+## Install and run
 
 ```sh
-npm install
-npm run mockups        # opens the index of screens
-npm run mockups -- 7   # opens screen 7 directly
+./scripts/install.sh
 ```
 
-The window must be at least 100 columns by 28 rows; 140 by 40 or larger shows them best. They are built for Apple Terminal.app, so the shortcuts use Ctrl rather than Cmd. Colours come from your terminal profile: ordinary text uses its default colour and everything else uses its 16 ANSI colours, with no painted backgrounds, so a green-on-black profile, a light one or a translucent window all look like themselves.
+The installer runs `npm install`, links `~/.local/bin/t3tui` (make sure `~/.local/bin` is on your `PATH`), and on a Mac with Alacritty builds `~/Applications/t3tui.app`, which you can drag to the Dock.
 
-Moving between mockups uses a Ctrl+X prefix, so it never clashes with the keys inside a screen:
+Start it from a terminal with `t3tui`, or open `~/Applications/t3tui.app`. Shortcuts use `⌘` in the Dock app (an Alacritty window) and `⌥` in Terminal.app (with **Use Option as Meta key** enabled in your profile) and over SSH; t3tui shows the matching symbol automatically.
 
-| Keys | Does |
+## Connecting other machines
+
+Run `t3tui link` to mint a 30-day login on each linked machine over `ssh` using that machine's own `t3` CLI. Tokens are saved in `~/.config/t3tui/tokens.json`, readable only by your user account. To revoke a login, run `t3 auth session list` and `t3 auth session revoke <id>` on that machine.
+
+## Shortcuts
+
+In Terminal.app and over SSH, use `⌥` in place of `⌘`.
+
+| Key | Action |
 |---|---|
-| `^X n` / `^X p` | next / previous screen |
-| `^X v` | next variant of this screen |
-| `^X 1`…`^X 9` | jump to a screen |
-| `^X i` | back to the index |
-| `^X h` | hide or show the top banner |
-| `^X q` or `^C` | quit |
+| `⌘K` | Switch thread |
+| `⌘N` | Start a new thread |
+| `Shift ↑` / `Shift ↓` | Previous or next thread |
+| `⌘S` | Shelve or unshelve the current thread |
+| `⌘B` | Show or hide the thread list |
+| `⌘T` | Show and focus the terminal, or hide it when focused (the shell keeps running) |
+| `⌘F` | Search every thread |
+| `⌘U` | Show usage for every agent |
+| `⌘O` | Fold or unfold tool output |
+| `/` | Open slash commands |
+| `?` | Show shortcuts |
+| `Esc` | Interrupt the agent |
+| `Esc Esc` | Rewind to an earlier message, or clear what you typed |
+| `↑` on empty input | Recall your last message |
+| `^Z` | Restore deleted text (kept in memory only, never saved to disk) |
+| `\` then `Enter` | Insert a new line |
+| `PgUp` / `PgDn` | Scroll the conversation |
 
-Inside the screens, the shortcuts are the ones t3tui would have: `?` lists them.
+Starting a new thread (`⌘N`) asks for a project first—a repo, **No project** (T3's scratch area) or **New project…**—followed by model, effort and whether to work in a new worktree or the project folder; the thread itself is created when you send its first message.
 
-## The screens
+Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a worktree thread, whereas in a thread working in the project folder it moves only the conversation back because T3 only restores files in worktrees.
 
-1. Sidebar and thread, composer first (Claude Code habits)
-2. Sidebar and thread, modal navigation (vim-style j/k)
-3. Claude Code layout with a thread switcher (^K)
-4. Dashboard with a column per machine
-5. Sidebar sections and three ways of grouping them
-6. New thread (^N): project first, then model, effort and worktree
-7. The agent asks for approval, or asks a question
-8. Terminal pane (^T), below or beside the thread
-9. Slash commands, including t3tui's own such as `/shelve`
-10. Rewind (Esc Esc)
-11. Search every machine (^F)
-12. New project, and the summary of importing `~/git`
-13. Statusline variants, including a run of your real `~/.claude/statusline.sh`
-14. PR and CI status, and the Needs-attention notification
+## Sidebar and shelving
 
-## Screenshots without a terminal
+The sidebar pins **Needs attention** at the top and stacks **Shelved**, **Working** and **Settled** at the bottom; **Settled** shows only a count until you move into it. Hiding the sidebar with `⌘B` leaves a `● N need attention` badge in the bottom-right corner whenever threads are waiting.
 
-`scripts/shoot-mockups.sh <out-dir> [screens…]` runs each screen in a pseudo-terminal posing as Terminal.app, presses the keys that screen is about, and saves every step as text, HTML and PNG. It needs `uv` (for a small Python pty bridge) and Google Chrome (to turn the HTML into PNGs). Screenshots use Terminal.app's colours with the Homebrew profile by default; `PROFILE=basic` renders them black on white instead.
+Shelving (`⌘S` or `/shelve`) moves a thread to **Shelved** until you send something in it—a message, an approval or an answer. Reading a shelved thread does not unshelve it, and shelving does not stop the agent from working.
+
+## Statusline
+
+If `~/.claude/statusline.sh` exists, t3tui runs it and displays its first two lines, feeding it usage for the current thread's agent only. Press `⌘U` to view usage across every agent.
+
+## Development and testing
+
+To test against an isolated T3 server without touching your main workspace, start one with its own base directory and point `t3tui` at it:
+
+```sh
+t3 serve --base-dir /tmp/t3-test --port 3999 --no-browser
+T3CODE_HOME=/tmp/t3-test t3tui
+```
+
+New projects and the `~/git` import still use your real `~/git` unless you also set `T3TUI_GIT_ROOT` to a scratch folder.
+
+To capture scripted terminal screenshots as text, HTML and PNG, run `scripts/shoot.ts` (requires `uv` and Google Chrome):
+
+```sh
+npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/run \
+  --steps "wait:1500 snap:start key:meta+k wait:300 snap:switcher" \
+  -- t3tui
+```
+
+Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
+
+## Not done yet
+
+- Other machines must be set up with `t3tui link` before t3tui can connect to them.
+- The `~/git` import (`/import`) is a dry run only: it lists what would be added and changes nothing, because applying the import is not built yet.
+- New projects can only be created on this Mac.

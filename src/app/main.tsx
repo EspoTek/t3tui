@@ -1,7 +1,11 @@
 // t3tui: a keyboard-driven terminal client for T3 Code servers.
 // Unofficial project, not affiliated with or endorsed by T3 Tools, Inc.
 
+// First, so that a request to restart is caught from the start (see the file).
+import {onRestartAsked} from './restart-signal.ts';
 import {spawn} from 'node:child_process';
+import {homedir} from 'node:os';
+import {isAbsolute, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {useMemo} from 'react';
 import {Box, Text, render, useApp, useInput, usePaste, useWindowSize, type Instance} from 'ink';
@@ -12,11 +16,12 @@ import {createT3Backend} from '../t3/backend.ts';
 import {c} from '../ui/theme.ts';
 import {DISABLE_MOUSE, ENABLE_MOUSE, mouseStdin} from '../ui/mouse.ts';
 import type {Backend} from '../ui/model.ts';
-import {COMMIT, MANIFEST_URL, RESTART_CODE, UPDATE_PUBLIC_KEY} from './build.ts';
+import {MANIFEST_URL, RELEASE, RESTART_CODE, UPDATE_PUBLIC_KEY} from './build.ts';
+import {APP_PID, DOCK, RESUME_FILE} from './launch.ts';
 import {LOG_FILE, log} from './log.ts';
-import {saveResume, takeResume, type Release, type Session} from './resume.ts';
+import {RESUME_DIR, requireResumeFile, saveResume, sweepResumes, takeResume, type Release, type Session} from './resume.ts';
 import {createUpdater} from '../update/updater.ts';
-import {platformOf, removeLeftovers} from '../update/install.ts';
+import {alive, installSelf, platformOf, removeLeftovers} from '../update/install.ts';
 
 const UNOFFICIAL = 'Unofficial project, not affiliated with or endorsed by T3 Tools, Inc.';
 const MIN_COLS = 80;
@@ -29,15 +34,38 @@ ${UNOFFICIAL}
 Usage: t3tui            open t3tui
        t3tui link       give t3tui a login on each linked machine (over ssh)
        t3tui --version  print the commit this build was made from
+       t3tui --build    print the build number (increases with each build)
 
 Needs a running T3 Code server on this machine (the desktop app, \`t3 serve\` or
 the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
 	process.exit(0);
 }
 
-// The commit and nothing else, so scripts can compare it.
+// The commit and nothing else, so scripts can compare it. Builds from before
+// there was a build number check an update by this line alone, so it stays
+// as it is and the number has a flag of its own.
 if (process.argv.includes('--version')) {
-	console.log(COMMIT ?? 'dev build');
+	console.log(RELEASE?.commit ?? 'dev build');
+	process.exit(0);
+}
+if (process.argv.includes('--build')) {
+	console.log(RELEASE?.build ?? 'dev build');
+	process.exit(0);
+}
+
+// What scripts/install.sh hands over to, once it has downloaded a release,
+// checked its SHA-512 and unpacked it: this copy installs the archive it
+// came from, with the installer /update uses (src/update/install.ts).
+if (process.argv[2] === '--install-self') {
+	const [artifact, target] = process.argv.slice(3);
+	try {
+		if (RELEASE === null) throw new Error('only a release build installs itself');
+		if (process.argv.length !== 5 || !artifact || !target || !isAbsolute(artifact) || !isAbsolute(target)) throw new Error('usage: t3tui --install-self <archive> <where to install it>, both as full paths');
+		await installSelf(artifact, target, RELEASE, platformOf(process.platform, process.arch), join(homedir(), '.local/bin/t3tui'), line => console.log(`install: ${line}`));
+	} catch (error) {
+		console.error(`install: ${(error as Error).message}`);
+		process.exit(1);
+	}
 	process.exit(0);
 }
 
@@ -72,6 +100,14 @@ if (process.argv[2] === 'link') {
 	await link();
 	process.exit();
 }
+
+// What a restart left for this start is taken before anything else can go
+// wrong: the file holds unsent text and must not outlive the start it was
+// written for. Files that no start picked up are removed here too.
+if (RELEASE !== null && RESUME_FILE === null) throw new Error('this build of t3tui has to be started by its launcher (T3TUI_RESUME is not set)');
+const resumeFile = RESUME_FILE === null ? null : requireResumeFile(RESUME_FILE, RESUME_DIR);
+const resume = resumeFile === null ? null : takeResume(resumeFile, RESUME_DIR);
+sweepResumes(RESUME_DIR, resumeFile, Date.now(), alive);
 
 // A crash must never just make the window vanish. t3tui draws on the
 // alternate screen, and anything printed there is wiped when the terminal
@@ -113,50 +149,47 @@ try {
 	process.exit(1);
 }
 
-// The file a restart leaves its state in for the next copy. A release's
-// launcher (scripts/launcher.sh) names it; a checkout run with tsx has none.
-const resumeFile = process.env['T3TUI_RESUME'];
 // What t3tui exits with once Ink has unmounted.
 let exitCode = 0;
 
 // The t3tui app restarts whole, so a new build's window settings and key
 // bindings take effect: once this window's process has gone, the app that is
 // installed by then is opened and told where the state to restore is.
-const reopenApp = (target: string, resume: string) => {
-	const windowPid = process.env['T3TUI_APP_PID'];
-	if (!windowPid || !/^[0-9]+$/.test(windowPid)) throw new Error("the t3tui app didn't say which process its window is (T3TUI_APP_PID), so it can't be restarted from here");
-	spawn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open --env "T3TUI_RESUME=$2" "$3"', 'sh', windowPid, resume, target], {detached: true, stdio: 'ignore'}).unref();
+const reopenApp = (target: string, resumeFile: string) => {
+	if (APP_PID === null || !/^[0-9]+$/.test(APP_PID)) throw new Error("the t3tui app didn't say which process its window is (T3TUI_APP_PID), so it can't be restarted from here");
+	spawn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open --env "T3TUI_RESUME=$2" "$3"', 'sh', APP_PID, resumeFile, target], {detached: true, stdio: 'ignore', cwd: '/', env: {PATH: '/usr/bin:/bin'}}).unref();
 };
 
 let release: Release | null = null;
-if (COMMIT !== null) {
-	if (!resumeFile) throw new Error('this build of t3tui has to be started by its launcher (T3TUI_RESUME is not set)');
+// What couldn't be cleared up after the update before this start.
+let leftover: string | null = null;
+if (RELEASE !== null) {
 	const platform = platformOf(process.platform, process.arch);
 	const target = platform.targetOf(fileURLToPath(import.meta.url));
-	// This build has started, so the copy it replaced can go.
-	removeLeftovers(target);
-	const updater = createUpdater({manifestUrl: MANIFEST_URL, publicKey: UPDATE_PUBLIC_KEY, commit: COMMIT, platform, target, log});
+	// This build has started, so the copy it replaced can go. The new build
+	// is running whether or not that works, so a failure is told on screen
+	// once the workspace is up, not thrown.
+	try {
+		removeLeftovers(target, platform);
+	} catch (error) {
+		leftover = (error as Error).message;
+		log(`couldn't clear up after an update: ${leftover}`);
+	}
+	const updater = createUpdater({manifestUrl: MANIFEST_URL, publicKey: UPDATE_PUBLIC_KEY, build: RELEASE, platform, target, log});
 	updater.start();
-	let asked: (() => void) | null = null;
-	process.on('SIGUSR2', () => asked?.());
 	release = {
 		updater,
-		restart: resume => {
-			saveResume(resumeFile, resume);
+		restart: state => {
+			saveResume(resumeFile!, RESUME_DIR, state);
 			// In a plain terminal the launcher starts t3tui again in place.
-			if (process.env['T3TUI_DOCK'] === '1') reopenApp(target, resumeFile);
+			if (DOCK) reopenApp(target, resumeFile!);
 			else exitCode = RESTART_CODE;
 			app!.unmount();
 		},
-		onRestartAsked: fn => {
-			asked = fn;
-			return () => {
-				if (asked === fn) asked = null;
-			};
-		},
+		onRestartAsked,
 	};
 }
-const session: Session = {resume: resumeFile ? takeResume(resumeFile) : null, release};
+const session: Session = {resume, release, leftover};
 
 // Mouse reporting stays on only while t3tui runs; the exit handler also runs
 // after a crash, so the shell never gets wheel reports as junk text.

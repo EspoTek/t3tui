@@ -1,6 +1,10 @@
 # Checks every push and pull request, builds the two releases of t3tui, and on
 # master publishes them to the "continuous" release, where scripts/install.sh
-# and t3tui's own updater (src/update) get them.
+# and t3tui's own updater (src/update) get them. Then it installs what it
+# published on a fresh Linux and macOS machine, the way a user would.
+#
+# Every action is pinned to a commit, so a tag moved upstream can't change
+# what runs beside the signing key.
 name: build
 
 on:
@@ -12,6 +16,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # Every build's number: it goes up by one with each run of this workflow,
+  # and a client only takes a build whose number is higher than its own
+  # (src/update/manifest.ts).
+  T3TUI_BUILD_NUMBER: ${{ github.run_number }}
+
 jobs:
   test:
     name: typecheck and tests (${{ matrix.os }})
@@ -21,8 +31,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
           cache: npm
@@ -34,16 +44,17 @@ jobs:
     name: t3tui.app (Apple Silicon)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
           cache: npm
       - run: npm ci
       - name: Build the app
         run: dock/build-app.sh release
-      # The archive as a user gets it: unpacked somewhere else, its signature
-      # must still verify and it must run and name this commit.
+      # The archive as a user gets it: unpacked somewhere else, its seal must
+      # still be whole (it is signed ad hoc, so this is no check of who made
+      # it) and it must run and name this commit and build.
       - name: Smoke-test the archive
         run: |
           set -euo pipefail
@@ -51,9 +62,12 @@ jobs:
           ditto -x -k "dist/t3tui-macos-arm64-$GITHUB_SHA.zip" smoke
           codesign --verify --deep --strict smoke/t3tui.app
           reports="$(smoke/t3tui.app/Contents/Resources/bin/t3tui --version)"
-          echo "t3tui --version: $reports"
+          build="$(smoke/t3tui.app/Contents/Resources/bin/t3tui --build)"
+          echo "t3tui --version: $reports, --build: $build"
           [ "$reports" = "$GITHUB_SHA" ]
-      - uses: actions/upload-artifact@v4
+          [ "$build" = "$T3TUI_BUILD_NUMBER" ]
+          [ "$(cat smoke/t3tui.app/Contents/Resources/t3tui-release.txt)" = "t3tui macos-arm64 $GITHUB_SHA $T3TUI_BUILD_NUMBER" ]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos
           path: dist/t3tui-macos-arm64-${{ github.sha }}.zip
@@ -63,8 +77,8 @@ jobs:
     name: tarball (x86-64 Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 26
           cache: npm
@@ -77,9 +91,12 @@ jobs:
           mkdir smoke
           tar -xzf "dist/t3tui-linux-x64-$GITHUB_SHA.tar.gz" -C smoke
           reports="$(smoke/t3tui/bin/t3tui --version)"
-          echo "t3tui --version: $reports"
+          build="$(smoke/t3tui/bin/t3tui --build)"
+          echo "t3tui --version: $reports, --build: $build"
           [ "$reports" = "$GITHUB_SHA" ]
-      - uses: actions/upload-artifact@v4
+          [ "$build" = "$T3TUI_BUILD_NUMBER" ]
+          [ "$(cat smoke/t3tui/t3tui-release.txt)" = "t3tui linux-x64 $GITHUB_SHA $T3TUI_BUILD_NUMBER" ]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux
           path: dist/t3tui-linux-x64-${{ github.sha }}.tar.gz
@@ -98,21 +115,42 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+    outputs:
+      published: ${{ steps.head.outputs.current }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # Only the commit master points at now is published. A run for an older
+      # commit that finishes late, or one that is run again later, would
+      # otherwise put an older build over a newer one.
+      - name: Publish only the head of master
+        id: head
+        run: |
+          set -euo pipefail
+          head="$(git ls-remote origin refs/heads/master | cut -f1)"
+          [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::master is at $head, not $GITHUB_SHA, so this build is not published"
+            echo "current=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: steps.head.outputs.current == 'true'
         with:
           path: artifacts
           merge-multiple: true
 
       # latest.txt is the signed manifest src/update/manifest.ts describes:
-      # the commit, the SHA-512 of each artifact, and an Ed25519 signature
-      # over every byte before the signature line. Clients trust the
-      # signature, not the release page.
+      # the commit, the build number, the SHA-512 of each artifact, and an
+      # Ed25519 signature over every byte before the signature line. Clients
+      # trust the signature, not the release page.
       - name: Sign the manifest
+        if: steps.head.outputs.current == 'true'
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
@@ -120,11 +158,19 @@ jobs:
           ls -l artifacts
           [ "$(ls artifacts | wc -l)" -eq 2 ]
           echo "$GITHUB_SHA" > body.txt
+          # The build line: the number, as the sha512sum line of a file that
+          # holds just it (the shape builds from before the number can read).
+          mkdir number
+          echo "$T3TUI_BUILD_NUMBER" > "number/build-$T3TUI_BUILD_NUMBER"
+          (cd number && sha512sum "build-$T3TUI_BUILD_NUMBER") >> body.txt
           (cd artifacts && sha512sum "t3tui-macos-arm64-$GITHUB_SHA.zip" "t3tui-linux-x64-$GITHUB_SHA.tar.gz") >> body.txt
+          # The key is on disk only while openssl reads it, and goes however
+          # this step ends.
+          trap 'rm -f signing_key.pem' EXIT
           umask 077
           printf '%s\n' "$UPDATE_SIGNING_KEY" > signing_key.pem
           sig="$(openssl pkeyutl -sign -rawin -inkey signing_key.pem -in body.txt | xxd -p -c 128)"
-          rm signing_key.pem
+          rm -f signing_key.pem
           [ ${#sig} -eq 128 ]
           { cat body.txt; echo "signature $sig"; } > latest.txt
           cat latest.txt
@@ -138,8 +184,10 @@ jobs:
       # The artifacts go up first and the manifest last, so a client never
       # reads a manifest whose files aren't there yet. Their names carry the
       # commit, so the manifest still up names the previous build's files
-      # until the new one replaces it.
+      # until the new one replaces it. (Replacing latest.txt takes it away
+      # for a few seconds; a check in that gap fails and says why.)
       - name: Upload the artifacts
+        if: steps.head.outputs.current == 'true'
         run: |
           set -euo pipefail
           if ! gh release view continuous >/dev/null 2>&1; then
@@ -151,13 +199,15 @@ jobs:
           done
 
       - name: Upload the manifest
+        if: steps.head.outputs.current == 'true'
         run: |
           set -euo pipefail
           gh release upload continuous latest.txt --clobber
-          echo "published $GITHUB_SHA"
+          echo "published $GITHUB_SHA as build $T3TUI_BUILD_NUMBER"
 
       # With the new manifest up, nothing names the older builds' files.
       - name: Remove older builds and point the release at this commit
+        if: steps.head.outputs.current == 'true'
         run: |
           set -euo pipefail
           gh release view continuous --json assets --jq '.assets[].name' | while read -r name; do
@@ -171,10 +221,42 @@ jobs:
           done
           git tag -f continuous "$GITHUB_SHA"
           git push -f origin refs/tags/continuous
-          gh release edit continuous --title "Continuous build" --latest --notes "The newest build of master, at ${GITHUB_SHA}.
+          gh release edit continuous --title "Continuous build" --latest --notes "The newest build of master: build ${T3TUI_BUILD_NUMBER}, at ${GITHUB_SHA}.
 
           Install it with \`curl -fsSL https://raw.githubusercontent.com/EspoTek/t3tui/master/scripts/install.sh | bash\`. An installed t3tui updates itself from here with \`/update\`.
 
           - **macOS (Apple Silicon)**: t3tui-macos-arm64-${GITHUB_SHA}.zip, holding t3tui.app
           - **Linux (x86-64)**: t3tui-linux-x64-${GITHUB_SHA}.tar.gz
           - **latest.txt**: the signed manifest of the two"
+
+  # What was just published, installed the way a user installs it: the real
+  # bootstrap from this commit, on a machine that has never had t3tui. This is
+  # the only place the whole install runs on Linux.
+  install:
+    name: install the published release (${{ matrix.os }})
+    needs: publish
+    if: needs.publish.outputs.published == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Install with the bootstrap
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/EspoTek/t3tui/$GITHUB_SHA/scripts/install.sh" | bash
+      - name: The installed t3tui is this commit and build
+        run: |
+          set -euo pipefail
+          reports="$("$HOME/.local/bin/t3tui" --version)"
+          build="$("$HOME/.local/bin/t3tui" --build)"
+          echo "t3tui --version: $reports, --build: $build"
+          [ "$reports" = "$GITHUB_SHA" ]
+          [ "$build" = "$T3TUI_BUILD_NUMBER" ]
+      - name: Installing again leaves it as it is
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://raw.githubusercontent.com/EspoTek/t3tui/$GITHUB_SHA/scripts/install.sh" | bash | tee again.txt
+          grep -q "is already installed" again.txt
+          [ "$("$HOME/.local/bin/t3tui" --build)" = "$T3TUI_BUILD_NUMBER" ]

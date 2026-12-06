@@ -4,6 +4,7 @@ import {Box, Text} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {PullRequest, Thread} from './model.ts';
+import {DOCK} from '../app/launch.ts';
 
 // UI text is ASCII plus single-width symbols, so length is width.
 export const trunc = (s: string, w: number): string => {
@@ -219,4 +220,4 @@ export const wrapText = (text: string, width: number): string[] => {
 // cmd in the t3tui Dock app (Alacritty sends ESC + key for ⌘ + key), opt in
 // Terminal.app with "Use Option as Meta key", and over SSH; written as
 // Claude Code writes keys, e.g. opt+b.
-export const MOD = process.env['T3TUI_DOCK'] === '1' ? 'cmd' : 'opt';
+export const MOD = DOCK ? 'cmd' : 'opt';

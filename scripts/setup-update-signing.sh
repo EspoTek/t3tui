@@ -2,9 +2,11 @@
 # Sets up the key that signs t3tui's releases. Run it from a checkout, on a
 # machine that keeps the key; every step can be run again.
 #
-#   1. The key: ~/.config/t3tui/update_signing_key.pem, an Ed25519 private key
-#      made once. BACK IT UP: every release already installed only accepts
-#      updates signed with it.
+#   1. The key: ~/.config/t3tui-signing/update_signing_key.pem, an Ed25519
+#      private key made once, in a folder of its own that only you can read
+#      (t3tui keeps its running state in ~/.config/t3tui, and the key has no
+#      business among files the app reads and writes). BACK IT UP: every
+#      release already installed only accepts updates signed with it.
 #   2. The source: the key's public half must be UPDATE_PUBLIC_KEY in
 #      src/app/build.ts. If it isn't, this stops; restore the matching key
 #      instead of changing the constant, or installed copies stop updating.
@@ -17,12 +19,13 @@
 set -euo pipefail
 
 REPO=EspoTek/t3tui
-KEY="$HOME/.config/t3tui/update_signing_key.pem"
+KEY="$HOME/.config/t3tui-signing/update_signing_key.pem"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 
 echo "[1/3] signing key"
 if [ ! -s "$KEY" ]; then
 	mkdir -p "$(dirname "$KEY")"
+	chmod 700 "$(dirname "$KEY")"
 	( umask 077; openssl genpkey -algorithm ed25519 -out "$KEY" )
 	echo "  made $KEY; back it up"
 else

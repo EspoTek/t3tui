@@ -6,6 +6,7 @@
 # dock/alacritty.toml holds the window's settings.
 #
 #   dock/build-app.sh release   dist/t3tui.app and its zip, as CI publishes it
+#                               (needs T3TUI_BUILD_NUMBER; see build-payload.sh)
 #   dock/build-app.sh dev       ~/Applications/t3tui dev.app, running this checkout
 #
 # The release app is the one scripts/install.sh installs and /update keeps up

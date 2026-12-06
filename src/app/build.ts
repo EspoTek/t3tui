@@ -1,10 +1,15 @@
 // What a build knows about itself and where its updates come from.
 
-// The commit a release build was made from, put in by the bundler
-// (scripts/build-payload.sh). A checkout run with tsx has none: that is a dev
-// build, which never updates itself.
+import type {Build} from '../update/install.ts';
+
+// What a release build was made from, put in by the bundler
+// (scripts/build-payload.sh): the commit, and the build's number in the
+// order CI made them, which is what the updater compares with the newest
+// release's (src/update/manifest.ts). A checkout run with tsx has neither:
+// that is a dev build, which never updates itself.
 declare const __T3TUI_COMMIT__: string | undefined;
-export const COMMIT: string | null = typeof __T3TUI_COMMIT__ === 'string' ? __T3TUI_COMMIT__ : null;
+declare const __T3TUI_BUILD__: number | undefined;
+export const RELEASE: Build | null = typeof __T3TUI_COMMIT__ === 'string' && typeof __T3TUI_BUILD__ === 'number' ? {commit: __T3TUI_COMMIT__, build: __T3TUI_BUILD__} : null;
 
 // The signed manifest of the newest build of master, which
 // .github/workflows/build.yml publishes; the artifacts are beside it.

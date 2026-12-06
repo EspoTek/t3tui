@@ -104,7 +104,7 @@ export type State = {
 	phase: Phase;
 	// The newest manifest that verified, or null before the first one has.
 	latest: Manifest | null;
-	// Whether `latest` is a build other than this one: what the note at the
+	// Whether `latest` is a newer build than this one: what the note at the
 	// bottom of the screen shows.
 	available: boolean;
 };
@@ -120,11 +120,12 @@ const requireChecking = (s: State, what: string) => {
 };
 
 // A check fetched `found`, whose signature has already verified. `build` is
-// the commit this build was made from. The release only ever holds the newest
-// master build, so any difference means this build is older.
-export const afterCheckOk = (s: State, found: Manifest, build: string): State => {
+// this build's number. Only a higher number is an update: a manifest of this
+// build or of an older one (a release page serving an old manifest, or two
+// publishes that finished out of order) offers nothing.
+export const afterCheckOk = (s: State, found: Manifest, build: number): State => {
 	requireChecking(s, 'a check');
-	return {phase: 'idle', latest: found, available: found.commit !== build};
+	return {phase: 'idle', latest: found, available: found.build > build};
 };
 
 // A check failed. The last good state stays: an update already found is

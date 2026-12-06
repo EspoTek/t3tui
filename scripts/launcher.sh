@@ -9,6 +9,12 @@
 # text) for the next start to pick up; the t3tui app passes one on when it
 # reopens itself, and otherwise each launcher has its own, cleared of
 # anything an earlier process with the same id left behind.
+#
+# The installer asks running copies to restart with SIGUSR2, which ends a
+# process that has no handler for it. It is ignored here, so that t3tui
+# starts with it ignored until it has put its own handler in place
+# (src/app/restart-signal.ts).
+trap '' USR2
 if [ -z "${T3TUI_RESUME:-}" ]; then
 	T3TUI_RESUME="$HOME/.config/t3tui/resume/$$.json"
 	rm -f "$T3TUI_RESUME"

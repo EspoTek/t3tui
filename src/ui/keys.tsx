@@ -1,5 +1,6 @@
 import {createContext, useContext, useEffect, useRef, useState} from 'react';
 import type {Key} from 'ink';
+import {DOCK} from '../app/launch.ts';
 
 // One Ink useInput lives in the harness. It hands every key that isn't a
 // harness command to a single handler: the one with the highest priority,
@@ -169,7 +170,6 @@ export const isText = (input: string, key: Key) =>
 // the "super" modifier and leaves ⌥ for editing (⌥← back a word, as in any
 // Mac text field). In Terminal.app and over SSH there is no ⌘ to be had, so
 // they are ⌥ (Meta) keys there.
-const DOCK = process.env['T3TUI_DOCK'] === '1';
 export const isChord = (key: Key) => key.super || (!DOCK && key.meta);
 // Two presses within this long count as a double press (Esc Esc, Ctrl+C twice).
 export const DOUBLE_PRESS_MS = 800;

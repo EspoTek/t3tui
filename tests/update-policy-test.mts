@@ -119,33 +119,38 @@ const at = (mono: number, wall: number): Clocks => ({mono: 1000 + mono, wall: 1.
 
 // ---- State transitions
 
-const BUILD = '1'.repeat(40);
+// This build is number 10 of commit 1…; X and Y are other commits.
+const BUILD = 10;
+const SAME = '1'.repeat(40);
 const X = '2'.repeat(40);
 const Y = '3'.repeat(40);
-const manifest = (commit: string, hash = 'a'): Manifest => ({commit, sha512: new Map([['t3tui-test.bin', hash.repeat(128)]])});
+const manifest = (commit: string, build: number, hash = 'a'): Manifest => ({commit, build, sha512: new Map([['t3tui-test.bin', hash.repeat(128)]])});
 const checking = (s: State): State => ({...s, phase: 'checking'});
 
 check('a scheduled check may start when nothing is going on', mayCheckInBackground('idle'));
 check('no scheduled check while one is running', !mayCheckInBackground('checking'));
 check('no scheduled check while an update is under way', !mayCheckInBackground('working'));
 {
-	const s = afterCheckOk(checking(initialState), manifest(BUILD), BUILD);
-	check('the same commit as this build: nothing to offer', s.phase === 'idle' && !s.available && s.latest?.commit === BUILD);
+	const s = afterCheckOk(checking(initialState), manifest(SAME, 10), BUILD);
+	check('this build: nothing to offer', s.phase === 'idle' && !s.available && s.latest?.build === 10);
+	check('an older build is not offered', !afterCheckOk(checking(initialState), manifest(X, 9), BUILD).available);
+	check('another commit with the same number is not offered', !afterCheckOk(checking(initialState), manifest(X, 10), BUILD).available);
+	check('a later build of the same commit is offered', afterCheckOk(checking(initialState), manifest(SAME, 11), BUILD).available);
 }
 {
-	const s = afterCheckOk(checking(initialState), manifest(X), BUILD);
-	check('any other commit is offered', s.phase === 'idle' && s.available && s.latest?.commit === X);
+	const s = afterCheckOk(checking(initialState), manifest(X, 11), BUILD);
+	check('a build with a higher number is offered', s.phase === 'idle' && s.available && s.latest?.commit === X);
 	const failed = afterCheckFailed(checking(s));
 	check('a failed check keeps the last good state', failed.phase === 'idle' && failed.available && failed.latest?.commit === X);
-	const newer = afterCheckOk(checking(failed), manifest(Y, 'b'), BUILD);
+	const newer = afterCheckOk(checking(failed), manifest(Y, 12, 'b'), BUILD);
 	check('a newer build replaces the one on offer, hashes and all', newer.available && newer.latest?.commit === Y && newer.latest.sha512.get('t3tui-test.bin') === 'b'.repeat(128));
-	const withdrawn = afterCheckOk(checking(newer), manifest(BUILD), BUILD);
-	check('the offer goes when the release is this build again', !withdrawn.available);
+	const withdrawn = afterCheckOk(checking(newer), manifest(X, 9), BUILD);
+	check('the offer goes when the release page serves an older build', !withdrawn.available);
 }
 {
 	const failed = afterCheckFailed(checking(initialState));
 	check('a first check that fails offers nothing', failed.phase === 'idle' && !failed.available && failed.latest === null);
 }
-check('a check result while no check is running is a bug, not a state', throws(() => afterCheckOk(initialState, manifest(X), BUILD)) && throws(() => afterCheckFailed({...initialState, phase: 'working'})));
+check('a check result while no check is running is a bug, not a state', throws(() => afterCheckOk(initialState, manifest(X, 11), BUILD)) && throws(() => afterCheckFailed({...initialState, phase: 'working'})));
 
 process.exit(failures ? 1 : 0);

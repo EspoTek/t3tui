@@ -12,6 +12,8 @@ const tests = [
 	'requests-test.tsx',
 	'update-policy-test.mts',
 	'update-test.mts',
+	'install-self-test.mts',
+	'resume-test.mts',
 	// Checks the quarantine mark and Gatekeeper's verdict, which only macOS has.
 	...(process.platform === 'darwin' ? ['fetched-test.mts'] : []),
 ];

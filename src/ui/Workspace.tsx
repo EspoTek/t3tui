@@ -52,14 +52,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const backend = useBackend();
 	const snap = useSnapshot();
 	const {exit} = useApp();
-	const {resume, release} = session;
+	const {resume, release, leftover} = session;
 	const order = navOrder(snap.threads);
-	const [currentId, setCurrentId] = useState<string | null>(resume?.currentId ?? null);
+	const [currentId, setCurrentId] = useState<string | null>(resume ? resume.currentId : null);
 	// Every new thread not yet sent, newest first: the one on the new-thread
 	// screen (`openDraftId`) and the ones waiting in Needs attention.
-	const [drafts, setDrafts] = useState<Draft[]>(resume?.drafts ?? []);
-	const [openDraftId, setOpenDraftId] = useState<string | null>(resume?.openDraftId ?? null);
-	const draftCount = useRef(resume?.draftCount ?? 0);
+	const [drafts, setDrafts] = useState<Draft[]>(resume ? resume.drafts : []);
+	const [openDraftId, setOpenDraftId] = useState<string | null>(resume ? resume.openDraftId : null);
+	const draftCount = useRef(resume ? resume.draftCount : 0);
 	const draft = drafts.find(d => d.id === openDraftId) ?? null;
 	const [starting, setStarting] = useState<Starting | null>(null);
 	const [dialog, setDialog] = useState<Dialog>(null);
@@ -122,9 +122,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const awaiting = useRef<string | null>(null);
 	// What you've typed belongs to the thread or the draft you typed it in (memory only).
 	// It never touches the disk, except to cross a restart into a new build.
-	const typed = useRef(new Map<string, string>(resume?.typed ?? []));
+	const typed = useRef(new Map<string, string>(resume ? resume.typed : []));
 	// The drafts that have been kept in Needs attention at least once.
-	const kept = useRef(new Set<string>(resume?.drafts.map(d => d.id) ?? []));
+	const kept = useRef(new Set<string>(resume ? resume.drafts.map(d => d.id) : []));
 	// After a restart the input holds what it held before, for the same place.
 	const composer = useComposer(resume ? (typed.current.get(resume.openDraftId ?? resume.currentId ?? NOWHERE) ?? '') : '', []);
 	// What the updater knows: whether a newer build than this one is out.
@@ -138,6 +138,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setToast({text, color});
 		later(ms, () => setToast(t => (t?.text === text ? null : t)));
 	};
+	// What this start couldn't clear up after the update before it, said once.
+	useEffect(() => {
+		if (leftover) showToast(copy.update.leftover(leftover), c.err, 15_000);
+	}, []);
 	// Every failed action is shown, never dropped.
 	const act = (p: Promise<unknown>) => p.catch((e: Error) => showToast(e.message, c.err, 10_000));
 

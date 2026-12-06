@@ -4,7 +4,9 @@
 // Claude Code writes keys (opt+p): cmd in the t3tui Dock app, opt in
 // Terminal.app and over SSH.
 
-const M = process.env['T3TUI_DOCK'] === '1' ? 'cmd' : 'opt';
+import {DOCK} from '../app/launch.ts';
+
+const M = DOCK ? 'cmd' : 'opt';
 const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 
 export const copy = {
@@ -220,6 +222,8 @@ export const copy = {
 		installing: 'Installing update…',
 		restarting: 'Restarting t3tui…',
 		failed: (reason: string) => `Update failed: ${reason}`,
+		// The update is in and running; what it left behind could not be removed.
+		leftover: (reason: string) => `Updated, but the previous copy could not be removed: ${reason}`,
 	},
 	// /feedback opens Claude Code's own feedback form on a copy of the thread's
 	// Claude session, in the terminal on the thread's machine.

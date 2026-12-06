@@ -9,8 +9,8 @@ import {glyphFor, pad, padStart, prParts, sectionColor, sectionOf, type Section}
 
 // The thread list, down the whole left side of the window. Needs attention is
 // pinned under the title, starting with the new threads you have begun typing
-// and not sent. The first nine rows carry their number at the left edge, which
-// is the key that opens them (⌘1 to ⌘9).
+// and not sent. The first nine rows outside Kicked carry their number at the
+// left edge, which is the key that opens them (⌘1 to ⌘9; see threadList).
 // Everything that doesn't need you (kicked, working, settled, in that order)
 // stacks against the bottom, so the space between them is a quiet gap rather
 // than a list to read.
@@ -39,8 +39,44 @@ const inOrder = (ts: Thread[]) => [...ts].sort((a, b) => joinedAt(b) - joinedAt(
 // threads come before them (see Workspace).
 export const navOrder = (threads: Thread[]): Thread[] => navSections.flatMap(s => inOrder(threads.filter(t => sectionOf(t) === s)));
 
-// A new thread you have typed in and not sent: its id, and the start of what you typed.
+// A new thread not yet sent: its id, and what you typed in it.
 export type DraftRow = {id: string; preview: string};
+
+// Whether a new thread stays in Needs attention as a draft when you leave it:
+// only if you typed something in it. One you typed nothing in is dropped, and
+// it has no number key either (see threadList).
+export const keptOnLeaving = (typed: string) => typed.trim() !== '';
+
+// A row of the thread list: an unsent new thread or a thread, with the number
+// key that opens it, or null on a row that has none.
+export type ListRow = {id: string; number: number | null} & ({kind: 'draft'; draft: DraftRow} | {kind: 'thread'; thread: Thread});
+// A section as the list draws it: how many it holds, and the rows it shows.
+export type ListSection = {section: Section; count: number; rows: ListRow[]};
+
+// The thread list, top to bottom, as the sidebar draws it and as ⌘1 to ⌘9
+// count it, whether or not the sidebar is on screen; both read the numbers
+// from here. `order` is navOrder's. The unsent new threads are the first rows
+// of Needs attention. Settled shows its threads only while it is open, and
+// otherwise only the one that is open (`here`), if that was brought out of it
+// (see Workspace). The first nine rows outside Kicked are numbered from the
+// top; Kicked's rows have no number, and the numbers carry on below it. A
+// new thread you typed nothing in has no number either, because leaving it
+// drops it (keptOnLeaving): numbered, it would move every number below it up
+// by one on the way to the row you pressed.
+export const threadList = (order: Thread[], drafts: DraftRow[], here: string | null, settledOpen: boolean): ListSection[] => {
+	let numbers = 0;
+	const number = (numbered: boolean) => (!numbered || numbers === 9 ? null : ++numbers);
+	return navSections.map(s => {
+		const list = order.filter(t => sectionOf(t) === s);
+		const unsent = s === 'attention' ? drafts : [];
+		const shown = s === 'settled' && !settledOpen ? list.filter(t => t.id === here) : list;
+		const rows: ListRow[] = [
+			...unsent.map(d => ({id: d.id, number: number(keptOnLeaving(d.preview)), kind: 'draft' as const, draft: d})),
+			...shown.map(t => ({id: t.id, number: number(s !== 'shelved'), kind: 'thread' as const, thread: t})),
+		];
+		return {section: s, count: unsent.length + list.length, rows};
+	});
+};
 
 // `id` is the thread or unsent new thread a line belongs to.
 type Line = {key: string; node: ReactNode; id?: string};
@@ -53,31 +89,23 @@ const why = (t: Thread, now: number) => {
 };
 
 export const Sidebar = ({
-	threads,
-	drafts,
+	list,
 	machineCount,
 	width: W,
 	height,
 	cursor,
-	numbered,
-	settledOpen,
 	focused,
 	flashId,
 	scroll,
 	onLayout,
 }: {
-	threads: Thread[];
-	drafts: DraftRow[];
+	// What to draw, from threadList.
+	list: ListSection[];
 	machineCount: number;
 	width: number;
 	height: number;
 	// What is open: an unsent new thread's id, a thread's id, or null.
 	cursor: string | null;
-	// The rows that have a number key, first to ninth, by the id of the thread
-	// or unsent new thread on each.
-	numbered: string[];
-	// Whether Settled lists its threads or shows only its count.
-	settledOpen: boolean;
 	// Focused with ⌘B: the current row is drawn in reverse so you can see where you are.
 	focused: boolean;
 	flashId: string | null;
@@ -89,21 +117,18 @@ export const Sidebar = ({
 }) => {
 	// The list keeps its own time: the spinners turn and the elapsed times count
 	// while something is working, and "4m ago" moves on every half minute.
-	const working = threads.some(t => t.status === 'working');
+	const working = list.some(s => s.rows.some(r => r.kind === 'thread' && r.thread.status === 'working'));
 	const tick = useTick(120, working);
 	useTick(working ? 1000 : 30_000);
 	const now = Date.now();
 
 	// A row's left edge: its number key if it has one, grey like the rest of
 	// the quiet text, or in the current row's colour on the row that is open.
-	const edge = (id: string, isCurrent: boolean, tone: (x: string | undefined) => string | undefined) => {
-		const n = numbered.indexOf(id) + 1;
-		return (
-			<Text color={tone(isCurrent ? c.accent : c.faint)} bold={isCurrent}>
-				{n ? String(n) : ' '}
-			</Text>
-		);
-	};
+	const edge = (n: number | null, isCurrent: boolean, tone: (x: string | undefined) => string | undefined) => (
+		<Text color={tone(isCurrent ? c.accent : c.faint)} bold={isCurrent}>
+			{n === null ? ' ' : String(n)}
+		</Text>
+	);
 	// The row that is open is marked by colour alone: a grey band behind it (the
 	// one your own messages sit on, which reads on a dark window and a light
 	// one), with its number and title in the accent colour. With the list
@@ -111,7 +136,7 @@ export const Sidebar = ({
 	const band = (isCurrent: boolean, loud: boolean) => (isCurrent && !loud ? c.userBg : undefined);
 
 	// An unsent new thread: its name, and under it the start of what you typed.
-	const draftRows = (d: DraftRow): Line[] => {
+	const draftRows = (d: DraftRow, n: number | null): Line[] => {
 		const isCurrent = d.id === cursor;
 		const loud = focused && isCurrent;
 		const tone = (x: string | undefined) => (loud ? c.accent : x);
@@ -122,7 +147,7 @@ export const Sidebar = ({
 				id: d.id,
 				node: (
 					<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
-						{edge(d.id, isCurrent, tone)}
+						{edge(n, isCurrent, tone)}
 						<Text color={tone(c.attention)}>{g.session} </Text>
 						<Text color={tone(isCurrent ? c.accent : c.text)} bold={isCurrent}>
 							{pad(copy.sidebar.draft, W - 3)}
@@ -143,7 +168,7 @@ export const Sidebar = ({
 		];
 	};
 
-	const rows = (t: Thread, twoLine: boolean): Line[] => {
+	const rows = (t: Thread, n: number | null, twoLine: boolean): Line[] => {
 		const {glyph, color} = glyphFor(t, tick);
 		const isCurrent = t.id === cursor;
 		const flashing = t.id === flashId;
@@ -161,7 +186,7 @@ export const Sidebar = ({
 					id: t.id,
 					node: (
 						<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
-							{edge(t.id, isCurrent, tone)}
+							{edge(n, isCurrent, tone)}
 							<Text color={tone(color)}>{glyph} </Text>
 							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'shelved' ? c.muted : c.text)} bold={isCurrent}>
 								{pad(t.title, W - 4 - right.length - 1)}
@@ -179,7 +204,7 @@ export const Sidebar = ({
 				id: t.id,
 				node: (
 					<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
-						{edge(t.id, isCurrent, tone)}
+						{edge(n, isCurrent, tone)}
 						<Text color={tone(color)}>{glyph} </Text>
 						<Text color={tone(isCurrent ? c.accent : c.text)} bold={isCurrent}>
 							{pad(t.title, W - 3 - prWidth)}
@@ -206,11 +231,9 @@ export const Sidebar = ({
 		];
 	};
 
-	const section = (s: Section): Line[] => {
-		const list = inOrder(threads.filter(t => sectionOf(t) === s));
-		// Unsent new threads are the first things in Needs attention.
-		const unsent = s === 'attention' ? drafts : [];
-		if (!list.length && !unsent.length) return [];
+	// The rows come from threadList, which also decides what a shut Settled shows.
+	const section = ({section: s, count, rows: shown}: ListSection): Line[] => {
+		if (!count) return [];
 		const header: Line = {
 			key: s,
 			node: (
@@ -218,20 +241,18 @@ export const Sidebar = ({
 					<Text color={sectionColor[s]} bold>
 						{' ' + copy.sections[s].toUpperCase()}
 					</Text>
-					<Text color={c.faint}> {list.length + unsent.length}</Text>
+					<Text color={c.faint}> {count}</Text>
 				</Text>
 			),
 		};
 		const gap: Line = {key: `${s}-gap`, node: <Text> </Text>};
-		// Settled shows only its count until you move into it, and with it the
-		// one thread that is open if that was brought out of it (see Workspace).
-		if (s === 'settled' && !settledOpen) return [gap, header, ...list.filter(t => t.id === cursor).flatMap(t => rows(t, false))];
 		const twoLine = s === 'attention' || s === 'working';
-		return [gap, header, ...unsent.flatMap(draftRows), ...list.flatMap(t => rows(t, twoLine))];
+		return [gap, header, ...shown.flatMap(r => (r.kind === 'draft' ? draftRows(r.draft, r.number) : rows(r.thread, r.number, twoLine)))];
 	};
+	const sections = (names: Section[]) => list.filter(s => names.includes(s.section)).flatMap(section);
 
-	const top = topSections.flatMap(section);
-	const bottom = bottomSections.flatMap(section);
+	const top = sections(topSections);
+	const bottom = sections(bottomSections);
 	// The title stays put above the list.
 	const body = height - 1;
 	let lines: Line[];

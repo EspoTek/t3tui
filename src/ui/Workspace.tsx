@@ -6,7 +6,7 @@ import type {ModelChoice, Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, useChords, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
-import {Sidebar, navOrder} from './Sidebar.tsx';
+import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
 import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
@@ -128,11 +128,12 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const unstash = (key: string) => composer.set(typed.current.get(key) ?? '');
 	// Called on the way to somewhere else: what you typed stays with the place
 	// you typed it in. A new thread with text in it stays in Needs attention as
-	// a draft; one you typed nothing in is dropped, so empty drafts never pile up.
+	// a draft; one you typed nothing in is dropped, so empty drafts never pile
+	// up (keptOnLeaving, which also decides whether its row has a number).
 	const leave = () => {
 		typed.current.set(place, composer.text);
 		if (!draft) return;
-		if (composer.text.trim()) {
+		if (keptOnLeaving(composer.text)) {
 			// Said once for each draft, the first time it is kept.
 			if (!kept.current.has(draft.id)) showToast(copy.toasts.draftKept);
 			kept.current.add(draft.id);
@@ -168,7 +169,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// thread you were in, or with no thread open, the one you worked in last.
 	// `quiet` is for when it opens by itself.
 	const openNew = (quiet = false) => {
-		if (draft) return composer.text.trim() ? addDraft(draft) : undefined;
+		if (draft) return keptOnLeaving(composer.text) ? addDraft(draft) : undefined;
 		const from = current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
 		const project = (from && snap.projects.find(p => p.id === from.projectId)) ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
 		if (!project) return quiet ? undefined : showToast(copy.newThread.noProject, c.err);
@@ -268,15 +269,19 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	};
 	// Whether Settled lists its threads or only its count (see Sidebar).
 	const settledOpen = !draft && !!current && sectionOf(current) === 'settled' && broughtOut !== current.id;
-	// The rows with a number key: the first nine the list shows, top to bottom,
-	// whether or not the list itself is on screen. Settled's threads are rows
-	// only while Settled is open, except the one brought out of it, which is
-	// the last row while it is there. ⌘1 to ⌘9 open them as Shift+↑/↓ would; a
-	// number with no row does nothing.
-	const numbered = [...drafts.map(d => d.id), ...order.filter(t => sectionOf(t) !== 'settled' || settledOpen || t.id === here).map(t => t.id)].slice(0, 9);
+	// The thread list as the sidebar draws it, with the number on each row,
+	// whether or not the list itself is on screen (see threadList). ⌘1 to ⌘9
+	// open the row showing that number as Shift+↑/↓ would; a number no row
+	// shows does nothing.
+	const list = threadList(
+		order,
+		drafts.map(d => ({id: d.id, preview: d.id === draft?.id ? composer.text : (typed.current.get(d.id) ?? '')})),
+		here,
+		settledOpen,
+	);
 	const openNumbered = (n: number) => {
-		const id = numbered[n - 1];
-		if (id) select(id);
+		const row = list.flatMap(s => s.rows).find(r => r.number === n);
+		if (row) select(row.id);
 	};
 	// Moves the conversation by some rows (negative is back in time). Reaching
 	// the newest lines goes back to following them.
@@ -1185,14 +1190,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			{sidebarOpen ? (
 				<>
 					<Sidebar
-						threads={snap.threads}
-						drafts={drafts.map(d => ({id: d.id, preview: d.id === draft?.id ? composer.text : (typed.current.get(d.id) ?? '')}))}
+						list={list}
 						machineCount={snap.machines.length}
 						width={sideW}
 						height={H}
 						cursor={here}
-						numbered={numbered}
-						settledOpen={settledOpen}
 						focused={sidebarFocused && !dialog}
 						flashId={flashId}
 						scroll={sideScroll}

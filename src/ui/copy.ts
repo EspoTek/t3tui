@@ -464,6 +464,7 @@ export const copy = {
 		smarter: 'Smarter',
 		footer: '←/→ to adjust · Enter to save · Esc to cancel',
 		set: (effort: string) => `Effort is now ${effort}`,
+		none: (model: string) => `T3 offers no effort levels for ${model}`,
 	},
 	notify: {
 		title: (project: string) => `${project} needs attention`,

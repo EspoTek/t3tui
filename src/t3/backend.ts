@@ -148,13 +148,20 @@ type ServerProvider = {
 	driver: string;
 	displayName?: string;
 	enabled?: boolean;
-	models?: {slug: string; name: string; isLegacy?: boolean}[];
+	models?: ServerModel[];
 	usageLimits?: {windows?: {id?: string; label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
 	// The agent's own slash commands (built-ins and skills); a workspace
 	// snapshot holds the ones it offers in a particular folder.
 	slashCommands?: SlashCommandInfo[];
 	workspaceSnapshots?: {cwd: string; slashCommands: SlashCommandInfo[]}[];
 };
+// A model and the options T3 offers for it (each one a select or an on/off
+// switch). The options are the model's own, as its agent reports them.
+export type ServerModel = {slug: string; name: string; isLegacy?: boolean; capabilities?: {optionDescriptors?: OptionDescriptor[]} | null};
+// `promptInjectedValues`: choices T3 makes by adding to the prompt (Claude's
+// ultrathink) rather than by setting the option. `role` marks the reasoning
+// option when its id is the agent's own, such as an ACP thought_level.
+type OptionDescriptor = {id: string; type: 'select'; options: {id: string}[]; promptInjectedValues?: string[]; role?: string} | {id: string; type: 'boolean'};
 type SlashCommandInfo = {name: string; description?: string; input?: {hint?: string}};
 // `directEndpoints`: where other machines can reach this one, where it says.
 type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string; directEndpoints?: {httpBaseUrl: string}[] | null};
@@ -171,14 +178,24 @@ const busy = (t: ShellThread) => WORKING.has(t.status) || t.activityRunStatus !=
 const modeOf = (t: ShellThread) => (t.interactionMode === 'plan' ? 'plan' : t.runtimeMode);
 const providerOf = (driverOrInstance: string): Provider =>
 	driverOrInstance.startsWith('claude') ? 'claude' : driverOrInstance.startsWith('codex') ? 'codex' : driverOrInstance.startsWith('antigravity') ? 'agy' : 'other';
+// The agents t3tui can start threads on.
+const DRIVERS = new Set(['claudeAgent', 'codex', 'antigravity']);
 // Each driver names its reasoning option differently.
-const EFFORTS: Record<string, {option: string; values: string[]}> = {
-	claudeAgent: {option: 'effort', values: ['low', 'medium', 'high', 'xhigh', 'max']},
-	codex: {option: 'reasoningEffort', values: ['low', 'medium', 'high', 'xhigh']},
-	antigravity: {option: 'thought_level', values: ['low', 'medium', 'high', 'xhigh']},
+const EFFORT_OPTIONS = new Set(['effort', 'reasoningEffort', 'thought_level']);
+// A model's effort levels, lowest first, as T3 lists them for that model, and
+// the option that sets them. They differ from model to model: some Codex
+// models go up to max or ultra, some Claude models have no xhigh, and most
+// Antigravity models have no levels at all. Levels T3 gets by adding to the
+// prompt aren't levels of the option, so they are left out.
+export const effortsOf = (m: ServerModel): {efforts: string[]; effortOption: string | null} => {
+	const option = m.capabilities?.optionDescriptors?.find(o => o.type === 'select' && (o.role === 'reasoning' || EFFORT_OPTIONS.has(o.id)));
+	if (option?.type !== 'select') return {efforts: [], effortOption: null};
+	const injected = new Set(option.promptInjectedValues ?? []);
+	const efforts = option.options.map(o => o.id).filter(id => !injected.has(id));
+	return efforts.length ? {efforts, effortOption: option.id} : {efforts: [], effortOption: null};
 };
 const effortOf = (sel: ModelSelection): string | null => {
-	const opt = sel.options?.find(o => o.id === 'effort' || o.id === 'thought_level' || o.id === 'reasoningEffort');
+	const opt = sel.options?.find(o => EFFORT_OPTIONS.has(o.id));
 	return typeof opt?.value === 'string' ? opt.value : null;
 };
 // "Chris’s Mac mini" → "Mac mini": the owner's name is the same on every machine.
@@ -1036,7 +1053,7 @@ export const createT3Backend = (): Backend => {
 
 	const models = (): ModelChoice[] =>
 		(local.config?.providers ?? [])
-			.filter(p => p.enabled !== false && (p.models ?? []).length && EFFORTS[p.driver])
+			.filter(p => p.enabled !== false && (p.models ?? []).length && DRIVERS.has(p.driver))
 			.flatMap(p =>
 				(p.models ?? [])
 					.filter(m => !m.isLegacy)
@@ -1045,8 +1062,7 @@ export const createT3Backend = (): Backend => {
 						providerInstanceId: p.instanceId,
 						id: m.slug,
 						name: m.name,
-						efforts: EFFORTS[p.driver]!.values,
-						effortOption: EFFORTS[p.driver]!.option,
+						...effortsOf(m),
 					})),
 			);
 

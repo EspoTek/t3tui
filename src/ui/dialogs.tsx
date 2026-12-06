@@ -209,6 +209,14 @@ export const UsageDialog = ({size, snapshot, onClose}: {size: Size; snapshot: Sn
 
 const providerName: Record<string, string> = {claude: 'Claude', codex: 'Codex', agy: 'Antigravity', other: 'Other'};
 
+// The effort you have chosen, and where it was in its model's levels. Models
+// have different levels (only some Codex models go up to ultra, some Claude
+// models skip xhigh), so another model shows the same level if it has it, and
+// otherwise the level in the same place in its own list, or its top one.
+export type PickedEffort = {level: string | null; index: number};
+export const effortFor = (levels: string[], picked: PickedEffort): string | null =>
+	!levels.length ? null : picked.level && levels.includes(picked.level) ? picked.level : levels[Math.min(picked.index, levels.length - 1)]!;
+
 // Claude Code's /model list, numbered, with the current model ticked and the
 // effort adjusted with ←/→ underneath. Models are grouped by service, and each
 // service's heading carries its usage, so you can see the headroom first.
@@ -230,16 +238,19 @@ export const ModelDialog = ({
 	onClose: () => void;
 }) => {
 	const [sel, setSel] = useState(() => Math.max(0, models.findIndex(m => m.name === currentModel)));
-	const [effortIdx, setEffortIdx] = useState(() => Math.max(0, models[sel]?.efforts.indexOf(currentEffort ?? '') ?? 0));
+	const [picked, setPicked] = useState((): PickedEffort => {
+		const index = models[sel]?.efforts.indexOf(currentEffort ?? '') ?? -1;
+		return index < 0 ? {level: null, index: 0} : {level: currentEffort, index};
+	});
 	const m = models[sel];
-	const effort = m?.efforts.length ? m.efforts[Math.min(effortIdx, m.efforts.length - 1)]! : null;
+	const effort = m ? effortFor(m.efforts, picked) : null;
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
 		if (key.return && m) return onPick(m, effort);
 		if (/^[1-9]$/.test(input) && models[Number(input) - 1]) return setSel(Number(input) - 1);
 		if ((key.leftArrow || key.rightArrow) && m?.efforts.length) {
-			const d = key.rightArrow ? 1 : -1;
-			return setEffortIdx(i => Math.max(0, Math.min(m.efforts.length - 1, Math.min(i, m.efforts.length - 1) + d)));
+			const index = Math.max(0, Math.min(m.efforts.length - 1, m.efforts.indexOf(effort!) + (key.rightArrow ? 1 : -1)));
+			return setPicked({level: m.efforts[index]!, index});
 		}
 		setSel(moveSel(input, key, sel, models.length, true));
 	}, DIALOG);

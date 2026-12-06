@@ -404,7 +404,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const view = draft ? null : (current ?? starting?.thread ?? null);
 	// The model as T3's list has it: the draft's, or the current thread's.
 	const threadModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
-	const activeModel = draft ? draft.model : threadModel;
+	// A draft keeps the model it was given, and a restart brings it back as it
+	// was then; T3's list has that model's effort levels as they are now.
+	const activeModel = draft ? (snap.models.find(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id) ?? draft.model) : threadModel;
 	// What T3 waits on you for: the first request that can be answered takes
 	// the place of the input. An approval or a question whose agent session
 	// has gone can't be answered by anyone, so it is only mentioned.
@@ -523,6 +525,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			case '/effort':
 				// A model T3 no longer offers can't have its effort changed.
 				if (!activeModel) return current ? showToast(`${current.model} isn't in T3's model list, so its effort can't be changed here`, c.err) : undefined;
+				if (!activeModel.efforts.length) return showToast(copy.effort.none(activeModel.name));
 				return setDialog('effort');
 			case '/model':
 				return draft || current ? setDialog('model') : undefined;

@@ -1,6 +1,6 @@
 import {c} from './theme.ts';
 import {trunc, wrapText} from './ui.tsx';
-import {linkTarget} from './links.ts';
+import {markdownOpens} from './links.ts';
 import {expandTabs, type Row, type Span} from './rows.ts';
 
 // Enough Markdown for agent replies, drawn the way Claude Code does: headings
@@ -47,7 +47,7 @@ const styled = (text: string, link: Links, state: State, bold = false): Span[] =
 	let target: string | undefined;
 	const flush = () => {
 		if (buf) {
-			const opens = target !== undefined && linkTarget(target) !== null;
+			const opens = target !== undefined && markdownOpens(target);
 			spans.push({text: buf, bold: state.bold || bold, color: state.code || opens ? c.accent : undefined, underline: target !== undefined, ...(opens ? {link: target} : {})});
 		}
 		buf = '';

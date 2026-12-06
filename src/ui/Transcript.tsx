@@ -150,6 +150,26 @@ const bandRows = (text: string, width: number, color: string, keywords: boolean)
 	});
 };
 
+const TONE: Record<Extract<Msg, {kind: 'event'}>['tone'], string> = {muted: c.muted, ok: c.ok, warn: c.warn, err: c.err};
+
+// A box of rows in one colour, as Claude Code draws a plan: the rows are
+// padded to the box's inner width, and the borders are chrome.
+const boxed = (rows: Row[], width: number, color: string): Row[] => {
+	const inner = Math.max(4, width - 6);
+	const edge = (left: string, right: string): Row => [{text: `  ${left}${'─'.repeat(inner + 2)}${right}`, color, chrome: true}];
+	return [
+		edge('╭', '╮'),
+		...rows.map((r): Row => {
+			const used = r.reduce((n, span) => n + stringWidth(span.text), 0);
+			const wrap = r.at(-1)?.wrap;
+			return [{text: '  │ ', color, chrome: true}, ...r.map(({wrap: _wrap, ...span}) => span), {text: `${' '.repeat(Math.max(0, inner - used))} │`, color, chrome: true, ...(wrap === undefined ? {} : {wrap})}];
+		}),
+		edge('╰', '╯'),
+	];
+};
+
+const TODO_GLYPH = {completed: '☒', running: '◼', pending: '☐'} as const;
+
 // Every block but an interruption starts with a blank row.
 const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean): Row[] => {
 	switch (m.kind) {
@@ -173,6 +193,47 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 			return result([[{text: copy.interrupted, color: c.err}]]);
 		case 'turn':
 			return [[], ...wrapText(`${g.done} ${copy.turn(verbFor(m.id.replace(/^turn-/, ''))[1], duration(m.seconds), doneAt(m.at))}`, width).map(l => [{text: l, color: c.muted}])];
+		case 'event':
+			return [
+				[],
+				...bulleted(
+					TONE[m.tone],
+					wrapText(m.title, width - 2).map(l => [{text: l, color: m.tone === 'muted' ? c.muted : undefined}]),
+				),
+				...result(m.lines.flatMap(l => wrapText(l, width - 5)).map(l => [{text: l, color: c.muted}])),
+			];
+		case 'thinking':
+			// Only drawn with tool output expanded (see transcriptRows).
+			return [[], [{text: `∴ ${copy.items.thinking}`, color: c.muted, italic: true}], ...wrapText(m.text, width - 2).map(l => [{text: `  ${l}`, color: c.muted, italic: true}])];
+		case 'plan':
+			return [[], ...bulleted(c.plan, [[{text: copy.items.plan, bold: true}]]), ...boxed(markdownRows(m.markdown, Math.max(4, width - 6)), width, c.plan)];
+		case 'todo': {
+			const done = m.steps.filter(s => s.status === 'completed').length;
+			return [
+				[],
+				...bulleted(c.bullet, [[{text: copy.items.tasks(done, m.steps.length), bold: true}]]),
+				...result([
+					...m.steps.flatMap(s =>
+						wrapText(s.text, width - 7).map((l, i): Row => [
+							{text: i === 0 ? `${TODO_GLYPH[s.status]} ` : '  ', color: s.status === 'completed' ? c.ok : s.status === 'running' ? c.accent : c.muted, chrome: true},
+							{text: l, color: s.status === 'completed' ? c.muted : undefined, bold: s.status === 'running'},
+						]),
+					),
+					...(m.explanation.trim() ? wrapText(m.explanation, width - 5).map((l): Row => [{text: l, color: c.muted}]) : []),
+				]),
+			];
+		}
+		case 'open':
+			// A line of its own that a click opens (see links.ts and Workspace).
+			return [
+				[],
+				...bulleted(c.accent, [
+					[
+						{text: trunc(m.title, Math.max(8, width - 40)), color: c.accent, underline: true, link: m.target},
+						{text: ` ${g.dot} ${copy.items.open[m.what]} ${g.dot} ${copy.items.openHint}`, color: c.muted},
+					],
+				]),
+			];
 	}
 };
 
@@ -271,6 +332,9 @@ export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, wid
 		run = [];
 	};
 	for (const m of messages) {
+		// The agent's reasoning shows only in the expanded view, as Claude Code
+		// shows it only in its transcript.
+		if (!expanded && m.kind === 'thinking') continue;
 		if (!expanded && m.kind === 'tool' && m.status === 'ok') {
 			run.push(m);
 			continue;

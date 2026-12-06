@@ -1,193 +1,487 @@
-import {useState} from 'react';
+import {useEffect, useReducer, useRef, useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {AgentCommand, Approval, Question, SecretRequest} from './model.ts';
+import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMessage, LinkAnswer, LinkCandidate, LinkRequest, Question, QuestionItem, SecretRequest} from './model.ts';
 import {isCtrl, useKeys} from './keys.tsx';
 import {trunc, wrapText} from './ui.tsx';
 
 const INLINE = 5;
 
-// Approvals and questions take the place of the input, laid out like Claude
+// State that a prompt's keys act on. One read of the terminal can carry
+// several keys, and each is handled before React draws again, so a key must
+// see what the keys before it did: the value is held where a change shows at
+// once (get), and each change also asks for a redraw.
+type Live<T> = {get: () => T; set: (next: T | ((now: T) => T)) => void};
+const useLive = <T,>(initial: () => T): Live<T> => {
+	const [, redraw] = useReducer((n: number) => n + 1, 0);
+	const box = useRef<Live<T> | null>(null);
+	if (!box.current) {
+		let value = initial();
+		box.current = {
+			get: () => value,
+			set: next => {
+				value = typeof next === 'function' ? (next as (now: T) => T)(value) : next;
+				redraw();
+			},
+		};
+	}
+	return box.current;
+};
+
+// What T3 waits on you for takes the place of the input, laid out like Claude
 // Code's permission prompts: a rule in the accent colour, a bold title, what
 // is being asked, numbered options. Keys a prompt doesn't use (⌘K, ⌘S,
 // shift+arrows…) go back to the workspace through onOther, so a waiting
 // thread never traps you.
 
-const Option = ({selected, n, label, width}: {selected: boolean; n: number; label: string; width: number}) => (
+const Option = ({selected, n, label, width, check}: {selected: boolean; n: number; label: string; width: number; check?: boolean}) => (
 	<Text wrap="truncate-end">
 		<Text color={c.accent}>{selected ? ` ${g.prompt} ` : '   '}</Text>
 		<Text color={c.muted}>{`${n}. `}</Text>
-		<Text color={selected ? c.accent : undefined}>{trunc(label, width - 7)}</Text>
+		{check === undefined ? null : <Text color={check ? c.ok : c.muted}>{check ? '[✓] ' : '[ ] '}</Text>}
+		<Text color={selected ? c.accent : undefined}>{trunc(label, width - 7 - (check === undefined ? 0 : 4))}</Text>
 	</Text>
 );
 
+// The top of every prompt: the rule, the title, and on the right whether it
+// came from a subagent and how many more requests wait behind it.
+const Head = ({title, from, more, width}: {title: string; from: string | null; more: number; width: number}) => {
+	const right = [from ? copy.fromSubagent(from) : '', more ? copy.moreWaiting(more) : ''].filter(Boolean).join(` ${g.dot} `);
+	// The title keeps its room; what is said on the right is cut instead.
+	const shown = trunc(title, width - 2);
+	return (
+		<>
+			<Text color={c.accent}>{'─'.repeat(width)}</Text>
+			<Text wrap="truncate-end">
+				<Text color={c.accent} bold>
+					{` ${shown}`}
+				</Text>
+				{right ? <Text color={c.muted}>{`  ${trunc(right, Math.max(0, width - shown.length - 4))}`}</Text> : null}
+			</Text>
+		</>
+	);
+};
+
+const Footer = ({text}: {text: string}) => (
+	<Box marginTop={1}>
+		<Text color={c.muted} wrap="truncate-end">{` ${text}`}</Text>
+	</Box>
+);
+
+// A line of text typed inside a prompt: it goes in at the end, Backspace takes
+// a character back, ⌥⌫ or Ctrl+W a word, Ctrl+U the lot, and a paste goes in
+// on one line. Returns the new text, or null for a key that isn't editing.
+export const editLine = (value: string, input: string, key: Key): string | null => {
+	if (isCtrl(input, key, 'u') || (key.backspace && key.super)) return '';
+	if ((key.backspace && (key.meta || key.ctrl)) || isCtrl(input, key, 'w')) return value.replace(/\S*\s*$/, '');
+	if (key.backspace || key.delete) return value.slice(0, -1);
+	if (input && !key.ctrl && !key.meta && !key.super && !key.escape && !key.return && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow)
+		return value + input.replace(/[\r\n]+/g, ' ');
+	return null;
+};
+const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
+
+// The text of a field as drawn: its end in view with the cursor after it
+// when it has focus, or its placeholder.
+const Field = ({value, placeholder, focused, width, mask}: {value: string; placeholder: string; focused: boolean; width: number; mask?: boolean}) => {
+	const room = Math.max(4, width);
+	const shown = mask ? '•'.repeat(value.length) : value;
+	return value ? (
+		<>
+			<Text>{shown.slice(-(room - 1))}</Text>
+			{focused ? <Text inverse> </Text> : null}
+		</>
+	) : (
+		<>
+			<Text inverse={focused} dimColor>
+				{placeholder[0]}
+			</Text>
+			<Text dimColor>{trunc(placeholder.slice(1), room - 1)}</Text>
+		</>
+	);
+};
+
+// ---------------------------------------------------------------- approvals
+
+// Claude Code's choices, mapped onto T3's decisions: Yes, Yes for the rest of
+// the session, No and say what to do differently. Esc stops the agent, which
+// is T3's "cancel" (it declines and ends the turn), as Esc does in Claude
+// Code. What you type under "No" goes with the decline when T3 takes it as
+// feedback; otherwise the request is declined and the text is sent as your
+// next message, which is what T3's own client does.
+const DECISION_ORDER: ApprovalDecision[] = ['accept', 'acceptForSession', 'acceptAlways', 'decline', 'cancel'];
 export const ApprovalPrompt = ({
-	approval,
+	request,
+	more,
 	width,
 	active,
 	onAnswer,
+	onRedirect,
 	onOther,
 }: {
-	approval: Approval;
+	request: Approval;
+	more: number;
 	width: number;
 	active: boolean;
-	onAnswer: (choice: 0 | 1 | 2) => void;
+	onAnswer: (decision: ApprovalDecision, feedback: string | null) => void;
+	// Decline, then send `text` as a message: for a request that takes no feedback.
+	onRedirect: (text: string) => void;
 	onOther: (input: string, key: Key) => boolean;
 }) => {
-	const [sel, setSel] = useState(0);
-	const options = copy.approval.options;
+	// The agent's own choices in its order; T3's own in Claude Code's order.
+	const choices = request.options.some(o => o.label !== null) ? request.options : [...request.options].sort((a, b) => DECISION_ORDER.indexOf(a.decision) - DECISION_ORDER.indexOf(b.decision));
+	const sel = useLive(() => 0);
+	const text = useLive(() => '');
+	const declineAt = choices.findIndex(o => o.decision === 'decline');
+	const typing = () => sel.get() === declineAt;
+	const escape: ApprovalDecision = choices.some(o => o.decision === 'cancel') ? 'cancel' : 'decline';
+	const choose = (i: number) => {
+		const o = choices[i]!;
+		if (o.decision !== 'decline') return onAnswer(o.decision, null);
+		const said = text.get().trim();
+		if (!said) return onAnswer('decline', null);
+		if (request.feedback) return onAnswer('decline', said);
+		onRedirect(said);
+	};
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
-			// Esc is "No", as in Claude Code.
-			if (key.escape) return onAnswer(2);
-			if (key.upArrow) return setSel(s => Math.max(0, s - 1));
-			if (key.downArrow) return setSel(s => Math.min(options.length - 1, s + 1));
-			if (/^[123]$/.test(input)) return onAnswer((Number(input) - 1) as 0 | 1 | 2);
-			if (key.return) onAnswer(sel as 0 | 1 | 2);
+			if (key.escape) return onAnswer(escape, null);
+			if (key.upArrow) return sel.set(s => Math.max(0, s - 1));
+			if (key.downArrow) return sel.set(s => Math.min(choices.length - 1, s + 1));
+			if (key.return) return choose(sel.get());
+			if (typing() && (text.get() || !/^[1-9]$/.test(input))) {
+				if (editLine('', input, key) !== null) text.set(t => editLine(t, input, key)!);
+				return;
+			}
+			if (/^[1-9]$/.test(input) && Number(input) <= choices.length) return choose(Number(input) - 1);
 		},
 		INLINE,
 		active,
+		false,
+		pasted => typing() && text.set(t => t + oneLine(pasted)),
 	);
-	const title = copy.approval.titles[approval.tool] ?? copy.approval.titleOther;
+	const title = copy.approval.titles[request.requestKind] ?? copy.approval.titleOther;
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
-			<Text color={c.accent}>{'─'.repeat(width)}</Text>
-			<Text color={c.accent} bold>
-				{` ${title}`}
-			</Text>
-			{approval.reason ? <Text color={c.muted}>{` ${trunc(approval.reason, width - 2)}`}</Text> : null}
+			<Head title={title} from={request.from} more={more} width={width} />
+			{request.reason ? <Text color={c.muted}>{` ${trunc(request.reason, width - 2)}`}</Text> : null}
 			{/* What is asked for, between dashed rules, as Claude Code shows the command. */}
 			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{wrapText(approval.command, width - 2)
+			{wrapText(request.prompt, width - 2)
 				.slice(0, 6)
 				.map((l, i) => (
 					<Text key={i}>{` ${l}`}</Text>
 				))}
 			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{request.whyAsked
+				? wrapText(request.whyAsked, width - 2).map((l, i) => (
+						<Text key={`why${i}`} color={c.muted}>{` ${l}`}</Text>
+					))
+				: null}
 			<Text>{` ${copy.approval.question}`}</Text>
-			{options.map((o, i) => (
-				<Option key={o} selected={i === sel} n={i + 1} label={o} width={width} />
+			{choices.map((o, i) => (
+				<Box key={o.decision} flexDirection="column" flexShrink={0}>
+					<Option selected={i === sel.get()} n={i + 1} label={o.label ?? copy.approval.choices[o.decision]!} width={width} />
+					{o.warning ? <Text color={c.warn}>{`      ${trunc(o.warning, width - 7)}`}</Text> : null}
+					{o.decision === 'decline' && i === sel.get() ? (
+						<Text wrap="truncate-end">
+							{'      '}
+							<Field value={text.get()} placeholder={request.feedback ? copy.approval.feedbackPlaceholder : copy.approval.redirectPlaceholder} focused={active} width={width - 8} />
+						</Text>
+					) : null}
+				</Box>
 			))}
-			<Box marginTop={1}>
-				<Text color={c.muted}>{` ${copy.approval.footer}`}</Text>
-			</Box>
+			<Footer text={typing() ? copy.approval.footerTyping : copy.approval.footer} />
 		</Box>
 	);
 };
 
-// A request can hold several questions: they're asked one after another and
-// sent together. The last option hands the answer to the input.
+// ---------------------------------------------------------------- questions
+
+// A question's answer so far: the options chosen (by value) and what you typed.
+type Draft = {selected: string[]; custom: string};
+// The answer a question would be sent with, or null while it has none, by
+// T3's own rule: typed text wins over the options chosen, a multi-select
+// question can be sent with none chosen unless it says it needs one, and an
+// optional question with no options can be left blank.
+export const resolveAnswer = (q: QuestionItem, d: Draft): string | string[] | null => {
+	const typed = !q.allowCustom ? null : q.initialAnswer === null ? d.custom.trim() || null : d.custom;
+	if (typed !== null && typed.length > 0) return typed;
+	if (q.required === false && q.options.length === 0) return '';
+	return q.multiSelect ? (d.selected.length ? d.selected : (typed ?? (q.required ? null : []))) : (d.selected[0] ?? typed);
+};
+const shownAnswer = (a: string | string[] | null) => (a === null ? null : Array.isArray(a) ? a.join(', ') : a || copy.question.blank);
+
+// Several questions are asked one per tab, as Claude Code asks them, and are
+// sent together from a last tab that reads them back. A single question you
+// pick one option for is sent as soon as you pick it. A highlighted option's
+// preview is shown beside the options (under them in a narrow window). Esc
+// interrupts the agent, or dismisses a question it asked and kept working past.
 export const QuestionPrompt = ({
-	question,
+	request,
+	more,
 	width,
 	active,
-	onDone,
+	onSubmit,
+	onCancel,
 	onOther,
-	onTypeAnswer,
 }: {
-	question: Question;
+	request: Question;
+	more: number;
 	width: number;
 	active: boolean;
-	onDone: (answers: Record<string, unknown>) => void;
+	onSubmit: (answers: Record<string, string | string[]>) => void;
+	onCancel: () => void;
 	onOther: (input: string, key: Key) => boolean;
-	onTypeAnswer: (answersSoFar: Record<string, unknown>, questionId: string) => void;
 }) => {
-	const [index, setIndex] = useState(0);
-	const [answers, setAnswers] = useState<Record<string, unknown>>({});
-	const [sel, setSel] = useState(0);
-	const item = question.items[Math.min(index, question.items.length - 1)]!;
-	const labels = [...item.options.map(o => o.label), ...(item.allowCustom ? [copy.question.other] : [])];
-	const choose = (i: number) => {
-		if (item.allowCustom && i === item.options.length) return onTypeAnswer(answers, item.id);
-		const next = {...answers, [item.id]: item.options[i]!.value};
-		if (index + 1 < question.items.length) {
-			setAnswers(next);
-			setIndex(index + 1);
-			setSel(0);
-		} else onDone(next);
+	const items = request.items;
+	// A review tab when there is more than one question, or choices to tick.
+	const review = items.length > 1 || items.some(q => q.multiSelect);
+	const tabs = items.length + (review ? 1 : 0);
+	const tab = useLive(() => 0);
+	const drafts = useLive<Record<string, Draft>>(() => Object.fromEntries(items.map(q => [q.id, {selected: [], custom: q.initialAnswer ?? ''}])));
+	const rows = useLive<number[]>(() => items.map(() => 0));
+	const questionAt = (t: number) => (t < items.length ? items[t]! : null);
+	const answersNow = () => Object.fromEntries(items.map(x => [x.id, resolveAnswer(x, drafts.get()[x.id]!)]));
+	const setRow = (r: number) => rows.set(rs => rs.map((x, i) => (i === tab.get() ? r : x)));
+	// Typed text is the answer on its own, so once it says something it
+	// clears what was chosen (T3's rule; blank text leaves the choices alone).
+	const typeInto = (q: QuestionItem, edit: (custom: string) => string) =>
+		drafts.set(ds => {
+			const d = ds[q.id]!;
+			const custom = edit(d.custom);
+			return {...ds, [q.id]: {custom, selected: custom.trim() || q.initialAnswer !== null ? [] : d.selected}};
+		});
+	const submit = () => {
+		const answers = answersNow();
+		const missing = items.findIndex(x => answers[x.id] === null);
+		if (missing !== -1) return tab.set(missing);
+		onSubmit(answers as Record<string, string | string[]>);
+	};
+	// After a question is answered: the next one, or the review, or (for a
+	// single question) straight to sending it.
+	const advance = (q: QuestionItem) => {
+		const answer = resolveAnswer(q, drafts.get()[q.id]!);
+		if (answer === null) return;
+		if (!review) return onSubmit({[q.id]: answer});
+		tab.set(t => Math.min(tabs - 1, t + 1));
+	};
+	const pick = (q: QuestionItem, i: number) => {
+		const value = q.options[i]!.value;
+		drafts.set(ds => {
+			const now = ds[q.id]!.selected;
+			return {...ds, [q.id]: {custom: '', selected: !q.multiSelect ? [value] : now.includes(value) ? now.filter(v => v !== value) : [...now, value]}};
+		});
+		if (!q.multiSelect) advance(q);
 	};
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
-			if (key.upArrow) return setSel(s => Math.max(0, s - 1));
-			if (key.downArrow) return setSel(s => Math.min(labels.length - 1, s + 1));
-			if (/^[1-9]$/.test(input) && Number(input) <= labels.length) return choose(Number(input) - 1);
-			if (key.return) choose(sel);
+			if (key.escape) return onCancel();
+			if (tabs > 1 && (key.tab || key.rightArrow)) return tab.set(t => (t + 1) % tabs);
+			if (tabs > 1 && key.leftArrow) return tab.set(t => (t + tabs - 1) % tabs);
+			// Where the keys before this one left things.
+			const q = questionAt(tab.get());
+			if (!q) {
+				if (key.return) submit();
+				return;
+			}
+			const row = rows.get()[tab.get()]!;
+			const customRow = q.allowCustom ? q.options.length : -1;
+			const last = Math.max(0, q.options.length - (q.allowCustom ? 0 : 1));
+			if (key.upArrow) return setRow(Math.max(0, row - 1));
+			if (key.downArrow) return setRow(Math.min(last, row + 1));
+			if (row === customRow) {
+				if (key.return) return advance(q);
+				if (editLine('', input, key) !== null) typeInto(q, t => editLine(t, input, key)!);
+				return;
+			}
+			// A question with nothing to choose and nothing to type has no answer to give.
+			if (key.return || (input === ' ' && q.multiSelect)) return row < q.options.length ? pick(q, row) : undefined;
+			if (/^[1-9]$/.test(input) && Number(input) <= q.options.length) {
+				setRow(Number(input) - 1);
+				return pick(q, Number(input) - 1);
+			}
+			// Anything else typed goes to the typed answer.
+			if (q.allowCustom && editLine('', input, key) !== null) {
+				setRow(customRow);
+				typeInto(q, t => editLine(t, input, key)!);
+			}
 		},
 		INLINE,
 		active,
+		false,
+		pasted => {
+			const q = questionAt(tab.get());
+			if (!q || !q.allowCustom) return;
+			setRow(q.options.length);
+			typeInto(q, t => t + oneLine(pasted));
+		},
 	);
+
+	// What is drawn: things as the keys so far left them.
+	const tabNow = tab.get();
+	const q = questionAt(tabNow);
+	const draft = q ? drafts.get()[q.id]! : null;
+	const row = q ? rows.get()[tabNow]! : 0;
+	const customRow = q && q.allowCustom ? q.options.length : -1;
+	const onCustom = q !== null && row === customRow;
+	const answers = answersNow();
+	// Whether a question shows as answered: something chosen or typed.
+	const answered = (x: QuestionItem) => {
+		const a = answers[x.id];
+		return a !== null && !(Array.isArray(a) && !a.length);
+	};
+
+	const tabBar =
+		tabs > 1 ? (
+			<Text wrap="truncate-end">
+				<Text color={c.muted}>{' ← '}</Text>
+				{items.map((x, i) => (
+					<Text key={x.id} inverse={i === tabNow} color={i === tabNow ? undefined : answered(x) ? c.ok : c.muted}>
+						{` ${answered(x) ? '☒' : '☐'} ${trunc(x.header || x.question, 20)} `}
+					</Text>
+				))}
+				{review ? (
+					<Text inverse={tabNow === items.length} color={tabNow === items.length ? undefined : c.muted}>
+						{` ✔ ${copy.question.submitTab} `}
+					</Text>
+				) : null}
+				<Text color={c.muted}>{' →'}</Text>
+			</Text>
+		) : null;
+
+	if (!q || !draft) {
+		// The review: every answer, then the one choice of sending them.
+		return (
+			<Box width={width} flexShrink={0} flexDirection="column">
+				<Head title={copy.question.review} from={request.from} more={more} width={width} />
+				{tabBar}
+				<Box flexDirection="column" marginTop={1}>
+					{items.map(x => (
+						<Box key={x.id} flexDirection="column" flexShrink={0}>
+							<Text wrap="truncate-end">{` ${g.attention} ${trunc(x.question, width - 4)}`}</Text>
+							<Text wrap="truncate-end" color={answers[x.id] === null ? c.warn : c.accent}>{`   → ${trunc(shownAnswer(answers[x.id]!) ?? copy.question.notAnswered, width - 6)}`}</Text>
+						</Box>
+					))}
+				</Box>
+				<Box marginTop={1}>
+					<Option selected n={1} label={copy.question.submit} width={width} />
+				</Box>
+				<Footer text={[copy.question.footer.send, copy.question.footer.tabs, request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel].join(' · ')} />
+			</Box>
+		);
+	}
+
+	const highlighted = row < q.options.length ? q.options[row]! : null;
+	const preview = q.options.some(o => o.preview) ? (highlighted?.preview ?? null) : null;
+	// Beside the options when there is room, otherwise under them.
+	const side = preview !== null && width >= 100;
+	const listW = side ? Math.floor(width * 0.45) : width;
+	const previewW = side ? width - listW - 1 : width - 2;
+	const list = (
+		<Box flexDirection="column" width={listW} flexShrink={0}>
+			{q.options.map((o, i) => (
+				<Box key={o.value} flexDirection="column" flexShrink={0}>
+					<Option selected={i === row} n={i + 1} label={o.label} width={listW} check={q.multiSelect ? draft.selected.includes(o.value) : undefined} />
+					{o.description ? <Text color={c.muted}>{`      ${trunc(o.description, listW - 7)}`}</Text> : null}
+				</Box>
+			))}
+			{q.allowCustom ? (
+				<Text wrap="truncate-end">
+					<Text color={c.accent}>{onCustom ? ` ${g.prompt} ` : '   '}</Text>
+					<Text color={c.muted}>{`${q.options.length + 1}. `}</Text>
+					{onCustom || draft.custom ? (
+						<Field value={draft.custom} placeholder={copy.question.otherPlaceholder} focused={onCustom && active} width={listW - 8} />
+					) : (
+						<Text>{copy.question.other}</Text>
+					)}
+				</Text>
+			) : null}
+		</Box>
+	);
+	const previewBox =
+		preview !== null ? (
+			<Box flexDirection="column" width={previewW + (side ? 0 : 2)} flexShrink={0} marginLeft={side ? 1 : 2} marginTop={side ? 0 : 1}>
+				<Text color={c.muted}>{`╭─ ${copy.question.preview} ${'─'.repeat(Math.max(0, previewW - copy.question.preview.length - 5))}╮`}</Text>
+				{preview
+					.split('\n')
+					.slice(0, 14)
+					.map((l, i) => (
+						<Text key={i} wrap="truncate-end">
+							<Text color={c.muted}>{'│ '}</Text>
+							<Text>{trunc(l.replace(/\t/g, '    '), previewW - 4).padEnd(previewW - 4)}</Text>
+							<Text color={c.muted}>{' │'}</Text>
+						</Text>
+					))}
+				<Text color={c.muted}>{`╰${'─'.repeat(Math.max(0, previewW - 2))}╯`}</Text>
+			</Box>
+		) : null;
+	const footer = [
+		q.multiSelect ? copy.question.footer.toggle : copy.question.footer.select,
+		...(tabs > 1 ? [copy.question.footer.tabs] : []),
+		request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel,
+	].join(' · ');
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
-			<Text color={c.accent}>{'─'.repeat(width)}</Text>
-			<Text wrap="truncate-end">
-				<Text color={c.accent} bold>
-					{` ${item.header || item.question}`}
-				</Text>
-				{question.items.length > 1 ? <Text color={c.muted}>{`  ${copy.question.of(index + 1, question.items.length)}`}</Text> : null}
-			</Text>
-			{item.header ? (
+			<Head title={q.header || q.question} from={request.from} more={more} width={width} />
+			{tabBar}
+			{q.header || tabs > 1 ? (
 				<Box flexDirection="column" marginTop={1}>
-					{wrapText(item.question, width - 2).map((l, i) => (
+					{wrapText(q.question, width - 2).map((l, i) => (
 						<Text key={i}>{` ${l}`}</Text>
 					))}
 				</Box>
 			) : null}
-			<Box flexDirection="column" marginTop={1}>
-				{labels.map((label, i) => {
-					const desc = item.options[i]?.description;
-					return (
-						<Box key={label} flexDirection="column" flexShrink={0}>
-							<Option selected={i === sel} n={i + 1} label={label} width={width} />
-							{desc ? <Text color={c.muted}>{'      ' + trunc(desc, width - 7)}</Text> : null}
-						</Box>
-					);
-				})}
+			<Box flexDirection={side ? 'row' : 'column'} marginTop={1} flexShrink={0}>
+				{list}
+				{previewBox}
 			</Box>
-			<Box marginTop={1}>
-				<Text color={c.muted}>{` ${copy.question.footer}`}</Text>
-			</Box>
+			<Footer text={footer} />
 		</Box>
 	);
 };
+
+// ---------------------------------------------------------------- secrets
 
 // T3 asking for a secret on the agent's behalf (an API token, a password). It
 // is typed here and sent straight to T3: it is drawn as dots, and it never
 // goes into the conversation, the input's history or anything t3tui keeps.
 // Esc declines, and the agent is told.
-const MASK = '•';
 export const SecretPrompt = ({
 	request,
+	more,
 	width,
 	active,
 	onAnswer,
 	onOther,
 }: {
 	request: SecretRequest;
+	more: number;
 	width: number;
 	active: boolean;
 	onAnswer: (values: Record<string, string> | null) => void;
 	onOther: (input: string, key: Key) => boolean;
 }) => {
-	const [values, setValues] = useState<string[]>(() => request.fields.map(() => ''));
-	const [at, setAt] = useState(0);
+	const values = useLive<string[]>(() => request.fields.map(() => ''));
+	const at = useLive(() => 0);
 	const n = request.fields.length;
-	const change = (fn: (v: string) => string) => setValues(vs => vs.map((v, i) => (i === at ? fn(v) : v)));
+	const change = (fn: (v: string) => string) => values.set(vs => vs.map((v, i) => (i === at.get() ? fn(v) : v)));
 	// A secret is one line, so line breaks around a pasted one are dropped.
 	const add = (text: string) => change(v => v + text.replace(/[\r\n]+/g, ''));
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
 			if (key.escape) return onAnswer(null);
-			if (key.tab || key.downArrow) return setAt(i => (i + 1) % n);
-			if (key.upArrow) return setAt(i => (i + n - 1) % n);
+			if (key.tab || key.downArrow) return at.set(i => (i + 1) % n);
+			if (key.upArrow) return at.set(i => (i + n - 1) % n);
 			if (key.return) {
 				// Enter moves to the first field still empty, and saves once none is.
-				const empty = values.findIndex(v => !v);
-				if (empty !== -1) return setAt(empty);
-				return onAnswer(Object.fromEntries(request.fields.map((f, i) => [f.name, values[i]!])));
+				const empty = values.get().findIndex(v => !v);
+				if (empty !== -1) return at.set(empty);
+				return onAnswer(Object.fromEntries(request.fields.map((f, i) => [f.name, values.get()[i]!])));
 			}
 			if (isCtrl(input, key, 'u') || (key.backspace && (key.meta || key.ctrl))) return change(() => '');
 			if (key.backspace) return change(v => v.slice(0, -1));
@@ -201,46 +495,321 @@ export const SecretPrompt = ({
 	const labelW = n > 1 ? Math.max(...request.fields.map(f => f.label.length)) + 2 : 0;
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
-			<Text color={c.accent}>{'─'.repeat(width)}</Text>
-			<Text color={c.accent} bold wrap="truncate-end">
-				{` ${request.label}`}
-			</Text>
+			<Head title={request.label} from={request.from} more={more} width={width} />
 			{wrapText(request.reason, width - 2).map((l, i) => (
 				<Text key={i} color={c.muted}>{` ${l}`}</Text>
 			))}
 			{request.url ? <Text wrap="truncate-end">{` ${request.url}`}</Text> : null}
 			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{request.fields.map((f, i) => {
-				const value = values[i]!;
-				const shown = f.secret ? MASK.repeat(value.length) : value;
-				const room = Math.max(4, width - 4 - labelW);
-				const current = active && i === at;
-				return (
-					<Text key={f.name} wrap="truncate-end">
-						<Text color={c.accent}>{i === at ? ` ${g.prompt} ` : '   '}</Text>
-						{n > 1 ? <Text color={i === at ? undefined : c.muted}>{f.label.padEnd(labelW)}</Text> : null}
-						{value ? (
-							<>
-								{/* The end of a long value stays in view, under the cursor. */}
-								<Text>{shown.slice(-(room - 1))}</Text>
-								{current ? <Text inverse> </Text> : null}
-							</>
-						) : (
-							<>
-								<Text inverse={current} dimColor>
-									{(f.placeholder || copy.secret.placeholder)[0]}
-								</Text>
-								<Text dimColor>{trunc((f.placeholder || copy.secret.placeholder).slice(1), room - 1)}</Text>
-							</>
-						)}
-					</Text>
-				);
-			})}
+			{request.fields.map((f, i) => (
+				<Text key={f.name} wrap="truncate-end">
+					<Text color={c.accent}>{i === at.get() ? ` ${g.prompt} ` : '   '}</Text>
+					{n > 1 ? <Text color={i === at.get() ? undefined : c.muted}>{f.label.padEnd(labelW)}</Text> : null}
+					<Field value={values.get()[i]!} placeholder={f.placeholder || copy.secret.placeholder} focused={active && i === at.get()} width={width - 4 - labelW} mask={f.secret} />
+				</Text>
+			))}
 			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
 			<Text color={c.muted} wrap="truncate-end">{` ${copy.secret.kept}`}</Text>
-			<Box marginTop={1}>
-				<Text color={c.muted} wrap="truncate-end">{` ${n > 1 ? copy.secret.footerFields : copy.secret.footer}`}</Text>
-			</Box>
+			<Footer text={n > 1 ? copy.secret.footerFields : copy.secret.footer} />
+		</Box>
+	);
+};
+
+// ---------------------------------------------------------------- linking a machine
+
+const ACCESS = ['read-only', 'approval-required', 'auto-accept-edits', 'auto', 'full-access'];
+
+// An agent asking for its machine to be linked to another, as T3's link card
+// asks: which machine, then how much access agents here get there. A machine
+// already linked is used as it is. For one t3tui is connected to, t3tui gets
+// the pairing code there itself; for any other, you paste a code from it.
+// Esc declines.
+export const LinkPrompt = ({
+	request,
+	more,
+	width,
+	active,
+	load,
+	onAnswer,
+	onOther,
+}: {
+	request: LinkRequest;
+	more: number;
+	width: number;
+	active: boolean;
+	load: () => Promise<LinkCandidate[]>;
+	onAnswer: (answer: LinkAnswer, target: string) => void;
+	onOther: (input: string, key: Key) => boolean;
+}) => {
+	const candidates = useLive<LinkCandidate[] | null>(() => null);
+	const [failed, setFailed] = useState<string | null>(null);
+	useEffect(() => {
+		load().then(candidates.set, (e: Error) => {
+			candidates.set([]);
+			setFailed(e.message);
+		});
+	}, []);
+	const step = useLive<'machine' | 'access' | 'fields'>(() => 'machine');
+	const sel = useLive<number | null>(() => null);
+	const access = useLive(() => Math.max(0, ACCESS.indexOf(request.requestedAccess ?? 'approval-required')));
+	const address = useLive(() => request.url ?? '');
+	const code = useLive(() => '');
+	const field = useLive(() => 0);
+	// Where things stand, worked out from the keys so far. An address the
+	// agent named that none of the machines has is picked first.
+	const now = () => {
+		const list = candidates.get();
+		const machines = list ?? [];
+		const another = machines.length;
+		const named = request.url !== null && list !== null && !list.some(m => m.urls.some(u => u === request.url || u.startsWith(request.url!)));
+		const row = sel.get() ?? (named ? another : 0);
+		const target = row < another ? machines[row]! : null;
+		// An address is asked for when the machine has none another machine can
+		// reach, and a code when t3tui can't get one there itself.
+		const fields = [...(!target || !target.urls.length ? ['address'] : []), ...(!target?.connected ? ['code'] : [])];
+		return {list, machines, another, row, target, fields, name: target?.label ?? (address.get().trim() || copy.link.another)};
+	};
+	const send = () => {
+		const {target, name} = now();
+		onAnswer(
+			{
+				type: 'link',
+				environmentId: target?.environmentId ?? null,
+				label: target?.label ?? null,
+				urls: target?.urls.length ? target.urls : [address.get().trim()],
+				access: ACCESS[access.get()]!,
+				pairingCode: target?.connected ? null : code.get(),
+			},
+			name,
+		);
+	};
+	const choose = () => {
+		const {list, target, fields} = now();
+		if (step.get() === 'machine') {
+			if (list === null) return;
+			if (target?.linked) return onAnswer({type: 'use-existing', environmentId: target.environmentId}, target.label);
+			return step.set('access');
+		}
+		if (step.get() === 'access') return fields.length ? step.set('fields') : send();
+		// Enter moves to the first field still empty, and links once none is.
+		const empty = fields.findIndex(f => !(f === 'code' ? code : address).get().trim());
+		if (empty !== -1) return field.set(empty);
+		send();
+	};
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (key.escape) return onAnswer({type: 'decline'}, '');
+			if (key.return) return choose();
+			const {another, row, fields} = now();
+			if (step.get() === 'machine') {
+				if (key.upArrow) return sel.set(Math.max(0, row - 1));
+				if (key.downArrow) return sel.set(Math.min(another, row + 1));
+				if (/^[1-9]$/.test(input) && Number(input) <= another + 1) return sel.set(Number(input) - 1);
+				return;
+			}
+			if (step.get() === 'access') {
+				if (key.leftArrow) return step.set('machine');
+				if (key.upArrow) return access.set(a => Math.max(0, a - 1));
+				if (key.downArrow) return access.set(a => Math.min(ACCESS.length - 1, a + 1));
+				if (/^[1-5]$/.test(input)) return access.set(Number(input) - 1);
+				return;
+			}
+			if (key.tab || key.downArrow || key.upArrow) return field.set(f => (f + 1) % fields.length);
+			const into = fields[field.get()] === 'code' ? code : address;
+			if (key.leftArrow && !into.get()) return step.set('access');
+			if (editLine('', input, key) !== null) into.set(t => editLine(t, input, key)!);
+		},
+		INLINE,
+		active,
+		false,
+		pasted => {
+			if (step.get() !== 'fields') return;
+			(now().fields[field.get()] === 'code' ? code : address).set(t => t + oneLine(pasted).trim());
+		},
+	);
+	// What is drawn: things as the keys so far left them.
+	const {list, machines, another, row: pickedRow, fields, name: targetName} = now();
+	const stepNow = step.get();
+	const accessNow = access.get();
+	const fieldNow = field.get();
+	const named0 = request.environmentId ? machines.find(m => m.environmentId === request.environmentId)?.label : null;
+	return (
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Head title={copy.link.title(named0 ?? request.hint ?? request.url)} from={request.from} more={more} width={width} />
+			{wrapText(request.reason, width - 2).map((l, i) => (
+				<Text key={i} color={c.muted}>{` ${l}`}</Text>
+			))}
+			<Text color={c.muted} wrap="truncate-end">{` ${copy.link.subtitle}`}</Text>
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{stepNow === 'machine' ? (
+				<>
+					<Text bold>{` ${copy.link.machine}`}</Text>
+					{list === null ? <Text color={c.muted}>{`   ${copy.link.loading}`}</Text> : null}
+					{failed ? <Text color={c.err}>{`   ${trunc(failed, width - 4)}`}</Text> : null}
+					{list !== null && !machines.length && !failed ? <Text color={c.muted}>{`   ${copy.link.none}`}</Text> : null}
+					{machines.map((m, i) => (
+						<Option
+							key={m.environmentId}
+							selected={i === pickedRow}
+							n={i + 1}
+							label={`${m.label}  ${g.dot} ${m.linked ? copy.link.linked : m.connected ? copy.link.connected : copy.link.notConnected}`}
+							width={width}
+						/>
+					))}
+					{list !== null ? <Option selected={pickedRow === another} n={another + 1} label={copy.link.another} width={width} /> : null}
+				</>
+			) : null}
+			{stepNow === 'access' ? (
+				<>
+					<Text bold wrap="truncate-end">{` ${copy.link.accessStep} ${g.dot} ${targetName}`}</Text>
+					{ACCESS.map((a, i) => (
+						<Box key={a} flexDirection="column" flexShrink={0}>
+							<Option selected={i === accessNow} n={i + 1} label={copy.link.access[a]!.name} width={width} />
+							<Text color={c.muted}>{`      ${trunc(copy.link.access[a]!.hint, width - 7)}`}</Text>
+						</Box>
+					))}
+				</>
+			) : null}
+			{stepNow === 'fields' ? (
+				<>
+					<Text bold wrap="truncate-end">{` ${targetName} ${g.dot} ${copy.link.access[ACCESS[accessNow]!]!.name}`}</Text>
+					{fields.map((f, i) => (
+						<Text key={f} wrap="truncate-end">
+							<Text color={c.accent}>{i === fieldNow ? ` ${g.prompt} ` : '   '}</Text>
+							<Text color={i === fieldNow ? undefined : c.muted}>{(f === 'code' ? copy.link.code : copy.link.address).padEnd(14)}</Text>
+							<Field
+								value={(f === 'code' ? code : address).get()}
+								placeholder={f === 'code' ? copy.link.codePlaceholder : copy.link.addressPlaceholder}
+								focused={active && i === fieldNow}
+								width={width - 20}
+							/>
+						</Text>
+					))}
+				</>
+			) : null}
+			<Footer text={stepNow === 'machine' ? copy.link.footer : stepNow === 'access' ? copy.link.footerAccess : copy.link.footerFields} />
+		</Box>
+	);
+};
+
+// ---------------------------------------------------------------- feedback for the T3 team
+
+// A report an agent wrote for the T3 team when you asked it to. T3 sends it
+// only once you say so, with an outline of the conversation or, if you choose,
+// its text. Esc doesn't send it.
+export const FeedbackPrompt = ({
+	request,
+	more,
+	width,
+	active,
+	onAnswer,
+	onOther,
+}: {
+	request: FeedbackRequest;
+	more: number;
+	width: number;
+	active: boolean;
+	onAnswer: (send: boolean, includeConversation: boolean) => void;
+	onOther: (input: string, key: Key) => boolean;
+}) => {
+	const choices: [string, () => void][] = [
+		[copy.report.send, () => onAnswer(true, false)],
+		...(request.canIncludeConversation ? ([[copy.report.sendWithConversation, () => onAnswer(true, true)]] as [string, () => void][]) : []),
+		[copy.report.decline, () => onAnswer(false, false)],
+	];
+	const sel = useLive(() => 0);
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (key.escape) return onAnswer(false, false);
+			if (key.upArrow) return sel.set(s => Math.max(0, s - 1));
+			if (key.downArrow) return sel.set(s => Math.min(choices.length - 1, s + 1));
+			if (/^[1-9]$/.test(input) && Number(input) <= choices.length) return choices[Number(input) - 1]![1]();
+			if (key.return) choices[sel.get()]![1]();
+		},
+		INLINE,
+		active,
+	);
+	const r = request.report;
+	const labelW = Math.max(...Object.values(copy.report.fields).map(l => l.length)) + 2;
+	const field = (name: keyof typeof r & string, value: string) =>
+		wrapText(value, width - labelW - 2)
+			.slice(0, 3)
+			.map((l, i) => (
+				<Text key={`${name}${i}`} wrap="truncate-end">
+					<Text color={c.muted}>{` ${(i === 0 ? copy.report.fields[name]! : '').padEnd(labelW)}`}</Text>
+					<Text>{l}</Text>
+				</Text>
+			));
+	return (
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Head title={copy.report.title} from={request.from} more={more} width={width} />
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{field('kind', r.kind)}
+			{field('subject', r.subject)}
+			{field('expected', r.expected)}
+			{field('actual', r.actual)}
+			{field('workaround', r.workaround)}
+			{r.turns !== null ? <Text color={c.muted}>{` ${copy.report.outline(r.turns)}`}</Text> : null}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{choices.map(([label], i) => (
+				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
+			))}
+			<Footer text={copy.report.footer} />
+		</Box>
+	);
+};
+
+// ---------------------------------------------------------------- a guest's message
+
+// A message a guest watching the thread through T3 Connect suggested. It
+// reaches the agent only if you send it. Esc leaves it waiting.
+export const GuestPrompt = ({
+	request,
+	more,
+	width,
+	active,
+	onAnswer,
+	onLater,
+	onOther,
+}: {
+	request: GuestMessage;
+	more: number;
+	width: number;
+	active: boolean;
+	onAnswer: (send: boolean) => void;
+	onLater: () => void;
+	onOther: (input: string, key: Key) => boolean;
+}) => {
+	const sel = useLive(() => 0);
+	const choices = [copy.guest.send, copy.guest.dismiss];
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (key.escape) return onLater();
+			if (key.upArrow) return sel.set(0);
+			if (key.downArrow) return sel.set(1);
+			if (input === '1' || input === '2') return onAnswer(input === '1');
+			if (key.return) onAnswer(sel.get() === 0);
+		},
+		INLINE,
+		active,
+	);
+	return (
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Head title={copy.guest.title(request.guest)} from={request.from} more={more} width={width} />
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{wrapText(request.text, width - 2)
+				.slice(0, 8)
+				.map((l, i) => (
+					<Text key={i}>{` ${l}`}</Text>
+				))}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{choices.map((label, i) => (
+				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
+			))}
+			<Footer text={copy.guest.footer} />
 		</Box>
 	);
 };

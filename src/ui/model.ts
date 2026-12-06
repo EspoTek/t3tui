@@ -30,18 +30,84 @@ export type Msg =
 	| {kind: 'error'; id: string; text: string}
 	// The end of a run: how long the agent took, and when it finished.
 	| {kind: 'turn'; id: string; seconds: number; at: number}
-	| {kind: 'interrupted'; id: string};
+	| {kind: 'interrupted'; id: string}
+	// Something that happened in the thread, in one bulleted line with any
+	// details under it: a notice from T3, a request you answered, a compaction.
+	| {kind: 'event'; id: string; tone: 'muted' | 'ok' | 'warn' | 'err'; title: string; lines: string[]}
+	// The agent's reasoning, shown only with tool output expanded (ctrl+o), as
+	// Claude Code shows it only in its transcript view.
+	| {kind: 'thinking'; id: string; text: string}
+	// A plan the agent proposed in plan mode, in a box.
+	| {kind: 'plan'; id: string; markdown: string}
+	| {kind: 'todo'; id: string; steps: {text: string; status: 'pending' | 'running' | 'completed'}[]; explanation: string}
+	// Something a click opens on this Mac: a page the agent rendered, an image,
+	// an attached file. `target` is a link (see links.ts).
+	| {kind: 'open'; id: string; what: 'page' | 'image' | 'file' | 'app' | 'link'; title: string; target: string};
 
-export type Approval = {requestId: string; command: string; cwd: string; reason: string; tool: string};
-export type QuestionItem = {id: string; header: string; question: string; options: {label: string; description: string; value: unknown}[]; allowCustom: boolean};
+// A file T3 keeps for a thread that isn't a file in its folder: something
+// attached to a message, or a page a tool rendered. `name` is the file name
+// to save it under.
+export type Asset = {kind: 'attachment'; attachmentId: string; name: string; mimeType: string}
+
+// Who is asked: the thread itself, or a subagent of it that T3 can't ask
+// anywhere else (`from` is then the subagent's title). Answers go to `threadId`.
+type Asked = {threadId: string; from: string | null};
+
+export type ApprovalDecision = 'accept' | 'acceptForSession' | 'acceptAlways' | 'decline' | 'cancel';
+// `label` is null for T3's own choices, which t3tui words itself. `feedback`:
+// a decline can carry a message for the agent. `live` is false once the
+// agent's session has gone, when T3 can no longer pass on an answer.
+export type Approval = Asked & {
+	kind: 'approval';
+	requestId: string;
+	requestKind: string;
+	prompt: string;
+	reason: string;
+	options: {decision: ApprovalDecision; label: string | null; warning: string | null}[];
+	feedback: boolean;
+	live: boolean;
+	// Why T3 asks in full-access mode, when that is why.
+	whyAsked: string | null;
+};
+// An option is answered by `value` (its own value, or its label); `preview`
+// is shown beside the options while it is highlighted.
+export type QuestionOption = {label: string; description: string; value: string; preview: string | null};
+export type QuestionItem = {id: string; header: string; question: string; options: QuestionOption[]; multiSelect: boolean; allowCustom: boolean; initialAnswer: string | null; required: boolean | null};
 // One request can hold several questions; they are answered together.
-export type Question = {requestId: string; items: QuestionItem[]};
+// `dismissible`: T3 lets you dismiss it rather than answer (an agent that
+// asked and kept working); otherwise Esc interrupts the agent.
+export type Question = Asked & {kind: 'question'; requestId: string; items: QuestionItem[]; live: boolean; dismissible: boolean};
 // T3 asking you for a secret (an API token, a password) on the agent's
 // behalf. What you type goes to T3, which keeps it out of the conversation
 // and gives it to the agent's commands. A request with no fields of its own
 // asks for one value (`single`).
 export type SecretField = {name: string; label: string; placeholder: string; secret: boolean};
-export type SecretRequest = {itemId: string; label: string; reason: string; url: string | null; fields: SecretField[]; single: boolean};
+export type SecretRequest = Asked & {kind: 'secret'; itemId: string; label: string; reason: string; url: string | null; fields: SecretField[]; single: boolean};
+// An agent asking for its machine to be linked to another, so it can work
+// there. It names a machine (`environmentId`), an address (`url`) or a word
+// for one (`hint`), or none of them.
+export type LinkRequest = Asked & {kind: 'link'; itemId: string; reason: string; url: string | null; environmentId: string | null; hint: string | null; requestedAccess: string | null};
+// A machine a link request could link to. `linked`: the thread's machine
+// already links to it. `connected`: t3tui can get a pairing code there itself.
+export type LinkCandidate = {environmentId: string; label: string; linked: boolean; connected: boolean; urls: string[]};
+export type LinkAnswer =
+	| {type: 'decline'}
+	| {type: 'use-existing'; environmentId: string}
+	// `pairingCode` null: t3tui gets one from the machine itself.
+	| {type: 'link'; environmentId: string | null; label: string | null; urls: string[]; access: string; pairingCode: string | null};
+// A report for the T3 team an agent wrote when you asked it to; T3 sends it
+// only once you approve it.
+export type FeedbackRequest = Asked & {
+	kind: 'feedback';
+	itemId: string;
+	report: {kind: string; subject: string; expected: string; actual: string; workaround: string; turns: number | null};
+	// The report can carry the conversation's text instead of its outline.
+	canIncludeConversation: boolean;
+};
+// A message a guest watching the thread through T3 Connect suggested; it
+// reaches the agent only if you send it.
+export type GuestMessage = Asked & {kind: 'guest'; messageId: string; guest: string | null; text: string};
+export type PendingRequest = Approval | Question | SecretRequest | LinkRequest | FeedbackRequest | GuestMessage;
 
 export type PullRequest = {
 	number: number;
@@ -53,7 +119,9 @@ export type PullRequest = {
 };
 
 export type Status = 'attention' | 'working' | 'settled';
-export type AttentionReason = 'approval' | 'question' | 'finished' | 'error' | 'new';
+// `plan`: the agent proposed a plan in plan mode and waits for your answer.
+// `guest`: a guest suggested a message.
+export type AttentionReason = 'approval' | 'question' | 'plan' | 'guest' | 'finished' | 'error' | 'new';
 
 export type Thread = {
 	id: string;
@@ -89,11 +157,13 @@ export type QueuedMessage = {id: string; text: string};
 // Loaded for the thread on screen only. `context` is how many tokens of its
 // context window the agent has used, and the window's size where T3 knows it;
 // null until the agent has reported its use.
+// `requests` are what T3 waits on you for, oldest first; the first one takes
+// the place of the input.
 export type ThreadDetail = {
 	messages: Msg[];
-	approval: Approval | null;
-	question: Question | null;
-	secret: SecretRequest | null;
+	requests: PendingRequest[];
+	// Something about the thread t3tui couldn't read, said above the input.
+	problem: string | null;
 	queued: QueuedMessage[];
 	context: {used: number; max: number | null} | null;
 };
@@ -157,10 +227,23 @@ export type Backend = {
 	send: (threadId: string, text: string) => Promise<void>;
 	// Takes every queued message back out of T3's queue, so none of them is sent.
 	cancelQueued: (threadId: string) => Promise<void>;
-	answerApproval: (threadId: string, requestId: string, decision: 'accept' | 'acceptForProject' | 'decline') => Promise<void>;
-	answerQuestion: (threadId: string, requestId: string, answers: Record<string, unknown>) => Promise<void>;
+	// Each request is answered the way T3's own client answers it. `feedback`
+	// goes with a decline, where the request takes it.
+	answerApproval: (request: Approval, decision: ApprovalDecision, feedback: string | null) => Promise<void>;
+	// An answer for every question, by its id: an option's value, the values
+	// chosen for a multi-select question, or the text typed for it.
+	answerQuestion: (request: Question, answers: Record<string, string | string[]>) => Promise<void>;
+	dismissQuestion: (request: Question) => Promise<void>;
 	// The values for a secret request by field name, or null to decline it.
-	answerSecret: (threadId: string, request: SecretRequest, values: Record<string, string> | null) => Promise<void>;
+	answerSecret: (request: SecretRequest, values: Record<string, string> | null) => Promise<void>;
+	// The machines a link request could link, best match first.
+	linkCandidates: (request: LinkRequest) => Promise<LinkCandidate[]>;
+	answerLink: (request: LinkRequest, answer: LinkAnswer) => Promise<void>;
+	answerFeedback: (request: FeedbackRequest, send: boolean, includeConversation: boolean) => Promise<void>;
+	answerGuest: (request: GuestMessage, send: boolean) => Promise<void>;
+	// Something an `open` line points at, fetched through T3 into a fresh
+	// folder on this Mac (see fetched.ts).
+	fetchAsset: (threadId: string, asset: Asset) => Promise<{path: string; copiedFrom: string | null}>;
 	interrupt: (threadId: string) => Promise<void>;
 	setShelved: (threadId: string, shelved: boolean) => Promise<void>;
 	setModel: (threadId: string, model: ModelChoice, effort: string | null) => Promise<void>;

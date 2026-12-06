@@ -37,3 +37,21 @@ export const saveFetchedCopy = (remotePath: string, contents: Buffer): string =>
 	writeFileSync(file, contents);
 	return file;
 };
+
+// A page an agent made (with html_render, or an MCP app) opens in your
+// browser from a file of its own. T3 Code shows such pages in a frame that
+// keeps them away from everything else; a policy put first in the page does
+// the same here. The page can still draw with its own scripts and styles and
+// with ones from https addresses, but it can't fetch, send, post or frame
+// anything, and nothing on plain http (this Mac's own services, T3's server
+// among them) can be reached at all.
+const PAGE_POLICY =
+	"default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src 'none'; form-action 'none'; frame-src 'none'; base-uri 'none'";
+
+export const lockDownPage = (contents: Buffer): Buffer => {
+	const html = contents.toString('utf8');
+	const meta = `<meta http-equiv="Content-Security-Policy" content="${PAGE_POLICY}">`;
+	// Straight after the doctype, so it is in force before anything the page loads.
+	const doctype = /^﻿?\s*<!doctype[^>]*>/i.exec(html);
+	return Buffer.from(doctype ? `${doctype[0]}${meta}${html.slice(doctype[0].length)}` : `${meta}${html}`, 'utf8');
+};

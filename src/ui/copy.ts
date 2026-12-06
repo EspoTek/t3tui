@@ -18,6 +18,8 @@ export const copy = {
 	reasons: {
 		approval: 'approval',
 		question: 'question',
+		plan: 'plan ready',
+		guest: 'guest message',
 		finished: 'finished',
 		error: 'failed',
 		new: 'new',
@@ -30,8 +32,6 @@ export const copy = {
 		cleared: (n: number) => `Cleared ${plural(n, 'character')}; press ctrl+z to restore`,
 		restored: (n: number) => `Restored ${plural(n, 'character')}`,
 		nothingToRestore: 'Nothing to restore',
-		typeAnswer: 'Type your answer and press Enter',
-		sayInstead: 'Tell the agent what to do instead',
 		// Shown when ↑ swaps what you were typing for an earlier message.
 		draftKept: '↓ returns to what you were typing',
 		// Claude Code's words for both of these.
@@ -224,15 +224,36 @@ export const copy = {
 	},
 	approval: {
 		// Titles by the kind of request T3 reports.
-		titles: {command: 'Bash command', file_change: 'Edit file', file_read: 'Read file', network: 'Network access', mcp: 'Tool use'} as Record<string, string>,
+		titles: {command: 'Bash command', 'file-change': 'Edit file', 'file-read': 'Read file', 'mcp-elicitation': 'Tool input', permission: 'Permission request'} as Record<string, string>,
 		titleOther: 'Permission request',
 		question: 'Do you want to proceed?',
-		options: ['Yes', "Yes, and don't ask again in this thread", 'No'],
-		footer: 'Esc to cancel',
+		// T3's own choices, in Claude Code's words. A choice the agent names
+		// itself keeps its own label.
+		choices: {
+			accept: 'Yes',
+			acceptForSession: "Yes, and don't ask again this session",
+			acceptAlways: "Yes, and don't ask again",
+			decline: 'No, and tell the agent what to do differently',
+			cancel: 'No, and stop the agent',
+		} as Record<string, string>,
+		// What you type under "No": sent with the decline where T3 takes it, and
+		// otherwise as your next message once the request is declined.
+		feedbackPlaceholder: 'Tell the agent what to do differently, or press Enter to decline',
+		redirectPlaceholder: 'Type what the agent should do instead, or press Enter to decline',
+		footer: 'Enter to select · ↑/↓ to navigate · Esc to cancel',
+		footerTyping: 'Enter to send · ↑ to go back · Esc to cancel',
+		// T3's own explanations for a request in full-access mode.
+		whyAskRule: "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts.",
+		whyProviderCheck:
+			"Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
+		cancelled: 'Stopped the agent; tell it what to do instead',
+		// The agent's session has gone, so nothing can answer the request.
+		ended: "This request can't be answered any more because the agent's session ended; send a message to carry on",
 	},
-	// T3 has other kinds of request (linking a machine, agent feedback) that
-	// t3tui has no prompt for yet; this says so instead of showing nothing.
-	otherRequest: 'T3 is waiting on a request t3tui can’t show yet; respond in T3 Code',
+	// A request shown in the thread that started the subagent it came from.
+	fromSubagent: (title: string) => `From the subagent "${title}"`,
+	// How many more requests wait behind the one on screen.
+	moreWaiting: (n: number) => `${n} more waiting`,
 	// T3 asking for a secret on the agent's behalf (see SecretPrompt).
 	secret: {
 		placeholder: 'Type or paste it here',
@@ -243,9 +264,117 @@ export const copy = {
 		declined: 'Told the agent you declined',
 	},
 	question: {
-		other: 'Type something else',
+		other: 'Type something',
+		otherPlaceholder: 'Type your answer',
 		of: (i: number, n: number) => `${i} of ${n}`,
+		// The last tab, where the answers are read back before they are sent.
+		submitTab: 'Submit',
+		review: 'Review your answers',
+		submit: 'Submit answers',
+		notAnswered: 'not answered yet',
+		blank: '(left blank)',
+		preview: 'Preview',
+		// The footer is put together from these parts.
+		footer: {
+			select: 'Enter to select · ↑/↓ to navigate',
+			toggle: 'Space or Enter to tick · ↑/↓ to navigate',
+			tabs: '←/→ or Tab to switch questions',
+			send: 'Enter to send',
+			cancel: 'Esc to cancel',
+			dismiss: 'Esc to dismiss',
+		},
+		cancelled: 'Interrupted the agent instead of answering',
+		dismissed: 'Dismissed the question',
+		ended: "The agent's session ended before you answered, so T3 can no longer pass on an answer; send a message to carry on",
+	},
+	// An agent asking to link its machine to another, so it can work there.
+	link: {
+		title: (target: string | null) => (target ? `Link ${target}` : 'Link a machine'),
+		subtitle: "Agents here can then start, message and wait on threads there; you can revoke access in that machine's Sharing & access settings.",
+		machine: 'Machine',
+		accessStep: 'Access',
+		linked: 'already linked',
+		connected: 'connected',
+		notConnected: 'needs a pairing code',
+		another: 'Another address…',
+		address: 'Address',
+		addressPlaceholder: 'https://… (address of the machine to link)',
+		code: 'Pairing code',
+		codePlaceholder: 'A pairing code from that machine',
+		// T3's own names and descriptions for each level of access.
+		access: {
+			'read-only': {name: 'Read only', hint: 'Read projects and threads; cannot start, message or change anything.'},
+			'approval-required': {name: 'Supervised', hint: 'Ask before commands and file changes.'},
+			'auto-accept-edits': {name: 'Auto-accept edits', hint: 'Auto-approve edits, ask before other actions.'},
+			auto: {name: 'Auto', hint: 'Supported providers approve routine actions; others still ask.'},
+			'full-access': {name: 'Full access', hint: 'Allow commands and edits without prompts.'},
+		} as Record<string, {name: string; hint: string}>,
+		loading: 'Looking for machines…',
+		none: 'No other machines found; choose Another address…',
+		footer: 'Enter to select · ↑/↓ to navigate · Esc to decline',
+		footerAccess: 'Enter to link · ↑/↓ to navigate · ← to go back · Esc to decline',
+		footerFields: 'Tab to switch fields · Enter to link · Esc to decline',
+		linking: 'Linking…',
+		done: (target: string) => `Linked ${target}`,
+		reused: (target: string) => `Told the agent to use the existing link to ${target}`,
+		declined: 'Told the agent you declined',
+	},
+	// A report for the T3 team that an agent wrote when you asked it to.
+	report: {
+		title: 'Send this feedback to the T3 team?',
+		fields: {kind: 'Kind', subject: 'About', expected: 'Expected', actual: 'What happened', workaround: 'Workaround'} as Record<string, string>,
+		outline: (turns: number) => `With an outline of the last ${turns === 1 ? 'turn' : `${turns} turns`} (no message text)`,
+		send: 'Send it',
+		sendWithConversation: 'Send it with the text of the conversation',
+		decline: "Don't send it",
 		footer: 'Enter to select · ↑/↓ to navigate · Esc to cancel',
+		sent: 'Sent the report to the T3 team',
+		declined: 'The report was not sent',
+	},
+	// A message a guest watching the thread suggested.
+	guest: {
+		title: (guest: string | null) => (guest ? `${guest} suggests a message` : 'Your guest suggests a message'),
+		send: 'Send it to the agent',
+		dismiss: 'Dismiss it',
+		footer: 'Enter to select · ↑/↓ to navigate · Esc to decide later',
+		sent: "Sent the guest's message to the agent",
+		dismissed: "Dismissed the guest's message",
+		later: "Left the guest's message for the next time you open this thread",
+	},
+	// Lines of the conversation for things other than messages and tools.
+	items: {
+		stopping: 'Stopping the agent…',
+		verify: 'Verify your Google account',
+		compacted: 'Conversation compacted',
+		compactedTokens: (before: string, after: string) => `Conversation compacted from ${before} to ${after} tokens`,
+		handoff: (model: string | null) => (model ? `Handed the conversation to ${model}` : 'Handed the conversation to another agent'),
+		forked: 'Forked from another thread',
+		threadCreated: (model: string) => `Started a thread with ${model}`,
+		approved: 'Approved',
+		approvedSession: 'Approved for this session',
+		approvedAlways: 'Approved from now on',
+		declined: 'Declined',
+		stopped: 'Declined and stopped the agent',
+		requestEnded: 'The request ended without an answer',
+		answered: "You answered the agent's questions:",
+		notAnswered: "The agent's questions went unanswered:",
+		blank: '(left blank)',
+		skipped: '(not answered)',
+		secretSaved: (label: string) => `Gave the agent ${label}`,
+		secretDeclined: (label: string) => `Declined to give the agent ${label}`,
+		secretEnded: (label: string) => `The request for ${label} ended`,
+		linked: (target: string | null, access: string | null) => `Linked ${target ?? 'a machine'}${access ? ` with ${access} access` : ''}`,
+		linkFailed: (why: string | null) => (why ? `Couldn't link the machine: ${why}` : "Couldn't link the machine because the other side refused"),
+		linkDeclined: 'Declined to link a machine',
+		feedbackSent: 'Sent the feedback report to the T3 team',
+		feedbackDeclined: 'Chose not to send the feedback report',
+		unknown: (type: string) => `${type} (t3tui doesn't show this kind of item yet)`,
+		open: {page: 'HTML page', image: 'Image', file: 'File', app: 'MCP app; its controls work only in T3 Code', link: 'Link'} as Record<string, string>,
+		openHint: 'click to open',
+		plan: 'Plan',
+		// Claude Code's word for the agent's reasoning.
+		thinking: 'Thinking…',
+		tasks: (done: number, total: number) => `Tasks: ${done} of ${total} done`,
 	},
 	terminal: {
 		title: (label: string) => `terminal  ${label}`,
@@ -311,6 +440,6 @@ export const copy = {
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
 		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+n for a new thread`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
-		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', 'drag to select and copy'],
+		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', 'drag to select and copy', 'enter on empty input opens the newest page or image'],
 	],
 };

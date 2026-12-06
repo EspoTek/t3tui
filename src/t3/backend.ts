@@ -12,25 +12,30 @@ import {execFile, execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join, relative, resolve} from 'node:path';
+import {join, posix, relative, resolve} from 'node:path';
 import {promisify} from 'node:util';
-import {saveFetchedCopy} from './fetched.ts';
+import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {RpcConnection, type ConnectionState} from './rpc.ts';
+import {copy} from '../ui/copy.ts';
+import {assetLink} from '../ui/links.ts';
+import {g} from '../ui/theme.ts';
 import type {
 	Approval,
+	ApprovalDecision,
 	Backend,
 	ImportPlan,
 	ImportResult,
+	LinkCandidate,
+	LinkRequest,
 	Machine,
 	ModelChoice,
 	Msg,
 	NewProject,
+	PendingRequest,
 	Project,
 	Provider,
 	PullRequest,
-	Question,
 	QueuedMessage,
-	SecretRequest,
 	SearchHit,
 	Snapshot,
 	TerminalSession,
@@ -65,7 +70,16 @@ type ShellThread = {
 	pendingBackgroundTasks: unknown[];
 	latestRunId: string | null;
 	latestRunStartedAt?: string | null;
-	pendingRuntimeRequest: {id: string; kind: string} | null;
+	// The request the thread waits on. Secret and link cards count as input
+	// only you can give (`userOnly`).
+	pendingRuntimeRequest: {id: string; kind: string; userOnly?: boolean} | null;
+	// Messages a guest suggested that wait for you to send or dismiss.
+	pendingGuestMessageCount?: number;
+	// A plan proposed in plan mode that hasn't been acted on.
+	hasActionableProposedPlan: boolean;
+	// 'provider' for a subagent the agent itself started (Claude's Task),
+	// which asks on its parent; T3 starts the others, such as delegated tasks.
+	creationSource?: string;
 	lastError: unknown;
 	linkedPullRequest?: {projectId: string; repository: string; number: number} | null;
 	pullRequests?: {number?: number; repository?: string; snapshot?: {state?: string; isDraft?: boolean}}[];
@@ -89,7 +103,7 @@ type ShellItem =
 	| {kind: 'project.removed'; projectId: string}
 	| {kind: 'thread.updated'; location: 'active' | 'archive'; thread: ShellThread}
 	| {kind: 'thread.removed'; threadId: string};
-type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; [k: string]: unknown};
+export type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; [k: string]: unknown};
 // How full the agent's context window is, as the agent last reported it.
 type TokenUsage = {usedTokens: number; maxTokens?: number | null; updatedAt: string};
 // A run that is waiting behind the active one has status 'queued'.
@@ -97,13 +111,27 @@ type Run = {id: string; ordinal: number; userMessageId: string | null; status: s
 // T3's own follow-ups (a delegated task finishing, a notification) are
 // messages too, and are marked as such.
 type ThreadMessage = {id: string; text?: string; context?: {guest?: {text?: string}}; delegatedCompletion?: unknown; notification?: unknown};
-type Projection = {
-	thread: ShellThread;
+// What the agent waits on. Only a `live` request can still be answered; a
+// `message` one is a question the agent asked and kept working past.
+export type RuntimeRequest = {
+	id: string;
+	kind: string;
+	status: string;
+	responseCapability: {type: 'live' | 'message' | 'not_resumable'; supportsFeedback?: boolean; reason?: string};
+	decision?: string;
+	feedback?: string;
+	answers?: Record<string, unknown>;
+};
+type GuestShare = {guestName: string | null; messages: {id: string; text: string; status: string}[]};
+export type Projection = {
+	thread: ShellThread & {guestShare?: GuestShare | null};
 	runs: Run[];
 	messages: ThreadMessage[];
 	checkpoints: {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number}[];
-	runtimeRequests: {id: string; status: string}[];
-	visibleTurnItems: {item: TurnItem}[];
+	runtimeRequests: RuntimeRequest[];
+	// `visibility` is 'local' for the thread's own items; a fork also shows
+	// the ones it inherited, and their cards are answered where they were asked.
+	visibleTurnItems: {item: TurnItem; visibility: string}[];
 	// The agent conversations behind the thread; one handed between agents has
 	// several. For Claude, nativeId is the Claude Code session id.
 	providerThreads: {id: string; driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
@@ -123,7 +151,8 @@ type ServerProvider = {
 	workspaceSnapshots?: {cwd: string; slashCommands: SlashCommandInfo[]}[];
 };
 type SlashCommandInfo = {name: string; description?: string; input?: {hint?: string}};
-type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string};
+// `directEndpoints`: where other machines can reach this one, where it says.
+type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string; directEndpoints?: {httpBaseUrl: string}[] | null};
 type PeerLink = {environmentId: string; label: string; urls: string[]; status: string};
 
 // ---- mapping ---------------------------------------------------------------
@@ -147,6 +176,15 @@ const effortOf = (sel: ModelSelection): string | null => {
 // "Chris’s Mac mini" → "Mac mini": the owner's name is the same on every machine.
 const shortLabel = (label: string) => label.replace(/^\S+[’']s\s+/, '');
 const time = (iso: string | null | undefined) => (iso ? Date.parse(iso) : 0);
+const posixBasename = (path: string) => posix.basename(path);
+// A file the agent changed: from the thread's folder when it is inside it,
+// otherwise in full (from ~ when it is in the home folder).
+const shownPath = (file: string, cwd: string): string => {
+	if (!file.startsWith('/')) return file;
+	const inside = relative(cwd, file);
+	if (inside && !inside.startsWith('..')) return inside;
+	return file.startsWith(homedir() + '/') ? `~${file.slice(homedir().length)}` : file;
+};
 const lines = (v: unknown): string[] => (typeof v === 'string' && v.trim() ? v.replace(/\n+$/, '').split('\n') : []);
 
 const toolArg = (input: unknown): string => {
@@ -167,40 +205,170 @@ const itemStatus = (it: TurnItem): 'ok' | 'err' | 'run' => {
 	return 'run';
 };
 
-type DiffLine = {n: number; s: ' ' | '+' | '-'; t: string};
+// ---- what tools leave behind ---------------------------------------------
 
-// The line of the conversation a turn item becomes, or null for the ones that
-// aren't drawn (reasoning, checkpoints, notices, plans and requests).
-const buildItemMsg = (it: TurnItem, cwd: string): Msg | null => {
+// The name T3 knows one of its own tools by, from the names agents call it
+// (mcp__t3-code__html_render, t3-code.html_render, html_render), read the way
+// T3's client reads them. Null for another MCP server's tool.
+const T3_SERVERS = new Set(['t3-code', 't3_code', 't3code', 't3-code-direct', 't3_code_direct']);
+const t3ToolName = (name: string): string | null => {
+	const n = name.replace(/\s+(?:complete|completed)\s*$/i, '').trim();
+	const mcp = /^mcp__(.+?)__(.+)$/i.exec(n);
+	if (mcp) return T3_SERVERS.has(mcp[1]!.toLowerCase()) ? mcp[2]! : null;
+	const dotted = /^(?:t3[-_]code[-_]direct|t3-code|t3_code|t3code)(?:[.:/]|\s*·\s*)(.+)$/i.exec(n);
+	if (dotted) return dotted[1]!;
+	return /^(?:mcp[-_]{1,2})?t3[-_ ]?code(?:__|[-_.:/ ])(.+)$/i.exec(n)?.[1] ?? n;
+};
+// Codex runs tools through one of its own, which T3's client reads as any of them.
+const CODEX_EXECUTE = 'execute';
+
+// The data a tool's output carries, or null for output that is plain text or
+// reports a failure. T3 sends outputs trimmed (`outputOmitted`) but keeps the
+// parts its client draws, such as a message an agent sent you or a page it
+// rendered. An output is JSON text, an object, or MCP content blocks, and is
+// read here as T3's client reads it.
+const outputData = (v: unknown, depth = 0): Record<string, unknown> | null => {
+	if (depth > 6) return null;
+	if (typeof v === 'string') {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(v);
+		} catch (e) {
+			// Most tool output is text, not JSON.
+			if (e instanceof SyntaxError) return null;
+			throw e;
+		}
+		return outputData(parsed, depth + 1);
+	}
+	if (Array.isArray(v)) {
+		for (const block of v) {
+			const text = block && typeof block === 'object' ? (block as {text?: unknown}).text : undefined;
+			const found = outputData(text ?? block, depth + 1);
+			if (found) return found;
+		}
+		return null;
+	}
+	if (!v || typeof v !== 'object') return null;
+	const o = v as Record<string, unknown>;
+	if (o['isError'] === true || o['is_error'] === true || o['_tag'] === 'OrchestratorMcpFailure' || o['error'] != null) return null;
+	const inner = o['structuredContent'] ?? o['content'];
+	return inner === undefined ? o : outputData(inner, depth + 1);
+};
+
+// A page html_render made: T3 keeps it as an attachment of the thread.
+const htmlRenderOf = (v: unknown): {attachmentId: string; title: string} | null => {
+	if (!v || typeof v !== 'object') return null;
+	const r = v as Record<string, unknown>;
+	if (typeof r['attachmentId'] !== 'string' || !r['attachmentId'] || typeof r['title'] !== 'string' || typeof r['height'] !== 'number') return null;
+	return {attachmentId: r['attachmentId'], title: r['title'].trim().slice(0, 200) || 'HTML'};
+};
+// An MCP app (an interactive page an MCP server's tool returns), when the
+// output is that tool's own.
+const mcpAppOf = (v: unknown, toolName: string): {attachmentId: string; title: string} | null => {
+	if (!v || typeof v !== 'object') return null;
+	const a = v as Record<string, unknown>;
+	if (typeof a['attachmentId'] !== 'string' || typeof a['server'] !== 'string' || typeof a['tool'] !== 'string') return null;
+	if (toolName !== `${a['server']}.${a['tool']}` && toolName !== `mcp__${a['server']}__${a['tool']}`) return null;
+	return {attachmentId: a['attachmentId'], title: `${a['server']} ${a['tool']}`};
+};
+// A page's title as a file name, the way T3's client names a saved page.
+const pageFileName = (title: string) =>
+	`${
+		title
+			.replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, 120)
+			.trim() || 'Page'
+	}.html`;
+
+// ---- the conversation -------------------------------------------------------
+
+type DiffLine = {n: number; s: ' ' | '+' | '-'; t: string};
+type ChatAttachment = {type: string; id: string; name: string; mimeType: string};
+type T3Question = {id: string; header: string; question: string; options: {label: string; description: string; value?: string; preview?: string}[]; multiSelect?: boolean; allowCustomAnswer?: boolean; initialAnswer?: string; required?: boolean};
+
+const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+const answerText = (a: unknown): string => (Array.isArray(a) ? a.map(String).join(', ') : typeof a === 'string' ? a : JSON.stringify(a));
+
+const toolMsg = (it: TurnItem): Msg => ({
+	kind: 'tool',
+	id: it.id,
+	name: String(it['toolName'] ?? (it.type === 'web_search' ? 'WebSearch' : 'Search')),
+	arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
+	status: itemStatus(it),
+	out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
+});
+
+// Files attached to a message, each a line a click opens.
+const attachmentMsgs = (it: TurnItem): Msg[] =>
+	// An assistant's message may have none.
+	((it['attachments'] ?? []) as ChatAttachment[]).map((a, i) => ({
+		kind: 'open',
+		id: `${it.id}:attachment:${i}`,
+		what: a.type === 'image' ? 'image' : 'file',
+		title: a.name,
+		target: assetLink({kind: 'attachment', attachmentId: a.id, name: a.name, mimeType: a.mimeType}),
+	}));
+
+// Whether an approval or a question still waits for you. Its item can arrive
+// a moment before the runtime request it belongs to, and is still waiting then.
+const waiting = (it: TurnItem, request: RuntimeRequest | undefined) => (request ? request.status === 'pending' : it.status === 'waiting' || it.status === 'pending' || it.status === 'running');
+
+// The lines of the conversation a turn item becomes, in T3's order. `request`
+// is the runtime request an approval or a question item belongs to, which
+// holds how it was answered. Items T3's own client leaves out of its timeline
+// become nothing here too (checkpoints, T3 preparing the workspace), as do
+// requests still waiting, which show in place of the input instead.
+export const buildItemMsgs = (it: TurnItem, cwd: string, request: RuntimeRequest | undefined): Msg[] => {
+	const event = (tone: Extract<Msg, {kind: 'event'}>['tone'], title: string, more: string[] = []): Msg[] => [{kind: 'event', id: it.id, tone, title, lines: more}];
 	switch (it.type) {
 		case 'user_message':
-			return {kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)};
-		case 'assistant_message':
-			return String(it['text'] ?? '').trim() ? {kind: 'assistant', id: it.id, text: String(it['text']).replace(/^\n+/, '').trimEnd()} : null;
+			return [{kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)}, ...attachmentMsgs(it)];
+		case 'assistant_message': {
+			const text = String(it['text'] ?? '').replace(/^\n+/, '').trimEnd();
+			return [...(text.trim() ? [{kind: 'assistant' as const, id: it.id, text}] : []), ...attachmentMsgs(it)];
+		}
+		case 'reasoning':
+			return String(it['text'] ?? '').trim() ? [{kind: 'thinking', id: it.id, text: String(it['text']).trim()}] : [];
 		case 'command_execution': {
 			// T3's own "Preparing workspace" step isn't something the agent did.
-			if (it['input'] === 'Preparing workspace') return null;
+			if (it['input'] === 'Preparing workspace') return [];
 			const failed = it['outputIndicatesFailure'] === true || (typeof it['exitCode'] === 'number' && it['exitCode'] !== 0);
-			return {
-				kind: 'tool',
-				id: it.id,
-				name: 'Bash',
-				arg: toolArg(it['input']),
-				status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
-				out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
-			};
+			return [
+				{
+					kind: 'tool',
+					id: it.id,
+					name: 'Bash',
+					arg: toolArg(it['input']),
+					status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
+					out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
+				},
+			];
 		}
-		case 'dynamic_tool':
+		case 'dynamic_tool': {
+			const name = String(it['toolName'] ?? '');
+			// Shown as the plan they propose and the answers you gave.
+			if (name === 'ExitPlanMode' || name === 'AskUserQuestion') return [];
+			const own = name === CODEX_EXECUTE ? CODEX_EXECUTE : t3ToolName(name);
+			const data = it.status === 'completed' ? outputData(it['output']) : null;
+			const sent = data?.['sentMessage'];
+			if ((own === 'send_to_user' || own === CODEX_EXECUTE) && typeof sent === 'string' && sent.trim() && sent.length <= 4000) return [{kind: 'assistant', id: it.id, text: sent}];
+			const page = (own === 'html_render' || own === CODEX_EXECUTE) && data ? htmlRenderOf(data['htmlRender']) : null;
+			if (page) return [{kind: 'open', id: it.id, what: 'page', title: page.title, target: assetLink({kind: 'attachment', attachmentId: page.attachmentId, name: pageFileName(page.title), mimeType: 'text/html'})}];
+			const out: Msg[] = [toolMsg(it)];
+			const app = data ? mcpAppOf(data['t3McpApp'], name) : null;
+			if (app) out.push({kind: 'open', id: `${it.id}:app`, what: 'app', title: app.title, target: assetLink({kind: 'attachment', attachmentId: app.attachmentId, name: pageFileName(app.title), mimeType: 'text/html'})});
+			// An image the agent looked at (Claude's Read of a picture), on the thread's machine.
+			const viewed = it['viewedImagePath'];
+			if (typeof viewed === 'string') out.push({kind: 'open', id: `${it.id}:viewed`, what: 'image', title: posixBasename(viewed), target: viewed});
+			// Images a tool returned are left out of the conversation T3 sends,
+			// as its own conversation leaves them out.
+			return out;
+		}
 		case 'file_search':
 		case 'web_search':
-			return {
-				kind: 'tool',
-				id: it.id,
-				name: String(it['toolName'] ?? (it.type === 'web_search' ? 'WebSearch' : 'Search')),
-				arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
-				status: itemStatus(it),
-				out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
-			};
+			return [toolMsg(it)];
 		case 'file_change': {
 			const file = String(it['fileName'] ?? '');
 			const add = it['additions'];
@@ -229,26 +397,97 @@ const buildItemMsg = (it: TurnItem, cwd: string): Msg | null => {
 							return [{n: ++newN, s, t: l.slice(1)}];
 						})
 				: [...lines(oldStr).map((t): DiffLine => ({n: 0, s: '-', t})), ...lines(newStr).map((t): DiffLine => ({n: 0, s: '+', t}))];
-			return {
-				kind: 'diff',
-				id: it.id,
-				file: file.startsWith('/') ? relative(cwd, file) || file : file,
-				added: typeof add === 'number' ? add : null,
-				removed: typeof del === 'number' ? del : null,
-				created: newStr !== null && !oldStr,
-				lines: diff,
-			};
+			return [
+				{
+					kind: 'diff',
+					id: it.id,
+					file: shownPath(file, cwd),
+					added: typeof add === 'number' ? add : null,
+					removed: typeof del === 'number' ? del : null,
+					created: newStr !== null && !oldStr,
+					lines: diff,
+				},
+			];
 		}
 		case 'subagent':
-			return {kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])};
+			return [{kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])}];
+		case 'run_interrupt_request':
+			return event('muted', String(it['message']) || copy.items.stopping);
 		case 'run_interrupt_result':
-			return {kind: 'interrupted', id: it.id};
+			return [{kind: 'interrupted', id: it.id}];
 		case 'error': {
-			const f = it['failure'] as {message?: string} | undefined;
-			return {kind: 'error', id: it.id, text: f?.message ?? JSON.stringify(f)};
+			const f = it['failure'] as {message: string; code: string | null; verificationUrl?: string};
+			// T3 leaves out a workspace that was being prepared when the run was cancelled.
+			if (it.status === 'cancelled' && f.code === 'workspace_preparation_failed') return [];
+			const err: Msg = {kind: 'error', id: it.id, text: f.message};
+			return f.verificationUrl ? [err, {kind: 'open', id: `${it.id}:verify`, what: 'link', title: copy.items.verify, target: f.verificationUrl}] : [err];
+		}
+		case 'proposed_plan':
+			return [{kind: 'plan', id: it.id, markdown: String(it['markdown'] ?? '')}];
+		case 'todo_list':
+			return [{kind: 'todo', id: it.id, steps: (it['steps'] as {text: string; status: 'pending' | 'running' | 'completed'}[]).map(s => ({text: s.text, status: s.status})), explanation: String(it['explanation'] ?? '')}];
+		case 'system_notice': {
+			const [first = '', ...rest] = String(it['message']).split('\n');
+			const level = it['level'];
+			return event(level === 'error' ? 'err' : level === 'info' ? 'muted' : 'warn', first, rest);
+		}
+		case 'notification':
+			return event(it['outcome'] === 'failed' ? 'err' : 'muted', String(it['summary']), lines(it['detail']));
+		case 'compaction': {
+			const before = it['beforeTokenCount'];
+			const after = it['afterTokenCount'];
+			return event('muted', typeof before === 'number' && typeof after === 'number' ? copy.items.compactedTokens(tokens(before), tokens(after)) : copy.items.compacted);
+		}
+		case 'handoff':
+			return event('muted', copy.items.handoff(typeof it['toModel'] === 'string' ? it['toModel'] : null), lines(it['summary']));
+		case 'fork':
+			return event('muted', copy.items.forked);
+		case 'thread_created':
+			return event('muted', copy.items.threadCreated(String(it['targetModel'])));
+		case 'checkpoint':
+			return [];
+		case 'approval_request': {
+			if (waiting(it, request)) return [];
+			const prompt = String(it['prompt'] ?? it['requestKind']);
+			const d = request?.decision;
+			const title =
+				d === 'accept' ? copy.items.approved : d === 'acceptForSession' ? copy.items.approvedSession : d === 'acceptAlways' ? copy.items.approvedAlways : d === 'decline' ? copy.items.declined : d === 'cancel' ? copy.items.stopped : copy.items.requestEnded;
+			const tone = d === 'accept' || d === 'acceptForSession' || d === 'acceptAlways' ? 'ok' : d === 'decline' || d === 'cancel' ? 'err' : 'muted';
+			// Feedback sent with a decline follows as a message of yours, as T3 records it.
+			return event(tone, `${title} ${g.dot} ${prompt.split('\n')[0]}`);
+		}
+		case 'user_input_request': {
+			if (waiting(it, request)) return [];
+			const questions = it['questions'] as T3Question[];
+			const answers = (it['questionAnswer'] as {answers: Record<string, unknown>} | undefined)?.answers ?? request?.answers;
+			if (!answers) return event('muted', copy.items.notAnswered, questions.map(q => `${g.dot} ${q.question}`));
+			return event('muted', copy.items.answered, questions.map(q => `${g.dot} ${q.question} → ${q.id in answers ? answerText(answers[q.id]) || copy.items.blank : copy.items.skipped}`));
+		}
+		case 'secret_request': {
+			const label = String(it['label']);
+			const s = it['secretStatus'];
+			if (s === 'pending') return [];
+			return event(s === 'saved' ? 'ok' : 'muted', s === 'saved' ? copy.items.secretSaved(label) : s === 'declined' ? copy.items.secretDeclined(label) : copy.items.secretEnded(label));
+		}
+		case 'link_request': {
+			const s = it['linkStatus'];
+			if (s === 'pending') return [];
+			const target = typeof it['linkedLabel'] === 'string' ? shortLabel(it['linkedLabel']) : typeof it['url'] === 'string' ? it['url'] : null;
+			const linkedAccess = it['linkedAccess'];
+			const access = typeof linkedAccess === 'string' ? copy.link.access[linkedAccess]?.name : null;
+			if (access === undefined) throw new Error(`T3 linked a machine with an access level t3tui doesn't know: ${String(linkedAccess)}`);
+			if (s === 'linked') return event('ok', copy.items.linked(target, access));
+			if (s === 'failed') return event('err', copy.items.linkFailed(typeof it['failure'] === 'string' ? it['failure'] : null));
+			return event('muted', s === 'declined' ? copy.items.linkDeclined : copy.items.requestEnded);
+		}
+		case 'feedback_request': {
+			const s = it['feedbackStatus'];
+			if (s === 'pending') return [];
+			return event(s === 'sent' ? 'ok' : 'muted', s === 'sent' ? copy.items.feedbackSent : s === 'declined' ? copy.items.feedbackDeclined : copy.items.requestEnded);
 		}
 		default:
-			return null;
+			// A kind of item newer than this client.
+			return event('muted', copy.items.unknown(it.type.replaceAll('_', ' ')));
 	}
 };
 
@@ -260,30 +499,35 @@ const buildTurnMsg = (r: Run): Msg | null =>
 		? {kind: 'turn', id: `turn-${r.id}`, seconds: Math.max(1, Math.round((time(r.completedAt) - time(r.startedAt)) / 1000)), at: time(r.completedAt)}
 		: null;
 
-// Each line is remembered against the record it was made from. T3's records
-// keep their objects until they change (see `kept`), so an unchanged message
-// is the same object every time, and the conversation view only lays out the
-// ones that are new.
-const itemMsgs = new WeakMap<TurnItem, {cwd: string; msg: Msg | null}>();
+// Each item's lines are remembered against the records they were made from.
+// T3's records keep their objects until they change (see `kept`), so an
+// unchanged item is the same object every time, and the conversation view
+// only lays out the ones that are new.
+const itemMsgs = new WeakMap<TurnItem, {cwd: string; request: RuntimeRequest | undefined; msgs: Msg[]}>();
 const turnMsgs = new WeakMap<Run, Msg | null>();
-const itemMsg = (it: TurnItem, cwd: string): Msg | null => {
+const itemMsgsOf = (it: TurnItem, cwd: string, request: RuntimeRequest | undefined): Msg[] => {
 	const known = itemMsgs.get(it);
-	if (known && known.cwd === cwd) return known.msg;
-	const msg = buildItemMsg(it, cwd);
-	itemMsgs.set(it, {cwd, msg});
-	return msg;
+	if (known && known.cwd === cwd && known.request === request) return known.msgs;
+	const msgs = buildItemMsgs(it, cwd, request);
+	itemMsgs.set(it, {cwd, request, msgs});
+	return msgs;
 };
 const turnMsg = (r: Run): Msg | null => {
 	if (!turnMsgs.has(r)) turnMsgs.set(r, buildTurnMsg(r));
 	return turnMsgs.get(r)!;
 };
 
-const toMessages = (items: TurnItem[], cwd: string, runs: Run[]): Msg[] => {
+const toMessages = (items: TurnItem[], cwd: string, runs: Run[], requests: RuntimeRequest[]): Msg[] => {
 	const out: Msg[] = [];
 	const runsById = new Map(runs.map(r => [r.id, r]));
+	const requestsById = new Map(requests.map(r => [r.id, r]));
+	// An answer to a question the agent asked while it kept working arrives as
+	// a message of yours, which T3's client leaves out: the question shows it.
+	const asyncAnswers = new Set(items.flatMap(it => (it.type === 'user_input_request' && it['questionAnswer'] ? [`async-answer:${(it['questionAnswer'] as {requestId: string}).requestId}`] : [])));
 	items.forEach((it, i) => {
-		const msg = itemMsg(it, cwd);
-		if (msg) out.push(msg);
+		const hidden = it.type === 'user_message' && asyncAnswers.has(String(it['messageId']));
+		const requestId = it['requestId'];
+		if (!hidden) for (const m of itemMsgsOf(it, cwd, typeof requestId === 'string' ? requestsById.get(requestId) : undefined)) out.push(m);
 		// The last item of a finished run is followed by its duration.
 		const next = items[i + 1];
 		const run = it['runId'] && (!next || next['runId'] !== it['runId']) ? runsById.get(String(it['runId'])) : undefined;
@@ -315,11 +559,12 @@ const applyEvent = (p: Projection, event: ThreadEvent): Projection | null => {
 	if (!kind || !payload || typeof payload.id !== 'string') return null;
 	if (kind === 'run') return {...p, runs: upsert(p.runs, payload as Run)};
 	if (kind === 'message') return {...p, messages: upsert(p.messages, payload as ThreadMessage)};
-	if (kind === 'runtime-request') return {...p, runtimeRequests: upsert(p.runtimeRequests, payload as {id: string; status: string})};
+	if (kind === 'runtime-request') return {...p, runtimeRequests: upsert(p.runtimeRequests, payload as RuntimeRequest)};
 	if (kind === 'turn-item') {
 		const item = payload as TurnItem;
 		const i = p.visibleTurnItems.findIndex(v => v.item.id === item.id);
-		if (i === -1) return {...p, visibleTurnItems: [...p.visibleTurnItems, {item}]};
+		// An item arriving as it happens is the thread's own.
+		if (i === -1) return {...p, visibleTurnItems: [...p.visibleTurnItems, {item, visibility: 'local'}]};
 		const next = p.visibleTurnItems.slice();
 		next[i] = {...next[i]!, item};
 		return {...p, visibleTurnItems: next};
@@ -350,6 +595,7 @@ const settled = (old: Projection | undefined, fresh: Projection): Projection => 
 		...fresh,
 		runs: kept(old.runs, fresh.runs, x => x.id),
 		messages: kept(old.messages, fresh.messages, x => x.id),
+		runtimeRequests: kept(old.runtimeRequests, fresh.runtimeRequests, x => x.id),
 		visibleTurnItems: fresh.visibleTurnItems.map((v, i) => (v.item === items[i] ? v : {...v, item: items[i]!})),
 	};
 };
@@ -387,53 +633,182 @@ const contextOf = (p: Projection): ThreadDetail['context'] => {
 	return compacted ? null : {used: usage.usedTokens, max: usage.maxTokens ?? null};
 };
 
-const pendingRequests = (p: Projection): {approval: Approval | null; question: Question | null; secret: SecretRequest | null} => {
-	const pending = new Set(p.runtimeRequests.filter(r => r.status === 'pending').map(r => r.id));
-	let approval: Approval | null = null;
-	let question: Question | null = null;
-	let secret: SecretRequest | null = null;
-	for (const {item: it} of p.visibleTurnItems) {
-		// A request for a secret is an item of its own, not a runtime request.
+// T3's own choices for an approval when the agent offers none of its own.
+const DEFAULT_APPROVAL_OPTIONS: Approval['options'] = (['accept', 'acceptForSession', 'decline', 'cancel'] as const).map(decision => ({decision, label: null, warning: null}));
+const APPROVAL_DECISIONS = new Set<string>(['accept', 'acceptForSession', 'acceptAlways', 'decline', 'cancel']);
+
+// What T3 waits on you for in a thread, oldest first: the runtime requests
+// it shows a prompt for (approvals and questions; T3 answers the other kinds
+// itself), the cards only you can answer (a secret, a machine to link, a
+// report to send), and the messages a guest suggested. A card inherited by a
+// fork is answered in the thread that asked, as in T3. `from` names the
+// subagent the requests are from, for a subagent's thread.
+export const pendingRequests = (p: Projection, from: string | null): PendingRequest[] => {
+	const threadId = p.thread.id;
+	const runtime = new Map(p.runtimeRequests.filter(r => r.status === 'pending').map(r => [r.id, r]));
+	// The latest item of each runtime request, as T3's client picks it.
+	const byRequest = new Map<string, {ordinal: number; request: PendingRequest}>();
+	const cards: {ordinal: number; request: PendingRequest}[] = [];
+	for (const {item: it, visibility} of p.visibleTurnItems) {
+		const requestId = it['requestId'];
+		const r = typeof requestId === 'string' ? runtime.get(requestId) : undefined;
+		if (r && it.type === 'approval_request') {
+			const options = it['options'] as {decision: string; label: string; warning?: string}[] | undefined;
+			const override = it['fullAccessOverride'];
+			byRequest.set(r.id, {
+				ordinal: it.ordinal,
+				request: {
+					kind: 'approval',
+					threadId,
+					from,
+					requestId: r.id,
+					requestKind: String(it['requestKind']),
+					prompt: String(it['prompt'] ?? it['requestKind']),
+					reason: String(it['reason'] ?? ''),
+					options: options
+						? options.map(o => {
+								if (!APPROVAL_DECISIONS.has(o.decision)) throw new Error(`T3 offered an approval choice t3tui doesn't know: ${o.decision}`);
+								return {decision: o.decision as ApprovalDecision, label: o.label, warning: o.warning ?? null};
+							})
+						: DEFAULT_APPROVAL_OPTIONS,
+					live: r.responseCapability.type === 'live',
+					feedback: r.responseCapability.type === 'live' && r.responseCapability.supportsFeedback === true,
+					whyAsked: override === 'ask_rule' ? copy.approval.whyAskRule : override === 'provider_check' ? copy.approval.whyProviderCheck : null,
+				},
+			});
+		}
+		if (r && it.type === 'user_input_request') {
+			const message = it['responseMode'] === 'message' || r.responseCapability.type === 'message';
+			byRequest.set(r.id, {
+				ordinal: it.ordinal,
+				request: {
+					kind: 'question',
+					threadId,
+					from,
+					requestId: r.id,
+					live: r.responseCapability.type !== 'not_resumable',
+					dismissible: message,
+					items: (it['questions'] as T3Question[]).map(q => ({
+						id: q.id,
+						header: q.header,
+						question: q.question,
+						// An option is answered by its own value, or else by its label.
+						options: q.options.map(o => ({label: o.label, description: o.description, value: o.value ?? o.label.trim(), preview: o.preview ?? null})),
+						multiSelect: q.multiSelect === true,
+						allowCustom: q.allowCustomAnswer !== false,
+						initialAnswer: q.initialAnswer ?? null,
+						required: q.required ?? null,
+					})),
+				},
+			});
+		}
+		if (visibility !== 'local') continue;
 		if (it.type === 'secret_request' && it['secretStatus'] === 'pending') {
 			const fields = it['fields'] as {name: string; label: string; placeholder?: string; secret?: boolean}[] | undefined;
-			const label = String(it['label'] ?? it.title ?? '');
-			secret = {
-				itemId: it.id,
-				label,
-				reason: String(it['reason'] ?? ''),
-				url: typeof it['url'] === 'string' ? it['url'] : null,
-				fields: fields
-					? fields.map(f => ({name: f.name, label: f.label, placeholder: f.placeholder ?? '', secret: f.secret ?? true}))
-					: [{name: '', label, placeholder: typeof it['placeholder'] === 'string' ? it['placeholder'] : '', secret: true}],
-				single: !fields,
-			};
+			const label = String(it['label']);
+			cards.push({
+				ordinal: it.ordinal,
+				request: {
+					kind: 'secret',
+					threadId,
+					from,
+					itemId: it.id,
+					label,
+					reason: String(it['reason']),
+					url: typeof it['url'] === 'string' ? it['url'] : null,
+					fields: fields
+						? fields.map(f => ({name: f.name, label: f.label, placeholder: f.placeholder ?? '', secret: f.secret ?? true}))
+						: [{name: '', label, placeholder: typeof it['placeholder'] === 'string' ? it['placeholder'] : '', secret: true}],
+					single: !fields,
+				},
+			});
 		}
-		const requestId = it['requestId'];
-		if (typeof requestId !== 'string' || !pending.has(requestId)) continue;
-		if (it.type === 'approval_request') {
-			approval = {
-				requestId,
-				command: String(it['prompt'] ?? it.title ?? it['requestKind']),
-				reason: String(it['reason'] ?? ''),
-				cwd: p.thread.worktreePath ?? '',
-				tool: String(it['requestKind'] ?? 'this'),
-			};
+		if (it.type === 'link_request' && it['linkStatus'] === 'pending') {
+			const str = (k: string) => (typeof it[k] === 'string' ? (it[k] as string) : null);
+			cards.push({
+				ordinal: it.ordinal,
+				request: {kind: 'link', threadId, from, itemId: it.id, reason: String(it['reason']), url: str('url'), environmentId: str('environmentId'), hint: str('hint'), requestedAccess: str('requestedAccess')},
+			});
 		}
-		if (it.type === 'user_input_request') {
-			const qs = (it['questions'] ?? []) as {id: string; header?: string; question: string; options?: {label: string; description?: string; value?: unknown}[]; allowCustomAnswer?: boolean}[];
-			question = {
-				requestId,
-				items: qs.map(q => ({
-					id: q.id,
-					header: q.header ?? '',
-					question: q.question,
-					options: (q.options ?? []).map(o => ({label: o.label, description: o.description ?? '', value: o.value ?? o.label})),
-					allowCustom: q.allowCustomAnswer ?? true,
-				})),
-			};
+		if (it.type === 'feedback_request' && it['feedbackStatus'] === 'pending') {
+			const preview = it['preview'] as {kind: string; subject: string; expected: string; actual: string; workaround: string; trace: {turns: number} | null};
+			cards.push({
+				ordinal: it.ordinal,
+				request: {
+					kind: 'feedback',
+					threadId,
+					from,
+					itemId: it.id,
+					report: {kind: preview.kind, subject: preview.subject, expected: preview.expected, actual: preview.actual, workaround: preview.workaround, turns: preview.trace?.turns ?? null},
+					canIncludeConversation: it['conversationTrace'] !== undefined,
+				},
+			});
 		}
 	}
-	return {approval, question, secret};
+	const guests: PendingRequest[] = (p.thread.guestShare?.messages ?? [])
+		.filter(m => m.status === 'pending')
+		.map(m => ({kind: 'guest', threadId, from, messageId: m.id, guest: p.thread.guestShare!.guestName, text: m.text}));
+	return [...[...byRequest.values(), ...cards].sort((a, b) => a.ordinal - b.ordinal).map(x => x.request), ...guests];
+};
+
+// The addresses of a machine another machine could use: not this machine's
+// own loopback addresses, which T3's link card leaves out too.
+const reachable = (urls: string[]): string[] => urls.filter(u => {
+	if (!u) return false;
+	const host = originOf(u) === null ? null : new URL(u).hostname;
+	return host !== null && !/^(localhost|127(?:\.\d+){3}|\[::1\]|::1)$/i.test(host);
+});
+// The address part of a URL, or null for text that isn't one.
+const originOf = (url: string): string | null => {
+	try {
+		return new URL(url).origin;
+	} catch (e) {
+		if (e instanceof TypeError) return null;
+		throw e;
+	}
+};
+// T3's own ranking of a machine's name against the word an agent used for
+// it ("vps", "my mac mini"): 0 is the same name, 4 no likeness at all.
+const hintRank = (label: string, hint: string): number => {
+	const words = (s: string) => ` ${s.toLowerCase().split(/[^\p{L}\p{N}]+/u).join(' ').trim()} `;
+	const name = label.trim().toLowerCase();
+	const h = hint.trim().toLowerCase().replace(/^(?:my|our|the)\s+/, '');
+	return name === h ? 0 : name.startsWith(h) ? 1 : name.includes(h) ? 2 : words(h).includes(words(name)) ? 3 : 4;
+};
+// The machines for a link request, the one it asks for first: the machine
+// it names, then one at the address it names, then by its hint.
+const rankForLink = (list: LinkCandidate[], r: LinkRequest): LinkCandidate[] => {
+	const at = r.url ? originOf(r.url) : null;
+	const score = (c: LinkCandidate) => (c.environmentId === r.environmentId ? -2 : at && c.urls.some(u => originOf(u) === at) ? -1 : r.hint ? hintRank(c.label, r.hint) : 4);
+	return list
+		.map((c, i) => ({c, i, s: score(c)}))
+		.sort((a, b) => a.s - b.s || a.i - b.i)
+		.map(x => x.c);
+};
+
+// The id an answer to a request is remembered by until T3 reports it answered.
+const requestKey = (r: PendingRequest): string =>
+	r.kind === 'approval' || r.kind === 'question' ? r.requestId : r.kind === 'guest' ? r.messageId : r.itemId;
+
+// A request the thread waits on that you are the one to answer. T3 deals
+// with the other kinds itself, and doesn't show them.
+const asksYou = (t: ShellThread): boolean => {
+	const kind = t.pendingRuntimeRequest?.kind;
+	return kind !== undefined && kind !== 'auth_refresh' && kind !== 'dynamic_tool_call';
+};
+// A subagent T3 started (a delegated task) that waits on you: for an approval,
+// or for a card only you can answer. Its questions are for the agent that
+// started it, which T3 asks instead. This is T3's own rule (subagentAwaitsUser).
+const subagentAwaitsYou = (t: ShellThread): boolean => {
+	const pending = t.pendingRuntimeRequest;
+	return (
+		pending !== null &&
+		pending.kind !== 'auth_refresh' &&
+		(pending.kind !== 'user_input' || pending.userOnly === true) &&
+		t.lineage?.relationshipToParent === 'subagent' &&
+		t.creationSource !== 'provider' &&
+		t.activityRunStatus != null
+	);
 };
 
 // ---- environments -----------------------------------------------------------
@@ -446,8 +821,10 @@ type Env = {
 	label: string;
 	local: boolean;
 	conn: RpcConnection | null;
-	// Where the machine's server answers HTTP, once t3tui is connected to it.
+	// Where the machine's server answers HTTP, once t3tui is connected to it,
+	// and the login t3tui has there.
 	origin: (() => string) | null;
+	token: string | null;
 	state: ConnectionState;
 	projects: Map<string, ShellProject>;
 	threads: Map<string, ShellThread>;
@@ -473,7 +850,8 @@ export const localToken = (): string => execFileSync('t3', ['auth', 'session', '
 
 // Tokens for the other machines, minted there by `t3tui link` and kept in a
 // file only you can read: {environmentId: {label, url, token}}.
-export const TOKENS_FILE = join(homedir(), '.config', 't3tui', 'tokens.json');
+// T3TUI_TOKENS names a different file (the tests use a scratch one).
+export const TOKENS_FILE = process.env['T3TUI_TOKENS'] ?? join(homedir(), '.config', 't3tui', 'tokens.json');
 export type SavedToken = {label: string; url: string; token: string};
 export const readTokens = (): Record<string, SavedToken> => (existsSync(TOKENS_FILE) ? (JSON.parse(readFileSync(TOKENS_FILE, 'utf8')) as Record<string, SavedToken>) : {});
 
@@ -489,6 +867,9 @@ export const createT3Backend = (): Backend => {
 	// The threads each thread delegated to other machines, by the delegating
 	// thread's machine and id. Worked out again after every change.
 	let delegated: Map<string, {env: Env; thread: ShellThread}[]> | null = null;
+	// The subagents T3 started for each thread (delegated tasks on the same
+	// machine), by machine and parent thread. Worked out again after every change.
+	let subagents: Map<string, ShellThread[]> | null = null;
 
 	// What you have just done, shown before T3 confirms it.
 	// A message on its way to T3: drawn in the conversation, or in the queue
@@ -498,7 +879,8 @@ export const createT3Backend = (): Backend => {
 	const pendingMsgs = new WeakMap<PendingSend, Msg>();
 	// Queued messages you took back, hidden from the moment you did.
 	const withdrawn = new Set<string>();
-	// Secret requests you have answered, by item id.
+	// Requests you have answered (see requestKey), hidden from the moment you
+	// did until T3 reports them answered.
 	const answered = new Set<string>();
 	// Changes to a thread's own fields (mode, shelf, title, model), laid over
 	// what T3 last reported until T3 reports the same thing or the wait runs out.
@@ -508,6 +890,7 @@ export const createT3Backend = (): Backend => {
 	const changed = () => {
 		cached = null;
 		delegated = null;
+		subagents = null;
 		listeners.forEach(fn => fn());
 	};
 
@@ -532,6 +915,7 @@ export const createT3Backend = (): Backend => {
 		);
 		env.conn = conn;
 		env.origin = base;
+		env.token = token;
 		// A snapshot arrives in parts. Parts of a fresh one (first connect, or
 		// after a reconnect) are collected and swapped in on "synchronized";
 		// any later part only adds or updates (a part can hold a single project).
@@ -578,7 +962,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const origin = runtimeOrigin();
-	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
+	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
 	envs.set(local.id, local);
 	attach(local, runtimeOrigin, localToken());
 	const conn = local.conn!;
@@ -599,6 +983,7 @@ export const createT3Backend = (): Backend => {
 				local: false,
 				conn: null,
 				origin: null,
+				token: null,
 				state: {state: 'error', detail: 'not connected: run `t3tui link` to give t3tui a token there'},
 				projects: new Map(),
 				threads: new Map(),
@@ -693,13 +1078,50 @@ export const createT3Backend = (): Backend => {
 		}
 		return env.environmentId ? (delegated.get(`${env.environmentId} ${t.id}`) ?? []) : [];
 	};
+	// The machine a thread is on, or undefined for one no connected machine
+	// has (archived or removed since it was read).
+	const envWithThreadOrNone = (threadId: string): Env | undefined => [...envs.values()].find(e => e.threads.has(threadId));
+	const subagentsOf = (env: Env, parentId: string): ShellThread[] => {
+		if (!subagents) {
+			subagents = new Map();
+			for (const e of envs.values()) {
+				for (const t of e.threads.values()) {
+					const parent = t.lineage?.relationshipToParent === 'subagent' ? t.lineage.parentThreadId : null;
+					if (!parent || t.archivedAt || t.deletedAt) continue;
+					const key = `${e.id} ${parent}`;
+					subagents.set(key, [...(subagents.get(key) ?? []), t]);
+				}
+			}
+		}
+		return subagents.get(`${env.id} ${parentId}`) ?? [];
+	};
+	// Every subagent below a thread (a subagent's own included) that waits on
+	// you. T3 shows these requests in the thread that started the subagent,
+	// whose own conversation is the only one listed.
+	const waitingSubagents = (env: Env, t: ShellThread): ShellThread[] => {
+		const out: ShellThread[] = [];
+		const seen = new Set([t.id]);
+		const visit = (id: string) => {
+			for (const child of subagentsOf(env, id)) {
+				if (seen.has(child.id)) continue;
+				seen.add(child.id);
+				if (subagentAwaitsYou(child)) out.push(child);
+				visit(child.id);
+			}
+		};
+		visit(t.id);
+		return out;
+	};
+	// Whether something in a thread waits on you: a request of its own or of a
+	// subagent's, or a message a guest suggested.
+	const waitsOnYou = (env: Env, t: ShellThread) => asksYou(t) || (t.pendingGuestMessageCount ?? 0) > 0 || waitingSubagents(env, t).length > 0;
 	// Whether a thread is at work and so belongs under Working: T3's own rule,
 	// plus one thing T3's sidebar leaves out. A thread that delegated work to
 	// another machine is at work until every such delegate is done; T3 links
 	// the two only from the delegate's side, so its own rule sees the parent as
 	// finished. Only delegates on connected machines are known about. A thread
-	// with a request waiting for you is never at work.
-	const atWork = (env: Env, t: ShellThread): boolean => !t.pendingRuntimeRequest && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
+	// that waits on you is never at work.
+	const atWork = (env: Env, t: ShellThread): boolean => !waitsOnYou(env, t) && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
 
 	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
@@ -707,21 +1129,27 @@ export const createT3Backend = (): Backend => {
 		const project = env.projects.get(t.projectId);
 		if (!project || project.archivedAt) return null;
 		const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
-		const pending = t.pendingRuntimeRequest;
+		const asks = asksYou(t) ? t.pendingRuntimeRequest : (waitingSubagents(env, t)[0]?.pendingRuntimeRequest ?? null);
+		const guests = (t.pendingGuestMessageCount ?? 0) > 0;
 		const working = atWork(env, t);
 		const settled = t.settledOverride === 'settled' || (t.settledAt !== null && t.settledOverride !== 'active');
-		const status: Thread['status'] = pending ? 'attention' : working ? 'working' : settled ? 'settled' : 'attention';
-		const reason: Thread['reason'] = pending
-			? pending.kind.includes('input') || pending.kind.includes('question')
+		const status: Thread['status'] = asks || guests ? 'attention' : working ? 'working' : settled ? 'settled' : 'attention';
+		const reason: Thread['reason'] = asks
+			? asks.kind === 'user_input'
 				? 'question'
 				: 'approval'
-			: status !== 'attention'
-				? null
-				: t.lastError || t.status === 'failed'
-					? 'error'
-					: !t.latestRunId
-						? 'new'
-						: 'finished';
+			: guests
+				? 'guest'
+				: status !== 'attention'
+					? null
+					: t.lastError || t.status === 'failed'
+						? 'error'
+						: !t.latestRunId
+							? 'new'
+							: // A plan proposed in plan mode waits for your answer, as T3 counts it.
+								t.interactionMode === 'plan' && t.hasActionableProposedPlan
+								? 'plan'
+								: 'finished';
 		const prLink = t.pullRequests?.[0];
 		const prNumber = t.linkedPullRequest?.number ?? prLink?.number;
 		const checks = prNumber ? prChecks.get(`${t.id}#${prNumber}`) : undefined;
@@ -766,12 +1194,60 @@ export const createT3Backend = (): Backend => {
 		let detail = reportedDetails.get(p);
 		if (!detail) {
 			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
-			const {approval, question, secret} = pendingRequests(p);
-			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir(), p.runs), approval, question, secret, queued: queuedMessages(p), context: contextOf(p)};
+			const cwd = p.thread.worktreePath ?? project?.workspaceRoot ?? homedir();
+			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), cwd, p.runs, p.runtimeRequests), requests: pendingRequests(p, null), problem: null, queued: queuedMessages(p), context: contextOf(p)};
 			reportedDetails.set(p, detail);
 		}
 		return detail;
 	};
+
+	// The requests of a thread's subagents that wait on you: approvals, and
+	// the cards only you can answer. Each subagent's conversation is read once
+	// for every version of it T3 reports, and its requests show once that read
+	// is in. A read that fails is reported and not tried again until the
+	// subagent changes.
+	// A read that fails is said above the input and tried again after a while.
+	// Reads are numbered, so one that finishes late never replaces a newer one.
+	const subagentReads = new Map<string, {updatedAt: string; projection: Projection; n: number}>();
+	const reading = new Set<string>();
+	const unreadable = new Map<string, {updatedAt: string; message: string}>();
+	const RETRY_MS = 5000;
+	let reads = 0;
+	const readSubagent = (child: ShellThread) => {
+		const key = `${child.id}@${child.updatedAt}`;
+		if (reading.has(key)) return;
+		reading.add(key);
+		const n = ++reads;
+		readThread(child.id).then(
+			projection => {
+				if ((subagentReads.get(child.id)?.n ?? 0) < n) subagentReads.set(child.id, {updatedAt: child.updatedAt, projection, n});
+				unreadable.delete(child.id);
+				changed();
+			},
+			(e: Error) => {
+				unreadable.set(child.id, {updatedAt: child.updatedAt, message: e.message});
+				setTimeout(() => {
+					reading.delete(key);
+					changed();
+				}, RETRY_MS).unref();
+				changed();
+			},
+		);
+	};
+	const subagentRequests = (threadId: string): {requests: PendingRequest[]; problem: string | null} => {
+		const env = envWithThreadOrNone(threadId);
+		const t = env?.threads.get(threadId);
+		if (!env || !t) return {requests: [], problem: null};
+		const waiting = waitingSubagents(env, t);
+		const requests = waiting.flatMap(child => {
+			const read = subagentReads.get(child.id);
+			if (read?.updatedAt !== child.updatedAt) readSubagent(child);
+			return read ? pendingRequests(read.projection, child.title).filter(r => r.kind === 'approval' || r.kind === 'secret' || r.kind === 'link') : [];
+		});
+		const failed = waiting.find(child => unreadable.has(child.id));
+		return {requests, problem: failed ? `Couldn't read the subagent "${failed.title}" to show what it is asking (${unreadable.get(failed.id)!.message}); trying again` : null};
+	};
+
 	// T3's record of a message you sent has arrived: as a line of the
 	// conversation, or as a run waiting in the queue.
 	const arrived = (p: Projection, s: PendingSend) =>
@@ -785,9 +1261,13 @@ export const createT3Backend = (): Backend => {
 	const detailOf = (threadId: string, p: Projection): ThreadDetail => {
 		const reported = reportedDetail(p);
 		const mine = pendingSends.filter(s => s.threadId === threadId && !arrived(p, s));
-		// A secret request you have answered is gone from the screen at once.
-		if (reported.secret && answered.has(reported.secret.itemId)) return detailOver({...reported, secret: null}, mine);
-		return detailOver(reported, mine);
+		// Subagents are read only for the thread on screen.
+		const sub = threadId === openThreadId ? subagentRequests(threadId) : {requests: [], problem: null};
+		const all = [...reported.requests, ...sub.requests];
+		// A request you have answered is gone from the screen at once.
+		const requests = all.filter(r => !answered.has(requestKey(r)));
+		const same = !sub.problem && requests.length === reported.requests.length && all.length === requests.length;
+		return detailOver(same ? reported : {...reported, requests, problem: sub.problem}, mine);
 	};
 	const detailOver = (reported: ThreadDetail, mine: PendingSend[]): ThreadDetail => {
 		if (!mine.length && !reported.queued.some(q => withdrawn.has(q.id))) return reported;
@@ -959,6 +1439,60 @@ export const createT3Backend = (): Backend => {
 		return plan;
 	};
 
+	// ---- answering what T3 waits on ----
+
+	// A request is hidden from the moment you answer it, and back on screen
+	// if T3 refuses the answer, whose error carries on to the caller.
+	const answering = async (request: PendingRequest, action: () => Promise<void>): Promise<void> => {
+		const key = requestKey(request);
+		answered.add(key);
+		changed();
+		try {
+			await action();
+		} catch (e) {
+			answered.delete(key);
+			changed();
+			throw e;
+		}
+	};
+	// The thread a request shows in: a subagent's show in the thread that started it.
+	const listedThreadOf = (threadId: string): string => {
+		let t = shellThread(threadId);
+		const seen = new Set<string>();
+		while (t.lineage?.relationshipToParent === 'subagent' && t.lineage.parentThreadId && !seen.has(t.id)) {
+			seen.add(t.id);
+			t = shellThread(t.lineage.parentThreadId);
+		}
+		return t.id;
+	};
+	// A one-time code from a machine t3tui is connected to, for linking
+	// another machine to it with `access`, got the way T3's own client gets one.
+	const mintPairingCode = async (environmentId: string | null, access: string): Promise<string> => {
+		const env = [...envs.values()].find(e => e.environmentId !== null && e.environmentId === environmentId);
+		if (!env?.origin || !env.token) throw new Error('t3tui isn’t connected to that machine, so it can’t get a pairing code there; paste one from that machine instead');
+		const res = await fetch(`${env.origin()}/api/auth/pairing-token`, {
+			method: 'POST',
+			headers: {authorization: `Bearer ${env.token}`, 'content-type': 'application/json'},
+			body: JSON.stringify({label: 'T3 Code link', access, purpose: 'peer-link'}),
+		});
+		if (!res.ok) throw new Error(`${env.label} wouldn’t give t3tui a pairing code (HTTP ${res.status}: ${(await res.text()).slice(0, 200)})`);
+		return ((await res.json()) as {credential: string}).credential;
+	};
+	// A file T3 serves for a thread (a file in its folder, or an attachment),
+	// to be saved on this Mac as a copy from somewhere untrusted (see
+	// fetched.ts). T3 is asked for it as a download, since it otherwise serves
+	// only the kinds of file its own viewer can preview.
+	const download = async (env: Env, resource: Record<string, unknown>, name: string): Promise<Buffer> => {
+		if (!env.conn || !env.origin) throw new Error(`${env.label} is not connected, so ${name} can't be fetched from it`);
+		const {relativeUrl} = await env.conn.call<{relativeUrl: string}>('assets.createUrl', {resource}).catch((e: Error) => {
+			// T3's name for "no such file" says little to a reader.
+			throw new Error(/NotFound/.test(e.message) ? `There is no ${name} on ${env.label}` : `${env.label} can't send ${name} (${e.message})`);
+		});
+		const res = await fetch(`${env.origin()}${relativeUrl}`);
+		if (!res.ok) throw new Error(`${env.label} refused to send ${name} (HTTP ${res.status})`);
+		return Buffer.from(await res.arrayBuffer());
+	};
+
 	const backend: Backend = {
 		snapshot: () => (cached ??= build()),
 		subscribe: fn => {
@@ -1036,32 +1570,108 @@ export const createT3Backend = (): Backend => {
 			}
 			if (openThreadId === threadId) reread(0);
 		},
-		answerApproval: async (threadId, requestId, decision) => {
-			await unshelve(threadId);
-			await dispatch(envOfThread(threadId), {
-				type: 'runtime-request.respond',
-				threadId,
-				requestId,
-				decision: decision === 'acceptForProject' ? 'acceptForSession' : decision,
-			});
+		// Every request is answered as T3's own client answers it (T3 Code
+		// 0.1.12: EnvironmentCommands and the answer RPCs of its cards). The
+		// thread listed for a subagent's request is the one that started it,
+		// which is what an answer takes off the shelf.
+		answerApproval: (request, decision, feedback) =>
+			answering(request, async () => {
+				await unshelve(listedThreadOf(request.threadId));
+				await dispatch(envOfThread(request.threadId), {type: 'runtime-request.respond', threadId: request.threadId, requestId: request.requestId, decision, ...(feedback ? {feedback} : {})});
+			}),
+		answerQuestion: (request, answers) =>
+			answering(request, async () => {
+				await unshelve(listedThreadOf(request.threadId));
+				await dispatch(envOfThread(request.threadId), {type: 'runtime-request.respond', threadId: request.threadId, requestId: request.requestId, answers});
+			}),
+		dismissQuestion: request =>
+			answering(request, () => dispatch(envOfThread(request.threadId), {type: 'thread.user-input.dismiss', threadId: request.threadId, requestId: request.requestId})),
+		answerSecret: (request, values) =>
+			answering(request, async () => {
+				const env = envOfThread(request.threadId);
+				if (!env.conn) throw new Error(`${env.label} is not connected`);
+				const one = values?.[''];
+				if (values && request.single && one === undefined) throw new Error('answerSecret: a single-value request was answered without its value');
+				const answer = values === null ? {type: 'decline'} : request.single ? {type: 'save', secret: one} : {type: 'save', values};
+				await unshelve(listedThreadOf(request.threadId));
+				await env.conn.call('secrets.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer});
+			}),
+		// The machines the thread's machine could link: every other machine
+		// t3tui knows, and those that machine already links to. The one the
+		// agent named, or whose name is closest to the word it gave, comes first.
+		linkCandidates: async request => {
+			const source = envOfThread(request.threadId);
+			if (!source.conn) throw new Error(`${source.label} is not connected`);
+			const {links} = await source.conn.call<{links: PeerLink[]}>('peerLinks.list', {});
+			const linked = new Map(links.filter(l => l.status !== 'expired').map(l => [l.environmentId, l]));
+			const known = [...envs.values()].filter(e => e !== source && e.environmentId !== null && e.environmentId !== source.environmentId);
+			const candidates: LinkCandidate[] = [
+				...known.map(e => {
+					const link = linked.get(e.environmentId!);
+					// Where the thread's machine reaches it already, or else where the
+					// machine says it can be reached and where t3tui reaches it.
+					const urls = link?.urls ?? [...new Set([...(e.config?.directEndpoints ?? []).map(d => d.httpBaseUrl), ...(e.local ? [] : [readTokens()[e.environmentId!]?.url ?? ''])])];
+					return {environmentId: e.environmentId!, label: e.label, linked: !!link, connected: e.state.state === 'ready' && !!e.token, urls: reachable(urls)};
+				}),
+				...links.filter(l => l.status !== 'expired' && !known.some(e => e.environmentId === l.environmentId)).map(l => ({environmentId: l.environmentId, label: shortLabel(l.label), linked: true, connected: false, urls: reachable(l.urls)})),
+			];
+			return rankForLink(candidates, request);
 		},
-		answerQuestion: async (threadId, requestId, answers) => {
-			await unshelve(threadId);
-			await dispatch(envOfThread(threadId), {type: 'runtime-request.respond', threadId, requestId, answers});
-		},
-		answerSecret: async (threadId, request, values) => {
+		answerLink: (request, answer) =>
+			answering(request, async () => {
+				const source = envOfThread(request.threadId);
+				if (!source.conn) throw new Error(`${source.label} is not connected`);
+				let sent: Record<string, unknown> = answer;
+				if (answer.type === 'link') {
+					if (!answer.urls.length) throw new Error('There is no address for that machine that another machine can reach, so it can’t be linked from here');
+					const pairingCode = answer.pairingCode ?? (await mintPairingCode(answer.environmentId, answer.access));
+					sent = {
+						type: 'link',
+						...(answer.environmentId ? {environmentId: answer.environmentId} : {}),
+						...(answer.label ? {label: answer.label} : {}),
+						urls: answer.urls,
+						access: answer.access,
+						pairingCode: pairingCode.trim(),
+					};
+				}
+				await unshelve(listedThreadOf(request.threadId));
+				await source.conn.call('peerLinks.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer: sent});
+			}),
+		answerFeedback: (request, send, includeConversation) =>
+			answering(request, async () => {
+				const env = envOfThread(request.threadId);
+				if (!env.conn) throw new Error(`${env.label} is not connected`);
+				await unshelve(listedThreadOf(request.threadId));
+				await env.conn.call('agentFeedback.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer: send ? 'send' : 'decline', ...(send && includeConversation ? {includeConversation: true} : {})});
+			}),
+		// Sending a guest's message queues it behind any running turn, with the
+		// guest's own text, which T3 fills in from the message.
+		answerGuest: (request, send) =>
+			answering(request, async () => {
+				const env = envOfThread(request.threadId);
+				if (!send) return dispatch(env, {type: 'thread.guest-message.dismiss', threadId: request.threadId, guestMessageId: request.messageId});
+				await unshelve(listedThreadOf(request.threadId));
+				const commandId = randomUUID();
+				await env.conn!.call('orchestration.dispatchCommand', {
+					type: 'message.dispatch',
+					commandId,
+					threadId: request.threadId,
+					messageId: commandId,
+					guestMessageId: request.messageId,
+					text: '',
+					attachments: [],
+					dispatchMode: {type: 'queue_after_active'},
+					createdBy: 'user',
+					creationSource: 'web',
+				});
+			}),
+		fetchAsset: async (threadId, asset) => {
 			const env = envOfThread(threadId);
-			if (!env.conn) throw new Error(`${env.label} is not connected`);
-			const answer = values === null ? {type: 'decline'} : request.single ? {type: 'save', secret: values[''] ?? ''} : {type: 'save', values};
-			answered.add(request.itemId);
-			changed();
-			try {
-				await env.conn.call('secrets.answerRequest', {threadId, turnItemId: request.itemId, answer});
-			} catch (e) {
-				answered.delete(request.itemId);
-				changed();
-				throw e;
-			}
+			const contents = await download(env, {_tag: 'attachment', attachmentId: asset.attachmentId, fileName: asset.name, mimeType: asset.mimeType, disposition: 'attachment'}, asset.name);
+			// A page an agent made runs in your browser, so it gets the walls
+			// T3 Code's own frame gives it (see lockDownPage).
+			const page = /^text\/html\b/i.test(asset.mimeType);
+			return {path: saveFetchedCopy(asset.name, page ? lockDownPage(contents) : contents), copiedFrom: env.local ? null : env.label};
 		},
 		interrupt: async threadId => {
 			const t = shellThread(threadId);
@@ -1209,19 +1819,10 @@ export const createT3Backend = (): Backend => {
 		localFile: async (threadId, path) => {
 			const env = envOfThread(threadId);
 			if (env.local) return {path, copiedFrom: null};
-			if (!env.conn || !env.origin) throw new Error(`${env.label} is not connected, so ${path} can't be fetched from it`);
 			// T3's own client shows a thread's files through a signed address on
-			// the thread's machine; the same address gives t3tui the file. Asked
-			// for as a download, since T3 otherwise serves only the kinds of file
-			// its own viewer can preview.
-			const {relativeUrl} = await env.conn.call<{relativeUrl: string}>('assets.createUrl', {resource: {_tag: 'media-file', threadId, path, disposition: 'attachment'}}).catch((e: Error) => {
-				// T3's name for "no such file" says little to a reader.
-				throw new Error(/NotFound/.test(e.message) ? `There is no file at ${path} on ${env.label}` : `${env.label} can't send ${path} (${e.message})`);
-			});
-			const res = await fetch(`${env.origin()}${relativeUrl}`);
-			if (!res.ok) throw new Error(`${env.label} refused to send ${path} (HTTP ${res.status})`);
-			// The path and the contents are an agent's on another machine: see fetched.ts.
-			return {path: saveFetchedCopy(path, Buffer.from(await res.arrayBuffer())), copiedFrom: env.label};
+			// the thread's machine; the same address gives t3tui the file. The path
+			// and the contents are an agent's on another machine: see fetched.ts.
+			return {path: saveFetchedCopy(path, await download(env, {_tag: 'media-file', threadId, path, disposition: 'attachment'}, path)), copiedFrom: env.label};
 		},
 		// Dry run only: lists what an import would do on this machine.
 		planImport: async () => {

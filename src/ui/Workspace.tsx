@@ -10,7 +10,7 @@ import {Sidebar, navOrder} from './Sidebar.tsx';
 import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
-import {ApprovalPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
+import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
 import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
 import {ordered, type Cell, type PaneHandle} from './selection.ts';
@@ -31,7 +31,6 @@ type Dialog = null | 'search' | 'project' | 'newProject' | 'rewind' | 'model' | 
 type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
 // The panes whose text can be selected with the mouse.
 type PaneName = 'conversation' | 'terminal' | 'composer';
-type TypedAnswer = {threadId: string; requestId: string; answers: Record<string, unknown>; questionId: string};
 // The first message of a new thread, drawn from the moment it is sent until
 // T3's own copy of the thread and its conversation has arrived.
 type Starting = {thread: Thread; messages: Msg[]};
@@ -94,7 +93,8 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const [slashSel, setSlashSel] = useState(0);
 	const [toast, setToast] = useState<{text: string; color?: string} | null>(null);
 	const [flashId, setFlashId] = useState<string | null>(null);
-	const [typedAnswer, setTypedAnswer] = useState<TypedAnswer | null>(null);
+	// Guests' messages you chose to decide on later (Esc), by message id.
+	const [putOff, setPutOff] = useState<Set<string>>(() => new Set());
 	// The key (Ctrl-C or Ctrl-D) that will quit if it is pressed again in time.
 	const [exitKey, setExitKey] = useState<string | null>(null);
 	const lastExit = useRef(0);
@@ -253,7 +253,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		}
 		setScroll(null);
 		setSideScroll(null);
-		setTypedAnswer(null);
+		setPutOff(new Set());
 	};
 	// The list from the top: the New Thread drafts, then the threads. It stops
 	// at both ends: up from the first row and down from the last stay where
@@ -342,15 +342,30 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// The model as T3's list has it: the draft's, or the current thread's.
 	const threadModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
 	const activeModel = draft ? draft.model : threadModel;
-	const approval = detail?.approval ?? null;
-	const question = detail?.question && detail.question.requestId !== typedAnswer?.requestId ? detail.question : null;
-	const secret = detail?.secret ?? null;
-	const prompting = !!(approval || question || secret);
+	// What T3 waits on you for: the first request that can be answered takes
+	// the place of the input. An approval or a question whose agent session
+	// has gone can't be answered by anyone, so it is only mentioned.
+	const requests = (detail?.requests ?? []).filter(r => r.kind !== 'guest' || !putOff.has(r.messageId));
+	const answerable = requests.filter(r => (r.kind !== 'approval' && r.kind !== 'question') || r.live);
+	const request = current ? (answerable[0] ?? null) : null;
+	const stale = requests.find(r => (r.kind === 'approval' || r.kind === 'question') && !r.live) ?? null;
+	const prompting = !!request;
 	const promptActive = prompting && !dialog && !term.focused && !sidebarFocused;
 	const typing = !dialog && !term.focused && !sidebarFocused && !prompting;
 	const working = !!view && (current ? current.status === 'working' : true);
 	// Messages waiting behind the running turn are drawn after the conversation, as Claude Code draws them.
 	const queued = detail?.queued ?? [];
+	// The newest page, image or file the agent's latest turn gave you, which
+	// Enter on an empty input opens (a click opens any of them).
+	const newestOpen = (() => {
+		const list = detail?.messages ?? [];
+		for (let i = list.length - 1; i >= 0; i--) {
+			const m = list[i]!;
+			if (m.kind === 'user') return null;
+			if (m.kind === 'open') return m;
+		}
+		return null;
+	})();
 	const messages = useMemo<Msg[] | null>(
 		() => (detail ? (detail.queued.length ? [...detail.messages, ...detail.queued.map((q): Msg => ({kind: 'queued', id: `queued-${q.id}`, text: q.text}))] : detail.messages) : (starting?.messages ?? null)),
 		[detail?.messages, detail?.queued, starting],
@@ -548,12 +563,6 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			composer.set(text);
 			return showToast(copy.connection.starting);
 		}
-		if (typedAnswer && typedAnswer.threadId === current.id) {
-			const a = typedAnswer;
-			setTypedAnswer(null);
-			act(backend.answerQuestion(a.threadId, a.requestId, {...a.answers, [a.questionId]: text}));
-			return;
-		}
 		setScroll(null);
 		act(backend.send(current.id, text).catch(refused(current.id, text)));
 	};
@@ -729,6 +738,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				// ← on an empty input goes to the thread list, as Claude Code's goes to its agents.
 				if (key.leftArrow && !key.meta && !key.ctrl) return focusSidebar();
 				if (isCtrl(input, key, 'd')) return pressExit('Ctrl-D');
+				if (key.return && !key.shift && !key.meta && newestOpen && view) return openLink(view, newestOpen.target);
 			}
 			// ↑ from the first line reaches for the queue before the history.
 			const up = (key.upArrow && !key.shift) || isCtrl(input, key, 'p');
@@ -791,6 +801,17 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		const target = linkTarget(raw);
 		if (!target) return;
 		if (target.kind === 'url') return act(openOnThisMac(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
+		// A page an agent rendered, an image a tool returned, an attachment:
+		// always a copy fetched through T3, from whichever machine has it.
+		if (target.kind === 'asset') {
+			const {asset} = target;
+			return act(
+				backend.fetchAsset(t.id, asset).then(async file => {
+					await openOnThisMac(file.path);
+					showToast(file.copiedFrom ? copy.links.openedCopy(asset.name, file.copiedFrom) : copy.links.opened(asset.name));
+				}),
+			);
+		}
 		const name = basename(target.path);
 		act(
 			backend.localFile(t.id, target.path).then(async file => {
@@ -809,9 +830,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				? {text: copy.connection.failed(snap.connection.detail), color: c.err}
 				: sidebarFocused
 					? {text: copy.sidebar.focusHint, color: c.accent}
-					: detail && !prompting && (current?.reason === 'question' || current?.reason === 'approval')
-						? {text: copy.otherRequest, color: c.warn}
-						: {text: '', color: c.muted};
+					: detail?.problem
+						? {text: detail.problem, color: c.err}
+						: stale && !prompting
+							? {text: stale.kind === 'approval' ? copy.approval.ended : copy.question.ended, color: c.warn}
+							: {text: '', color: c.muted};
 	const effort = draft ? draft.effort : (view?.effort ?? null);
 	// Scrolled back, the right of this line says how much is below instead.
 	const rightText = below ? copy.scroll.below(below) : effort ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
@@ -822,15 +845,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 
-	const placeholder = draft
-		? copy.newThread.placeholder
-		: typedAnswer
-			? copy.composer.typeAnswer
-			: queued.length
-				? copy.composer.queued
-				: current?.shelved
-					? copy.composer.placeholderShelved
-					: copy.composer.placeholder;
+	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
 	const shown = pseudo ?? view;
 	// The conversation is drawn from the top left of the pane beside the thread list.
@@ -999,49 +1014,82 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				onClose={close}
 			/>
 		);
-	} else if (prompting && approval && current) {
-		overlay = (
-			<ApprovalPrompt
-				key={approval.requestId}
-				approval={approval}
-				width={mainW}
-				active={promptActive}
-				onOther={globalChord}
-				onAnswer={choice => {
-					act(backend.answerApproval(current.id, approval.requestId, choice === 0 ? 'accept' : choice === 1 ? 'acceptForProject' : 'decline'));
-					if (choice === 2) composer.setNotice(copy.composer.sayInstead);
-				}}
-			/>
-		);
-	} else if (prompting && question && current) {
-		overlay = (
-			<QuestionPrompt
-				key={question.requestId}
-				question={question}
-				width={mainW}
-				active={promptActive}
-				onOther={globalChord}
-				onDone={answers => act(backend.answerQuestion(current.id, question.requestId, answers))}
-				onTypeAnswer={(answers, questionId) => {
-					setTypedAnswer({threadId: current.id, requestId: question.requestId, answers, questionId});
-					composer.setNotice(copy.composer.typeAnswer);
-				}}
-			/>
-		);
-	} else if (prompting && secret && current) {
-		overlay = (
-			<SecretPrompt
-				key={secret.itemId}
-				request={secret}
-				width={mainW}
-				active={promptActive}
-				onOther={globalChord}
-				onAnswer={values => {
-					showToast(values ? copy.secret.saved : copy.secret.declined);
-					act(backend.answerSecret(current.id, secret, values));
-				}}
-			/>
-		);
+	} else if (request && current) {
+		const more = answerable.length - 1;
+		const key = `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.itemId}`;
+		const common = {more, width: mainW, active: promptActive, onOther: globalChord};
+		if (request.kind === 'approval')
+			overlay = (
+				<ApprovalPrompt
+					key={key}
+					{...common}
+					request={request}
+					onAnswer={(decision, feedback) => {
+						act(backend.answerApproval(request, decision, feedback));
+						// Stopping the agent leaves the next move to you, as Claude Code's Esc does.
+						if (decision === 'cancel') composer.setNotice(copy.approval.cancelled);
+					}}
+					// T3 takes no feedback with this request: decline it, then send what you typed.
+					// The text goes to the thread on screen, as in T3, and back into the input if T3 refuses it.
+					onRedirect={text => act(backend.answerApproval(request, 'decline', null).then(() => backend.send(current.id, text).catch(refused(current.id, text))))}
+				/>
+			);
+		else if (request.kind === 'question')
+			overlay = (
+				<QuestionPrompt
+					key={key}
+					{...common}
+					request={request}
+					onSubmit={answers => act(backend.answerQuestion(request, answers))}
+					onCancel={() => {
+						if (request.dismissible) return act(backend.dismissQuestion(request).then(() => showToast(copy.question.dismissed)));
+						showToast(copy.question.cancelled);
+						act(backend.interrupt(current.id));
+					}}
+				/>
+			);
+		else if (request.kind === 'secret')
+			overlay = (
+				<SecretPrompt
+					key={key}
+					{...common}
+					request={request}
+					onAnswer={values => {
+						showToast(values ? copy.secret.saved : copy.secret.declined);
+						act(backend.answerSecret(request, values));
+					}}
+				/>
+			);
+		else if (request.kind === 'link')
+			overlay = (
+				<LinkPrompt
+					key={key}
+					{...common}
+					request={request}
+					load={() => backend.linkCandidates(request)}
+					onAnswer={(answer, target) => {
+						showToast(answer.type === 'decline' ? copy.link.declined : answer.type === 'use-existing' ? copy.link.reused(target) : copy.link.linking);
+						act(backend.answerLink(request, answer).then(() => (answer.type === 'link' ? showToast(copy.link.done(target)) : undefined)));
+					}}
+				/>
+			);
+		else if (request.kind === 'feedback')
+			overlay = (
+				<FeedbackPrompt key={key} {...common} request={request} onAnswer={(send, withText) => act(backend.answerFeedback(request, send, withText).then(() => showToast(send ? copy.report.sent : copy.report.declined)))} />
+			);
+		else
+			overlay = (
+				<GuestPrompt
+					key={key}
+					{...common}
+					request={request}
+					onAnswer={send => act(backend.answerGuest(request, send).then(() => showToast(send ? copy.guest.sent : copy.guest.dismissed)))}
+					onLater={() => {
+						setPutOff(l => new Set(l).add(request.messageId));
+						showToast(copy.guest.later);
+					}}
+				/>
+			);
 	}
 
 	const noticeLine = (width: number) => (

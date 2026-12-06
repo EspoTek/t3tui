@@ -47,7 +47,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys. In Terminal.app (with
 | `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |
 | `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
 | `?` on empty input | Show shortcuts under the input |
-| `Esc` | Interrupt the agent (in a permission prompt, answers No; in a secret prompt, declines) |
+| `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)) |
 | `Esc Esc` | Clear what you typed (the first Esc says so), or on an empty input rewind to an earlier message |
 | `↑` on the first line | Take queued messages back into the input, otherwise recall an earlier message (`↓` returns to what you were typing) |
 | `Ctrl Z` or `Ctrl _` | Undo |
@@ -66,8 +66,6 @@ Pasting inserts the text as one block and never sends the message on its own. If
 
 A message sent while the agent is still working waits in T3's queue and appears in grey after the conversation, marked `Queued`. T3 sends it once the current turn finishes, or you can press `↑` to bring queued messages back into the input to edit them.
 
-When an agent asks T3 for a secret such as an API token, t3tui shows the prompt in place of the input. What you type or paste is drawn as dots, sent straight to T3 (which keeps it out of the conversation), and never stored locally or added to input history. Press `Enter` to send it or `Esc` to decline.
-
 Pressing `Ctrl C` clears any text in the input and asks for a second press; pressing it again within a second quits t3tui, and `Ctrl D` on an empty input does the same. Quitting closes only the client and leaves any running agents working in T3, and inside the terminal pane `Ctrl C` goes straight to the shell.
 
 In Terminal.app and over SSH, `⌥←` sends the same key sequence as `⌥B` and `⌥→` sends the same sequence as `⌥F`, so while there is text in the input they move by a word instead of running app shortcuts. When the input is empty, `⌥B` toggles the thread list and `⌥F` opens Search.
@@ -83,6 +81,21 @@ What you send is saved to `~/.config/t3tui/history.jsonl` (readable only by you)
 `/feedback` (in a Claude thread) opens Claude Code's own feedback form in a new terminal on the thread's machine, which sends your report and the real transcript to Anthropic under that machine's Claude login. It runs `claude --resume <session> --fork-session`, so the thread's session stays untouched (Claude Code may ask whether you trust the folder first). Press `Ctrl C` twice when you're done to leave Claude Code and close the terminal.
 
 Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a worktree thread, whereas in a thread working in the project folder it moves only the conversation back because T3 only restores files in worktrees.
+
+## When T3 waits on you
+
+Anything T3 is waiting on you for takes the place of the input, as Claude Code's prompts do, so you never need T3 Code to answer it. When several requests are waiting, the prompt says how many more there are, and they come up one after another.
+
+- **Permission requests** list Claude Code's choices: yes, yes without asking again this session, and no. Choosing no opens a line where you can tell the agent what to do differently; T3 passes that on with the refusal, or, for an agent that can't take a reason, refuses and sends what you typed as your next message. `Esc` refuses and stops the agent. When the agent offers choices of its own, they are listed with its own labels and any warnings.
+- **Questions** (Claude's AskUserQuestion) are asked one per tab, with a last tab that reads your answers back before sending them. `Space` or `Enter` ticks options in a multiple-choice question, typing gives your own answer (which replaces the options you ticked, as in T3), and a highlighted option's preview is shown beside the list, or under it in a narrow window. `Esc` interrupts the agent, or dismisses a question it asked and kept working past.
+- **Secrets** such as an API token: what you type or paste is drawn as dots, sent straight to T3 (which keeps it out of the conversation), and never stored locally or added to input history. Press `Enter` to send it or `Esc` to decline.
+- **Linking a machine**: you pick the machine and how much access agents get there. A machine that is already linked is used as it is; for one t3tui is connected to, it fetches the pairing code for you; for any other, you type its address and a pairing code from that machine. `Esc` declines.
+- **Feedback for the T3 team**, when you ask an agent to send feedback: the report is shown in full, and you choose whether to send it, send it with the text of the conversation, or not send it.
+- **Guest messages**, suggested by someone watching the thread through T3 Connect, can be sent to the agent or dismissed; `Esc` leaves them for later.
+
+A subagent T3 started for the thread (a delegated task) can need your approval or a secret too. Its request shows in the thread that started it, marked with the subagent's name, and that thread waits in **Needs attention** until you answer. A request whose agent session has ended can't be answered any more, and the line above the input says so.
+
+The conversation shows the other things T3 records as well: a proposed plan in a box, task lists, notices, compacted conversations, and how each request was answered. A page an agent rendered with `html_render`, an image it looked at or returned, and a file attached to a message each get a line of their own. Click it, or press `Enter` on an empty input to open the newest one from the latest turn; it opens in your browser or in the app that owns its type, from a copy fetched through T3 into a new folder of its own, as links to files on other machines do. An MCP app opens the same way, without the controls T3 Code gives it. The agent's reasoning shows when you expand tool output with `Ctrl O`.
 
 ## Selecting and copying
 
@@ -137,7 +150,7 @@ npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/run \
   -- t3tui
 ```
 
-Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. A `click:<col>,<row>` step presses the left mouse button on a cell; set `T3TUI_OPEN` to a script of your own so that clicking a link in a test run doesn't open anything on your desktop. A `drag:<col>,<row>-<col>,<row>` step drags between two cells; set `T3TUI_COPY` to a script that reads its standard input so that a test run leaves your clipboard alone. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
+Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. A `click:<col>,<row>` step presses the left mouse button on a cell; set `T3TUI_OPEN` to a script of your own so that clicking a link in a test run doesn't open anything on your desktop. A `drag:<col>,<row>-<col>,<row>` step drags between two cells; set `T3TUI_COPY` to a script that reads its standard input so that a test run leaves your clipboard alone. `T3TUI_HISTORY`, `T3TUI_FETCHED` and `T3TUI_TOKENS` move the input history, the folder for fetched copies and the file of tokens for other machines somewhere else, so a test run doesn't touch your own. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
 
 ## Not done yet
 

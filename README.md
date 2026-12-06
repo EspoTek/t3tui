@@ -36,7 +36,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys. In Terminal.app (with
 | `⌘P` | Pick the project for a new thread |
 | `⌘W` | On the new-thread screen, switch between a new worktree and the project folder |
 | `⌘M` | Switch model and effort (`/model`) |
-| `←` on empty input | Focus the thread list (`→` comes back) |
+| `←` on empty input | Focus the thread list, where `↑` and `↓` move between threads. `→`, `Enter` or `Esc` come back to the input, and so does typing, which lands in the input as if it had never left |
 | `Shift ↑` / `Shift ↓` | Previous or next row of the thread list: New Thread drafts, then threads. It stops at the first and last rows |
 | `⌘K` | Kick the current thread, or bring it back (`/kick`, `/unkick`) |
 | `⌘S` | Settle the current thread, or unsettle it (`/settle`, `/unsettle`) |
@@ -47,7 +47,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys. In Terminal.app (with
 | `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |
 | `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
 | `?` on empty input | Show shortcuts under the input |
-| `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)) |
+| `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)). An `Esc` pressed within a moment of one that closed a dialog, a prompt, the command menu or the shortcut list does nothing, so pressing it once too many doesn't interrupt the agent |
 | `Esc Esc` | Clear what you typed (the first Esc says so), or on an empty input rewind to an earlier message |
 | `↑` on the first line | Take queued messages back into the input, otherwise recall an earlier message (`↓` returns to what you were typing) |
 | `Ctrl Z` or `Ctrl _` | Undo |
@@ -84,7 +84,7 @@ Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a w
 
 ## When T3 waits on you
 
-Anything T3 is waiting on you for takes the place of the input, as Claude Code's prompts do, so you never need T3 Code to answer it. When several requests are waiting, the prompt says how many more there are, and they come up one after another.
+Anything T3 is waiting on you for takes the place of the input, as Claude Code's prompts do, so you never need T3 Code to answer it. When several requests are waiting, the prompt says how many more there are, and they come up one after another. A prompt that has just appeared, or that you have just switched to, ignores every key except t3tui's own `⌘` shortcuts until you have stopped typing for a second, so a sentence you were in the middle of can't answer it with a stray digit or `Enter`.
 
 - **Permission requests** list Claude Code's choices: yes, yes without asking again this session, and no. Choosing no opens a line where you can tell the agent what to do differently; T3 passes that on with the refusal, or, for an agent that can't take a reason, refuses and sends what you typed as your next message. `Esc` refuses and stops the agent. When the agent offers choices of its own, they are listed with its own labels and any warnings.
 - **Questions** (Claude's AskUserQuestion) are asked one per tab, with a last tab that reads your answers back before sending them. `Space` or `Enter` ticks options in a multiple-choice question, typing gives your own answer (which replaces the options you ticked, as in T3), and a highlighted option's preview is shown beside the list, or under it in a narrow window. `Esc` interrupts the agent, or dismisses a question it asked and kept working past.
@@ -114,7 +114,7 @@ The sidebar runs the full height of the window on the left, and the statusline a
 
 A thread is under **Working** while its agent is busy or waiting on work it started, such as a subagent or a background command, just as T3 shows it. t3tui adds one case that T3's own sidebar doesn't cover: a thread that delegated a task to another machine stays under Working until that delegate has finished. T3 records the link only on the delegate, so its own sidebar shows the parent as finished while the work is still running. This needs the delegate's machine to be connected in t3tui; if it isn't, the parent is shown as T3 reports it. **Settled** shows only a count until you move into it with `Shift ↑` or `Shift ↓`. A settled thread that is open some other way, because you settled it while it was on screen or opened it from Search, is brought out on its own: Settled stays shut and shows that one thread under its heading, numbered as the last row, until you move to another thread. It is still settled. A thread keeps its place in its section and moves only when it enters another, going to the top of the new section. Hiding the sidebar with `⌘B` leaves a `● N need attention` badge in the bottom-right corner whenever threads are waiting.
 
-Kicking (`⌘K` or `/kick`) moves a thread to **Kicked** until you send something in it—a message, an approval or an answer. Reading a kicked thread does not bring it back, and kicking does not stop the agent from working. On the search screen, `⌘K` and `⌘S` act on the highlighted thread, and with the thread list focused, `s` settles too.
+Kicking (`⌘K` or `/kick`) moves a thread to **Kicked** until you send something in it—a message, an approval or an answer. Reading a kicked thread does not bring it back, and kicking does not stop the agent from working. On the search screen, `⌘K` and `⌘S` act on the highlighted thread.
 
 ## Search
 

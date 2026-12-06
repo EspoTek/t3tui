@@ -4,7 +4,7 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMessage, LinkAnswer, LinkCandidate, LinkRequest, PlanReady, Question, QuestionItem, SecretRequest} from './model.ts';
 import {PlanBox} from './Transcript.tsx';
-import {isCtrl, useKeys} from './keys.tsx';
+import {isCtrl, isText, useKeys, type Handler, type PasteHandler} from './keys.tsx';
 import {trunc, wrapText} from './ui.tsx';
 
 const INLINE = 5;
@@ -28,6 +28,40 @@ const useLive = <T,>(initial: () => T): Live<T> => {
 		};
 	}
 	return box.current;
+};
+
+// A prompt takes the keyboard the moment it arrives, or the moment you open
+// a thread that is waiting on one, so keys meant for the input can land on
+// it: a digit or Enter typed mid-sentence would answer it. It answers to
+// nothing but t3tui's own shortcuts until no key has come for ARM_MS since it
+// took the keyboard, and every key or paste it drops in that time starts the
+// wait again.
+const ARM_MS = 1000;
+const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: string, key: Key) => boolean, onPaste?: PasteHandler) => {
+	const armsAt = useRef(0);
+	// Declared before useKeys, so this runs before the keys are taken.
+	useEffect(() => {
+		if (active) armsAt.current = Date.now() + ARM_MS;
+	}, [active]);
+	const armed = () => {
+		const now = Date.now();
+		if (now >= armsAt.current) return true;
+		armsAt.current = now + ARM_MS;
+		return false;
+	};
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (armed()) handler(input, key);
+		},
+		INLINE,
+		active,
+		false,
+		onPaste &&
+			(text => {
+				if (armed()) onPaste(text);
+			}),
+	);
 };
 
 // What T3 waits on you for takes the place of the input, laid out like Claude
@@ -77,8 +111,7 @@ export const editLine = (value: string, input: string, key: Key): string | null 
 	if (isCtrl(input, key, 'u') || (key.backspace && key.super)) return '';
 	if ((key.backspace && (key.meta || key.ctrl)) || isCtrl(input, key, 'w')) return value.replace(/\S*\s*$/, '');
 	if (key.backspace || key.delete) return value.slice(0, -1);
-	if (input && !key.ctrl && !key.meta && !key.super && !key.escape && !key.return && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow)
-		return value + input.replace(/[\r\n]+/g, ' ');
+	if (isText(input, key)) return value + input.replace(/[\r\n]+/g, ' ');
 	return null;
 };
 const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
@@ -145,9 +178,8 @@ export const ApprovalPrompt = ({
 		if (request.feedback) return onAnswer('decline', said);
 		onRedirect(said);
 	};
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onAnswer(escape, null);
 			if (key.upArrow) return sel.set(s => Math.max(0, s - 1));
 			if (key.downArrow) return sel.set(s => Math.min(choices.length - 1, s + 1));
@@ -158,9 +190,8 @@ export const ApprovalPrompt = ({
 			}
 			if (/^[1-9]$/.test(input) && Number(input) <= choices.length) return choose(Number(input) - 1);
 		},
-		INLINE,
 		active,
-		false,
+		onOther,
 		pasted => typing() && text.set(t => t + oneLine(pasted)),
 	);
 	const title = copy.approval.titles[request.requestKind] ?? copy.approval.titleOther;
@@ -277,9 +308,8 @@ export const QuestionPrompt = ({
 		});
 		if (!q.multiSelect) advance(q);
 	};
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onCancel();
 			if (tabs > 1 && (key.tab || key.rightArrow)) return tab.set(t => (t + 1) % tabs);
 			if (tabs > 1 && key.leftArrow) return tab.set(t => (t + tabs - 1) % tabs);
@@ -311,9 +341,8 @@ export const QuestionPrompt = ({
 				typeInto(q, t => editLine(t, input, key)!);
 			}
 		},
-		INLINE,
 		active,
-		false,
+		onOther,
 		pasted => {
 			const q = questionAt(tab.get());
 			if (!q || !q.allowCustom) return;
@@ -472,9 +501,8 @@ export const SecretPrompt = ({
 	const change = (fn: (v: string) => string) => values.set(vs => vs.map((v, i) => (i === at.get() ? fn(v) : v)));
 	// A secret is one line, so line breaks around a pasted one are dropped.
 	const add = (text: string) => change(v => v + text.replace(/[\r\n]+/g, ''));
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onAnswer(null);
 			if (key.tab || key.downArrow) return at.set(i => (i + 1) % n);
 			if (key.upArrow) return at.set(i => (i + n - 1) % n);
@@ -488,9 +516,8 @@ export const SecretPrompt = ({
 			if (key.backspace) return change(v => v.slice(0, -1));
 			if (input && !key.ctrl && !key.meta && !key.super) add(input);
 		},
-		INLINE,
 		active,
-		false,
+		onOther,
 		add,
 	);
 	const labelW = n > 1 ? Math.max(...request.fields.map(f => f.label.length)) + 2 : 0;
@@ -597,9 +624,8 @@ export const LinkPrompt = ({
 		if (empty !== -1) return field.set(empty);
 		send();
 	};
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onAnswer({type: 'decline'}, '');
 			if (key.return) return choose();
 			const {another, row, fields} = now();
@@ -621,9 +647,8 @@ export const LinkPrompt = ({
 			if (key.leftArrow && !into.get()) return step.set('access');
 			if (editLine('', input, key) !== null) into.set(t => editLine(t, input, key)!);
 		},
-		INLINE,
 		active,
-		false,
+		onOther,
 		pasted => {
 			if (step.get() !== 'fields') return;
 			(now().fields[field.get()] === 'code' ? code : address).set(t => t + oneLine(pasted).trim());
@@ -720,17 +745,16 @@ export const FeedbackPrompt = ({
 		[copy.report.decline, () => onAnswer(false, false)],
 	];
 	const sel = useLive(() => 0);
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onAnswer(false, false);
 			if (key.upArrow) return sel.set(s => Math.max(0, s - 1));
 			if (key.downArrow) return sel.set(s => Math.min(choices.length - 1, s + 1));
 			if (/^[1-9]$/.test(input) && Number(input) <= choices.length) return choices[Number(input) - 1]![1]();
 			if (key.return) choices[sel.get()]![1]();
 		},
-		INLINE,
 		active,
+		onOther,
 	);
 	const r = request.report;
 	const labelW = Math.max(...Object.values(copy.report.fields).map(l => l.length)) + 2;
@@ -785,17 +809,16 @@ export const GuestPrompt = ({
 }) => {
 	const sel = useLive(() => 0);
 	const choices = [copy.guest.send, copy.guest.dismiss];
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onLater();
 			if (key.upArrow) return sel.set(0);
 			if (key.downArrow) return sel.set(1);
 			if (input === '1' || input === '2') return onAnswer(input === '1');
 			if (key.return) onAnswer(sel.get() === 0);
 		},
-		INLINE,
 		active,
+		onOther,
 	);
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
@@ -843,9 +866,8 @@ export const PlanPrompt = ({
 }) => {
 	const sel = useLive(() => 0);
 	const choices = [copy.plan.implement, copy.plan.keepPlanning];
-	useKeys(
+	usePromptKeys(
 		(input, key) => {
-			if (onOther(input, key)) return;
 			if (key.escape) return onKeepPlanning();
 			if (key.upArrow) return sel.set(0);
 			if (key.downArrow) return sel.set(1);
@@ -853,8 +875,8 @@ export const PlanPrompt = ({
 			if (input === '2') return onKeepPlanning();
 			if (key.return) return sel.get() === 0 ? onImplement() : onKeepPlanning();
 		},
-		INLINE,
 		active,
+		onOther,
 	);
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">

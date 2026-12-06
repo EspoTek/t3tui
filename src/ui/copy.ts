@@ -98,7 +98,7 @@ export const copy = {
 		wrote: 'Wrote the file',
 	},
 	sidebar: {
-		focusHint: `↑↓ move between threads · s settle · ${M}+k kick · n new · → back to typing · ${M}+b hide`,
+		focusHint: `↑↓ move between threads · ${M}+s settle · ${M}+k kick · ${M}+n new · → back to typing · ${M}+b hide`,
 		// A new thread you typed in and left without sending, listed first in
 		// Needs attention: its name, the tag on its right, and what stands in
 		// for its text while it has none.

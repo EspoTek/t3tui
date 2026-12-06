@@ -4,7 +4,7 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {ModelChoice, Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
-import {DOUBLE_PRESS_MS, isChord, isCtrl, useChords, useInterrupt, useKeys} from './keys.tsx';
+import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
 import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
 import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
@@ -102,6 +102,12 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const [exitKey, setExitKey] = useState<string | null>(null);
 	const lastExit = useRef(0);
 	const lastEsc = useRef(0);
+	// When Esc last closed something of the workspace's own: the shortcut
+	// list, a selection, the command menu or the focused thread list. Along
+	// with when a popup or a prompt last took Esc, it tells an Esc that only
+	// carries on a reach for Esc from one meant for the agent (see the Esc keys).
+	const escClosed = useRef(0);
+	const escapeTakenAt = useEscapeTakenAt();
 	const timers = useRef<NodeJS.Timeout[]>([]);
 	const seenAttention = useRef<Set<string> | null>(null);
 	const seenMachines = useRef(new Set<string>());
@@ -693,26 +699,45 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		(input, key) => {
 			if (help) {
 				setHelp(false);
+				if (key.escape) escClosed.current = Date.now();
 				if (key.escape || input === '?') return;
 			}
 			// Esc with text selected only drops the selection.
-			if (key.escape && selection) return setSelection(null);
+			if (key.escape && selection) {
+				escClosed.current = Date.now();
+				return setSelection(null);
+			}
 			// Claude Code's key for showing tool output in full.
 			if (isCtrl(input, key, 'o')) return toggleExpanded();
 			if (globalChord(input, key, !sidebarFocused && !!composer.value)) return;
+			// The focused thread list has no letter keys of its own: settling,
+			// kicking and a new thread are ⌘ keys everywhere. Anything typed goes
+			// back to the input and lands there, so text typed without noticing
+			// that the list has the keys isn't lost. A thread waiting on you takes
+			// the keys instead, and its prompt drops them until you stop typing.
 			if (sidebarFocused) {
-				if (key.upArrow || input === 'k') return moveThread(-1);
-				if (key.downArrow || input === 'j') return moveThread(1);
-				if (input === 's' && current && !draft) return toggleSettle(current);
-				if (input === 'n') {
-					setSidebarFocused(false);
-					return openNew();
-				}
+				if (key.upArrow) return moveThread(-1);
+				if (key.downArrow) return moveThread(1);
+				if (key.escape) escClosed.current = Date.now();
 				if (key.rightArrow || key.return || key.escape) return setSidebarFocused(false);
-				return;
+				if (!isText(input, key)) return;
+				setSidebarFocused(false);
+				if (prompting) return;
 			}
 			if (key.escape) {
-				if (slashItems.length) return composer.clear(false);
+				const now = Date.now();
+				// An Esc soon after one that closed a dialog, a prompt, the command
+				// menu or the like carries on that reach for Esc, so it neither
+				// interrupts the agent nor counts towards Esc Esc. Each one starts
+				// the wait again.
+				if (now - Math.max(escClosed.current, escapeTakenAt()) <= DOUBLE_PRESS_MS) {
+					escClosed.current = now;
+					return;
+				}
+				if (slashItems.length) {
+					escClosed.current = now;
+					return composer.clear(false);
+				}
 				if (working && current) {
 					showToast(copy.toasts.interrupted);
 					act(backend.interrupt(current.id));
@@ -720,7 +745,6 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				}
 				// Nothing is running, so anything still queued can only be edited.
 				if (queued.length) return pullQueue();
-				const now = Date.now();
 				if (key.meta || now - lastEsc.current <= DOUBLE_PRESS_MS) {
 					lastEsc.current = 0;
 					setToast(null);
@@ -762,7 +786,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		true,
 		false,
 		text => {
-			if (!typing) return;
+			// A paste into the focused thread list goes to the input, as typing does.
+			if (sidebarFocused) {
+				setSidebarFocused(false);
+				if (prompting) return;
+			} else if (!typing) return;
 			composer.paste(text);
 			setSlashSel(0);
 		},

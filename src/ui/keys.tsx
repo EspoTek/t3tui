@@ -22,6 +22,9 @@ type Bus = {
 	onInterrupt: (fn: () => void) => () => void;
 	// Offered t3tui's own shortcuts before a popup sees them; returns whether it used the key.
 	onChord: (fn: Handled) => () => void;
+	// When Esc last went to a handler above the workspace (a popup, a prompt
+	// or the terminal pane) rather than to the workspace itself.
+	escapeTakenAt: () => number;
 };
 type Handled = (input: string, key: Key) => boolean;
 
@@ -55,6 +58,7 @@ export const createBus = () => {
 	let seq = 0;
 	let interrupt: (() => void) | null = null;
 	let chord: Handled | null = null;
+	let escapeTaken = 0;
 	const bus: Bus = {
 		register: (h, priority, ctrlC, paste) => {
 			const entry = {h, priority, seq: seq++, ctrlC, paste};
@@ -76,6 +80,7 @@ export const createBus = () => {
 				if (chord === fn) chord = null;
 			};
 		},
+		escapeTakenAt: () => escapeTaken,
 	};
 	const top = () => {
 		let best: Entry | undefined;
@@ -93,6 +98,7 @@ export const createBus = () => {
 		// workspace is offered it first, and the popup gets what it leaves. (The
 		// prompts and the terminal pass shortcuts on themselves.)
 		if (t && t.priority >= POPUP && isChord(key) && chord?.(input, key)) return;
+		if (key.escape && t && t.priority > 0) escapeTaken = Date.now();
 		t?.h(input, key);
 	};
 	// Pasted text arrives whole, however many lines it has.
@@ -138,6 +144,9 @@ export const useInterrupt = (handler: () => void) => {
 	useEffect(() => bus.onInterrupt(() => ref.current()), [bus]);
 };
 
+// When Esc last closed or answered something above the workspace (see Bus).
+export const useEscapeTakenAt = () => useBus().escapeTakenAt;
+
 // A ticking counter for spinners and fake progress. Only runs while mounted.
 export const useTick = (ms: number, running = true) => {
 	const [n, setN] = useState(0);
@@ -150,6 +159,11 @@ export const useTick = (ms: number, running = true) => {
 };
 
 export const isCtrl = (input: string, key: Key, letter: string) => key.ctrl && input.toLowerCase() === letter;
+
+// A key that types text rather than moving, editing or being a shortcut.
+// (Ink gives Backspace, Delete, PgUp and the like an empty input.)
+export const isText = (input: string, key: Key) =>
+	input !== '' && !key.ctrl && !key.meta && !key.super && !key.escape && !key.return && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow;
 
 // t3tui's own shortcuts are ⌘ keys in the t3tui app, whose window sends ⌘ as
 // the "super" modifier and leaves ⌥ for editing (⌥← back a word, as in any

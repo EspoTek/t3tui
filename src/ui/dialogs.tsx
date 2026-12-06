@@ -4,7 +4,7 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {ImportPlan, ImportResult, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
 import {ago, useBackend} from './backend.tsx';
-import {POPUP, isChord, isCtrl, useKeys, useTick} from './keys.tsx';
+import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
 import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
@@ -29,7 +29,7 @@ export const useLine = (initial = '') => {
 			setValue('');
 			return true;
 		}
-		if (input && !key.ctrl && !key.meta && !key.super && !key.return && !key.escape && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow) {
+		if (isText(input, key)) {
 			setValue(v => v + input);
 			return true;
 		}

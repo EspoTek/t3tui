@@ -22,6 +22,24 @@ export const bar = (p: number, width = 10) => {
 	return g.fill.repeat(filled) + g.empty.repeat(width - filled);
 };
 
+// T3's permission modes, in the order Shift+Tab steps through them (Claude
+// Code's order, with bypass last), and how each is drawn wherever it is named:
+// the line under the statusline and the new-thread screen. `hint` is whether
+// the mode line says how to change it.
+export const MODES = ['auto', 'approval-required', 'auto-accept-edits', 'plan', 'full-access'];
+const modeStyles: Record<string, {glyph: string; color: string; hint: boolean}> = {
+	auto: {glyph: g.play, color: c.warn, hint: true},
+	'approval-required': {glyph: g.pause, color: c.muted, hint: false},
+	'auto-accept-edits': {glyph: g.play, color: c.acceptEdits, hint: true},
+	plan: {glyph: g.pause, color: c.plan, hint: true},
+	'full-access': {glyph: g.play, color: c.bypass, hint: true},
+};
+// A mode T3 adds later still shows, under its own name.
+export const modeLook = (mode: string) => {
+	const style = modeStyles[mode] ?? {glyph: g.play, color: c.muted, hint: false};
+	return {...style, text: `${style.glyph} ${copy.modes[mode] ?? mode}`};
+};
+
 export type Section = 'attention' | 'working' | 'shelved' | 'settled';
 export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.status);
 export const sectionColor: Record<Section, string | undefined> = {

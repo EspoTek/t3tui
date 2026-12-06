@@ -10,7 +10,10 @@ export type Project = {
 	machineId: string;
 	machineName: string;
 	name: string;
+	// For display, with the home folder as ~.
 	path: string;
+	// The folder itself, as its own machine names it.
+	root: string;
 	repo: string | null;
 	lastUsedAt: number;
 	// T3's "No project" area for threads that don't belong to a repo.
@@ -19,6 +22,8 @@ export type Project = {
 
 export type Msg =
 	| {kind: 'user'; id: string; text: string; at: number}
+	// A message of yours that is waiting for the running turn to end.
+	| {kind: 'queued'; id: string; text: string}
 	| {kind: 'assistant'; id: string; text: string}
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]}
 	| {kind: 'diff'; id: string; file: string; added: number | null; removed: number | null; created: boolean; lines: {n: number; s: ' ' | '+' | '-'; t: string}[]}
@@ -31,6 +36,12 @@ export type Approval = {requestId: string; command: string; cwd: string; reason:
 export type QuestionItem = {id: string; header: string; question: string; options: {label: string; description: string; value: unknown}[]; allowCustom: boolean};
 // One request can hold several questions; they are answered together.
 export type Question = {requestId: string; items: QuestionItem[]};
+// T3 asking you for a secret (an API token, a password) on the agent's
+// behalf. What you type goes to T3, which keeps it out of the conversation
+// and gives it to the agent's commands. A request with no fields of its own
+// asks for one value (`single`).
+export type SecretField = {name: string; label: string; placeholder: string; secret: boolean};
+export type SecretRequest = {itemId: string; label: string; reason: string; url: string | null; fields: SecretField[]; single: boolean};
 
 export type PullRequest = {
 	number: number;
@@ -69,14 +80,27 @@ export type Thread = {
 	worktree: string | null;
 	cwd: string;
 	pr: PullRequest | null;
-	ctxUsed: number | null;
-	ctxMax: number | null;
 };
 
-// Loaded for the thread on screen only.
-export type ThreadDetail = {messages: Msg[]; approval: Approval | null; question: Question | null};
+// A message waiting behind the turn that is running: T3 holds it and sends it
+// when that turn ends. `id` is the message's own id.
+export type QueuedMessage = {id: string; text: string};
 
-export type UsageWindow = {label: string; usedPct: number; resetsAt: number | null};
+// Loaded for the thread on screen only. `context` is how many tokens of its
+// context window the agent has used, and the window's size where T3 knows it;
+// null until the agent has reported its use.
+export type ThreadDetail = {
+	messages: Msg[];
+	approval: Approval | null;
+	question: Question | null;
+	secret: SecretRequest | null;
+	queued: QueuedMessage[];
+	context: {used: number; max: number | null} | null;
+};
+
+// `model` names the model family a window is for ("Fable"), or is null for a
+// window that counts every model.
+export type UsageWindow = {label: string; usedPct: number; resetsAt: number | null; model: string | null};
 export type Usage = {provider: Provider; label: string; windows: UsageWindow[]}[];
 
 export type ModelChoice = {provider: Provider; providerInstanceId: string; id: string; name: string; efforts: string[]; effortOption: string | null};
@@ -101,7 +125,7 @@ export type NewThread = {projectId: string; model: ModelChoice; effort: string |
 export type AgentCommand = {name: string; description: string; hint: string | null};
 export type NewProject = {machineId: string; name: string; privateRepo: boolean};
 
-export type SearchHit = {threadId: string; before: string; match: string; after: string; more: number};
+export type SearchHit = {threadId: string; before: string; match: string; after: string};
 
 // A thread's own shell, or the terminal /feedback runs Claude Code's form in.
 export type TerminalKind = 'shell' | 'feedback';
@@ -128,9 +152,15 @@ export type Backend = {
 	snapshot: () => Snapshot;
 	subscribe: (onChange: () => void) => () => void;
 	openThread: (threadId: string) => void;
+	// Shows at once: in the conversation, or in the thread's queue while a turn
+	// is running. Rejects if T3 refuses it, and the message is taken back out.
 	send: (threadId: string, text: string) => Promise<void>;
+	// Takes every queued message back out of T3's queue, so none of them is sent.
+	cancelQueued: (threadId: string) => Promise<void>;
 	answerApproval: (threadId: string, requestId: string, decision: 'accept' | 'acceptForProject' | 'decline') => Promise<void>;
 	answerQuestion: (threadId: string, requestId: string, answers: Record<string, unknown>) => Promise<void>;
+	// The values for a secret request by field name, or null to decline it.
+	answerSecret: (threadId: string, request: SecretRequest, values: Record<string, string> | null) => Promise<void>;
 	interrupt: (threadId: string) => Promise<void>;
 	setShelved: (threadId: string, shelved: boolean) => Promise<void>;
 	setModel: (threadId: string, model: ModelChoice, effort: string | null) => Promise<void>;
@@ -151,7 +181,15 @@ export type Backend = {
 	fork: (threadId: string) => Promise<string>;
 	createThread: (t: NewThread) => Promise<string>;
 	createProject: (p: NewProject) => Promise<Project>;
+	// The machine's "No project" scratch folder, which T3 makes the first time
+	// it is asked for.
+	ensureScratch: (machineId: string) => Promise<Project>;
+	// Searches the messages of every connected machine's threads.
 	search: (query: string) => Promise<SearchHit[]>;
+	// A file an agent linked to, as a path on this Mac that can be opened: the
+	// file itself for a thread on this machine, otherwise a copy fetched through
+	// T3 from the machine the thread is on (`copiedFrom` names it).
+	localFile: (threadId: string, path: string) => Promise<{path: string; copiedFrom: string | null}>;
 	planImport: () => Promise<ImportPlan>;
 	applyImport: (plan: ImportPlan) => Promise<ImportResult>;
 	openTerminal: (threadId: string, kind: TerminalKind, cols: number, rows: number) => Promise<TerminalSession>;

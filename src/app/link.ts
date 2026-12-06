@@ -17,6 +17,13 @@ import {TOKENS_FILE, localToken, readTokens, runtimeOrigin} from '../t3/backend.
 
 type PeerLink = {environmentId: string; label: string; urls: string[]};
 
+// Whether the machine at `url` takes this login: it hands out a connection
+// ticket for it. Any other answer, or none, means no.
+const accepts = async (url: string, token: string): Promise<boolean> => {
+	const res = await fetch(`${url}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}, signal: AbortSignal.timeout(10_000)});
+	return res.ok;
+};
+
 export const link = async () => {
 	const origin = runtimeOrigin();
 	const token = localToken();
@@ -44,6 +51,21 @@ export const link = async () => {
 		if (!url) {
 			console.log(`${l.label}: skipped, T3 has no address for it`);
 			failures++;
+			continue;
+		}
+		// A machine whose saved login still works keeps it, so running this
+		// again after linking a new machine issues a login there only.
+		const saved = tokens[l.environmentId];
+		let works: boolean;
+		try {
+			works = !!saved && (await accepts(url, saved.token));
+		} catch (error) {
+			console.log(`${l.label}: unreachable, ${(error as Error).message}`);
+			failures++;
+			continue;
+		}
+		if (works) {
+			console.log(`${l.label}: already linked`);
 			continue;
 		}
 		const sshHost = new URL(url).hostname.split('.')[0]!;

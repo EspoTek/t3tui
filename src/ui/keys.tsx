@@ -9,44 +9,133 @@ import type {Key} from 'ink';
 //   0 workspace / scene   5 inline prompt or focused terminal   10 popup
 
 export type Handler = (input: string, key: Key) => void;
+// The priority popups register at.
+export const POPUP = 10;
+// What a handler does with pasted text. Without one, the text arrives as if
+// typed on one line.
+export type PasteHandler = (text: string) => void;
 
-type Bus = {register: (h: Handler, priority: number, ctrlC: boolean) => () => void};
+type Entry = {h: Handler; priority: number; seq: number; ctrlC: boolean; paste: PasteHandler | null};
+type Bus = {
+	register: (h: Handler, priority: number, ctrlC: boolean, paste: PasteHandler | null) => () => void;
+	// What Ctrl+C does when the handler on top doesn't take it for itself.
+	onInterrupt: (fn: () => void) => () => void;
+	// Offered t3tui's own shortcuts before a popup sees them; returns whether it used the key.
+	onChord: (fn: Handled) => () => void;
+};
+type Handled = (input: string, key: Key) => boolean;
 
 export const KeyBusContext = createContext<Bus | null>(null);
 
+const NO_KEY: Key = {
+	upArrow: false,
+	downArrow: false,
+	leftArrow: false,
+	rightArrow: false,
+	pageDown: false,
+	pageUp: false,
+	home: false,
+	end: false,
+	return: false,
+	escape: false,
+	ctrl: false,
+	shift: false,
+	tab: false,
+	backspace: false,
+	delete: false,
+	meta: false,
+	super: false,
+	hyper: false,
+	capsLock: false,
+	numLock: false,
+};
+
 export const createBus = () => {
-	const entries: {h: Handler; priority: number; seq: number; ctrlC: boolean}[] = [];
+	const entries: Entry[] = [];
 	let seq = 0;
+	let interrupt: (() => void) | null = null;
+	let chord: Handled | null = null;
 	const bus: Bus = {
-		register: (h, priority, ctrlC) => {
-			const entry = {h, priority, seq: seq++, ctrlC};
+		register: (h, priority, ctrlC, paste) => {
+			const entry = {h, priority, seq: seq++, ctrlC, paste};
 			entries.push(entry);
 			return () => {
 				const i = entries.indexOf(entry);
 				if (i !== -1) entries.splice(i, 1);
 			};
 		},
+		onInterrupt: fn => {
+			interrupt = fn;
+			return () => {
+				if (interrupt === fn) interrupt = null;
+			};
+		},
+		onChord: fn => {
+			chord = fn;
+			return () => {
+				if (chord === fn) chord = null;
+			};
+		},
 	};
-	// Ctrl+C quits t3tui wherever you are, except in a handler that takes it
-	// for itself (the terminal pane, which passes it to the shell).
+	const top = () => {
+		let best: Entry | undefined;
+		for (const e of entries) if (!best || e.priority > best.priority || (e.priority === best.priority && e.seq > best.seq)) best = e;
+		return best;
+	};
+	// Ctrl+C goes to the workspace (which asks for a second press before
+	// quitting) wherever you are, except in a handler that takes it for itself:
+	// the terminal pane, which passes it to the shell. `quit` is for when there
+	// is no workspace to ask (the window is too small to draw one).
 	const dispatch = (input: string, key: Key, quit: () => void) => {
-		let top: (typeof entries)[number] | undefined;
-		for (const e of entries) if (!top || e.priority > top.priority || (e.priority === top.priority && e.seq > top.seq)) top = e;
-		if (isCtrl(input, key, 'c') && !top?.ctrlC) return quit();
-		top?.h(input, key);
+		const t = top();
+		if (isCtrl(input, key, 'c') && !t?.ctrlC) return (interrupt ?? quit)();
+		// A shortcut means the same thing with a popup open as without one: the
+		// workspace is offered it first, and the popup gets what it leaves. (The
+		// prompts and the terminal pass shortcuts on themselves.)
+		if (t && t.priority >= POPUP && isChord(key) && chord?.(input, key)) return;
+		t?.h(input, key);
 	};
-	return {bus, dispatch};
+	// Pasted text arrives whole, however many lines it has.
+	const paste = (text: string) => {
+		const t = top();
+		if (!t) return;
+		if (t.paste) return t.paste(text);
+		t.h(text.replace(/\s*[\r\n]+\s*/g, ' '), NO_KEY);
+	};
+	return {bus, dispatch, paste};
 };
 
-export const useKeys = (handler: Handler, priority = 0, active = true, ctrlC = false) => {
+const useBus = () => {
 	const bus = useContext(KeyBusContext);
 	if (!bus) throw new Error('useKeys used outside the key bus provider');
+	return bus;
+};
+
+export const useKeys = (handler: Handler, priority = 0, active = true, ctrlC = false, onPaste?: PasteHandler) => {
+	const bus = useBus();
 	const ref = useRef(handler);
 	ref.current = handler;
+	const pasteRef = useRef(onPaste);
+	pasteRef.current = onPaste;
+	const pastes = onPaste !== undefined;
 	useEffect(() => {
 		if (!active) return;
-		return bus.register((i, k) => ref.current(i, k), priority, ctrlC);
-	}, [bus, active, priority, ctrlC]);
+		return bus.register((i, k) => ref.current(i, k), priority, ctrlC, pastes ? text => pasteRef.current?.(text) : null);
+	}, [bus, active, priority, ctrlC, pastes]);
+};
+
+export const useChords = (handler: Handled) => {
+	const bus = useBus();
+	const ref = useRef(handler);
+	ref.current = handler;
+	useEffect(() => bus.onChord((i, k) => ref.current(i, k)), [bus]);
+};
+
+export const useInterrupt = (handler: () => void) => {
+	const bus = useBus();
+	const ref = useRef(handler);
+	ref.current = handler;
+	useEffect(() => bus.onInterrupt(() => ref.current()), [bus]);
 };
 
 // A ticking counter for spinners and fake progress. Only runs while mounted.
@@ -61,3 +150,12 @@ export const useTick = (ms: number, running = true) => {
 };
 
 export const isCtrl = (input: string, key: Key, letter: string) => key.ctrl && input.toLowerCase() === letter;
+
+// t3tui's own shortcuts are ⌘ keys in the t3tui app, whose window sends ⌘ as
+// the "super" modifier and leaves ⌥ for editing (⌥← back a word, as in any
+// Mac text field). In Terminal.app and over SSH there is no ⌘ to be had, so
+// they are ⌥ (Meta) keys there.
+const DOCK = process.env['T3TUI_DOCK'] === '1';
+export const isChord = (key: Key) => key.super || (!DOCK && key.meta);
+// Two presses within this long count as a double press (Esc Esc, Ctrl+C twice).
+export const DOUBLE_PRESS_MS = 800;

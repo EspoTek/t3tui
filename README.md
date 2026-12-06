@@ -22,54 +22,101 @@ Start it from a terminal with `t3tui`, or double-click `~/Applications/t3tui.app
 
 ## Connecting other machines
 
-Run `t3tui link` to mint a 30-day login on each linked machine over `ssh` using that machine's own `t3` CLI. Tokens are saved in `~/.config/t3tui/tokens.json`, readable only by your user account. To revoke a login, run `t3 auth session list` and `t3 auth session revoke <id>` on that machine.
+Run `t3tui link` to mint a 30-day login on each linked machine over `ssh` using that machine's own `t3` CLI. Tokens are saved in `~/.config/t3tui/tokens.json`, readable only by your user account. Run it again after linking a new machine in T3: machines whose login still works are left as they are. To revoke a login, run `t3 auth session list` and `t3 auth session revoke <id>` on that machine.
 
 ## Shortcuts
 
-In Terminal.app and over SSH, use `⌥` in place of `⌘`.
+In the app's window, t3tui's own shortcuts are `⌘` keys. In Terminal.app (with "Use Option as Meta key" on) and over SSH, use `⌥` in place of `⌘`.
 
 | Key | Action |
 |---|---|
-| `⌘K` or `⌘F` | Find a thread (`/resume`): titles, projects and machines as you type, and message text from two letters on |
-| `⌘N` | Start a new thread |
+| `⌘F` | Open Search (also `/resume`): titles, projects and machines as you type, and message text on every connected machine from two letters on. With `⌥` as the modifier, `⌥F` opens Search only while the input is empty (see below) |
+| `⌘1` to `⌘9` | Open the first to ninth row of the thread list, whether or not the list is showing; each of those rows shows its number at its left edge |
+| `⌘N` | Open a new new-thread screen (`/new`); one you had typed in stays in Needs attention as a draft |
+| `⌘P` | Pick the project for a new thread |
+| `⌘W` | On the new-thread screen, switch between a new worktree and the project folder |
+| `⌘M` | Switch model and effort (`/model`) |
 | `←` on empty input | Focus the thread list (`→` comes back) |
-| `Shift ↑` / `Shift ↓` | Previous or next thread |
-| `⌘S` | Shelve or unshelve the current thread |
-| `⌘B` | Focus the thread list, or hide it when it is focused |
+| `Shift ↑` / `Shift ↓` | Previous or next row of the thread list: New Thread drafts, then threads. It stops at the first and last rows |
+| `⌘K` | Kick the current thread, or bring it back (`/kick`, `/unkick`) |
+| `⌘S` | Settle the current thread, or unsettle it (`/settle`, `/unsettle`) |
+| `⌘B` | Show or hide the thread list (the keys stay where they were) |
 | `⌘T` | Show and focus the terminal, or hide it when focused (the shell keeps running) |
-| `⌘P` | Switch model (`/model`) |
 | `⌘U` | Show usage for every agent |
-| `⌘O` | Show or fold full tool output |
-| `Shift Tab` | Next mode: auto, manual, accept edits, plan, bypass permissions |
+| `Ctrl O` or `⌘O` | Show or fold full tool output |
+| `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |
 | `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
 | `?` on empty input | Show shortcuts under the input |
-| `Esc` | Interrupt the agent (in a permission prompt, answers No) |
-| `Esc Esc` | Rewind to an earlier message, or clear what you typed |
-| `↑` on empty input | Recall your last message |
-| `Ctrl Z` | Restore deleted text (kept in memory only, never saved to disk) |
-| `\` then `Enter` | Insert a new line |
+| `Esc` | Interrupt the agent (in a permission prompt, answers No; in a secret prompt, declines) |
+| `Esc Esc` | Clear what you typed (the first Esc says so), or on an empty input rewind to an earlier message |
+| `↑` on the first line | Take queued messages back into the input, otherwise recall an earlier message (`↓` returns to what you were typing) |
+| `Ctrl Z` or `Ctrl _` | Undo |
+| `Shift Enter` | Insert a new line (`⌥ Enter` in Terminal.app; `\` then `Enter` works everywhere) |
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
+| Click a link | Open a file or web link in the conversation (see [Links](#links)) |
+| Drag | Select text in the conversation, the terminal or the input, and copy it when you let go (see [Selecting and copying](#selecting-and-copying)) |
+| `⌘C` | Copy the selection again |
 | `PgUp` / `PgDn` | Scroll the conversation |
 
-The mouse wheel is captured, so selecting text needs `Shift`-drag in the app and `Fn`-drag in Terminal.app.
+Dragging the mouse selects and copies text; see [Selecting and copying](#selecting-and-copying).
 
-`Ctrl C` quits t3tui, except in the terminal pane, where it goes to the shell.
+Typing in the input works like Claude Code and a standard macOS text field: `⌥←` and `⌥→` move by a word, `⌥⌫` deletes a word, `Ctrl A` and `Ctrl E` jump to the start and end of the line, `Ctrl K` and `Ctrl U` delete to the end or start of the line, `Ctrl W` deletes the previous word, and `Ctrl Y` puts back whatever was last deleted with those keys. When a message spans several lines, `↑` and `↓` move between lines first and recall earlier messages only after the cursor reaches the top or bottom. In the app's own window, `⌘←` and `⌘→` move to the ends of the line, `⌘⌫` deletes to the start of the line, `⌘Z` undoes, and `Shift Enter` inserts a new line; in Terminal.app and over SSH, press `⌥ Enter` or type a backslash (`\`) before Enter to start a new line.
+
+Pasting inserts the text as one block and never sends the message on its own. If a paste is longer than 800 characters or spans more than 2 lines, the input collapses it to a placeholder such as `[Pasted text #1 +12 lines]` while still sending the full text when you submit.
+
+A message sent while the agent is still working waits in T3's queue and appears in grey after the conversation, marked `Queued`. T3 sends it once the current turn finishes, or you can press `↑` to bring queued messages back into the input to edit them.
+
+When an agent asks T3 for a secret such as an API token, t3tui shows the prompt in place of the input. What you type or paste is drawn as dots, sent straight to T3 (which keeps it out of the conversation), and never stored locally or added to input history. Press `Enter` to send it or `Esc` to decline.
+
+Pressing `Ctrl C` clears any text in the input and asks for a second press; pressing it again within a second quits t3tui, and `Ctrl D` on an empty input does the same. Quitting closes only the client and leaves any running agents working in T3, and inside the terminal pane `Ctrl C` goes straight to the shell.
+
+In Terminal.app and over SSH, `⌥←` sends the same key sequence as `⌥B` and `⌥→` sends the same sequence as `⌥F`, so while there is text in the input they move by a word instead of running app shortcuts. When the input is empty, `⌥B` toggles the thread list and `⌥F` opens Search.
+
+t3tui opens on the new-thread screen, and `⌘N` or `/new` opens a new one: a question above the input, and under the input the project, working folder, model, effort and permission mode the thread will use. `⌘P` picks the project (a repo, **No project** for T3's scratch folder on any connected machine, or **New project…**, which is made on this Mac), `⌘W` switches between a new worktree and the project folder (unavailable for **No project**, since the scratch folder is not a git repository), `⌘M` changes the model and effort, and `Shift Tab` changes the permission mode, which is named and coloured as it is on the mode line. A new thread starts with the model, effort and mode of the thread you were in, or of the one you worked in last, and nothing is created in T3 until you send the first message.
+
+If you move to another thread (or press `⌘N` again) after typing on the new-thread screen, what you typed is kept as a draft called **New Thread** at the top of **Needs attention**, along with the project, folder, model, effort and mode you had chosen. Selecting it brings the screen back as you left it, sending it creates the thread and removes the draft, and you can keep several. A new-thread screen you typed nothing in is not kept. Drafts live in memory like everything else you type and don't send, so they are gone when you quit t3tui. In the app's window, `⌘W` and `⌘M` no longer close or minimise it, though `⌘Q` still quits.
+
+Each shortcut works the same way wherever you press it, even while a dialog is open, and pressing a dialog's shortcut again closes it.
+
+What you send is saved to `~/.config/t3tui/history.jsonl` (readable only by you), as Claude Code saves its history, so `↑` recalls it after a restart. History is kept per project, and a thread also recalls its own earlier messages from T3. What you type and don't send is never written to disk, but it is kept in memory until you quit: if `↑`, `Esc Esc` or `Ctrl C` removes it from the input, `↓` or `Ctrl Z` brings it straight back, and later `↑` finds it again as the newest entry.
 
 `/feedback` (in a Claude thread) opens Claude Code's own feedback form in a new terminal on the thread's machine, which sends your report and the real transcript to Anthropic under that machine's Claude login. It runs `claude --resume <session> --fork-session`, so the thread's session stays untouched (Claude Code may ask whether you trust the folder first). Press `Ctrl C` twice when you're done to leave Claude Code and close the terminal.
 
-Starting a new thread (`⌘N`) asks where it runs: a repo, **No project** (T3's scratch area) or **New project…**, in a new worktree or the project folder (`Tab` switches). It starts with the current thread's model and effort, which `/model` and `/effort` change before you send; the thread itself is created when you send its first message.
-
 Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a worktree thread, whereas in a thread working in the project folder it moves only the conversation back because T3 only restores files in worktrees.
 
-## Sidebar and shelving
+## Selecting and copying
 
-The sidebar pins **Needs attention** at the top and stacks **Shelved**, **Working** and **Settled** at the bottom; **Settled** shows only a count until you move into it. Hiding the sidebar with `⌘B` leaves a `● N need attention` badge in the bottom-right corner whenever threads are waiting.
+Drag the mouse over text to select it. The selection stays inside the pane the drag started in (the conversation, the terminal pane or the input), runs from where you pressed to where you let go and takes whole rows in between, as in any text view. Letting go copies it to the clipboard and says so under the conversation; `⌘C` copies it again, and `Esc` or a click anywhere clears it. A press and release without moving is a click, so links still open.
 
-Shelving (`⌘S` or `/shelve`) moves a thread to **Shelved** until you send something in it—a message, an approval or an answer. Reading a shelved thread does not unshelve it, and shelving does not stop the agent from working.
+What is copied is the text itself. The thread list beside it, the bullets and gutters at the left, and the padding at the ends of lines are left out, and a paragraph that was wrapped to fit the pane is copied as one line. A selection in the conversation stays on its text when the conversation scrolls. Dragging past the edge of the pane does not scroll it, so to copy more than a screenful, do it in parts.
+
+On this Mac the text goes to the clipboard through `pbcopy`. When t3tui runs on another machine over SSH, it is sent to your terminal as an OSC 52 sequence, which puts it on the clipboard of the machine you are sitting at; Alacritty (and so the t3tui app) accepts that, and Terminal.app does not.
+
+The terminal's own selection is still there with a modifier: `Shift`-drag in the app and `Fn`-drag in Terminal.app. It knows nothing about t3tui's panes, so it takes whole screen rows with the thread list in them, and it disappears as soon as t3tui redraws one of those rows (a spinner is enough). In the app it is copied when you let go, because `⌘C` there belongs to t3tui.
+
+## Sidebar, kicking and settling
+
+The sidebar runs the full height of the window on the left, and the statusline and mode line sit under the conversation beside it. **Needs attention** is pinned at the top (starting with any New Thread drafts), and **Kicked**, **Working** and **Settled** are stacked at the bottom. The first nine rows show a grey number at their left edge, and `⌘1` to `⌘9` open the row with that number. The row that is open is marked by colour alone: a grey band behind it, with its number and title in the accent colour (with the list focused by `←`, it is drawn in reverse instead). Settled's threads have numbers only while Settled is open, and a number with no row does nothing. Moving with `Shift ↑` and `Shift ↓` stops at the first and last rows, so Settled is never opened by coming round from the top.
+
+A thread is under **Working** while its agent is busy or waiting on work it started, such as a subagent or a background command, just as T3 shows it. t3tui adds one case that T3's own sidebar doesn't cover: a thread that delegated a task to another machine stays under Working until that delegate has finished. T3 records the link only on the delegate, so its own sidebar shows the parent as finished while the work is still running. This needs the delegate's machine to be connected in t3tui; if it isn't, the parent is shown as T3 reports it. **Settled** shows only a count until you move into it with `Shift ↑` or `Shift ↓`. A settled thread that is open some other way, because you settled it while it was on screen or opened it from Search, is brought out on its own: Settled stays shut and shows that one thread under its heading, numbered as the last row, until you move to another thread. It is still settled. A thread keeps its place in its section and moves only when it enters another, going to the top of the new section. Hiding the sidebar with `⌘B` leaves a `● N need attention` badge in the bottom-right corner whenever threads are waiting.
+
+Kicking (`⌘K` or `/kick`) moves a thread to **Kicked** until you send something in it—a message, an approval or an answer. Reading a kicked thread does not bring it back, and kicking does not stop the agent from working. On the search screen, `⌘K` and `⌘S` act on the highlighted thread, and with the thread list focused, `s` settles too.
+
+## Search
+
+Search is a full screen in place of the conversation, opened with `⌘F` or with `/resume`. Typing filters threads by title, project and machine at once, and from two letters on T3 on every connected machine also searches message text; those matches are listed under **In messages** with the words around the match. With nothing typed it lists every thread by section. `↑` and `↓` choose, `Enter` opens, and `Esc` goes back to what you had open.
+
+## Links
+
+T3 tells its agents to link the files they mention by absolute path, as in `[index.html](/Users/you/project/index.html)`, with a line number after a colon where they mean one. In the conversation those links, and links to `http` and `https` addresses, are underlined in the accent colour, and clicking one opens it: a web link in your browser, and a file with macOS `open`, in whatever app owns its type (the line number is dropped). When the thread is on another machine, t3tui fetches the file from that machine through T3 and opens a copy kept in this Mac's temporary folder, so edits to the copy don't reach the original. The copy is treated as a download from somewhere untrusted: it goes into a new folder of its own under its file name alone, it is not executable, and it carries macOS's quarantine mark, so a script or app that an agent on another machine links to is stopped by Gatekeeper instead of being run by the click. A file that isn't there is reported under the conversation. Other links (relative paths, `t3-thread://` links to other threads) are underlined without the accent colour and can't be clicked.
+
+## Keywords
+
+In a Claude thread the input colours the words that change how Claude Code runs the turn, as Claude Code's own input does: `ultrathink` (deeper reasoning) in a rainbow and `ultracode` (a multi-agent workflow) in violet. They keep their colours in the message once it is sent. As in Claude Code, a word inside quotes, backticks or brackets, part of a path or a hyphenated word such as `ultra-think`, or in a message that starts with `/`, is not a keyword and stays plain. Threads run by other agents don't act on these words, so nothing is coloured there.
 
 ## Statusline
 
-If `~/.claude/statusline.sh` exists, t3tui runs it and displays its first two lines, feeding it usage for the current thread's agent only. Press `⌘U` to view usage across every agent.
+If `~/.claude/statusline.sh` exists, t3tui runs it and displays its first two lines under the conversation, feeding it what Claude Code would: the model and effort, the folder, repo and worktree, the thread's title as the session name, how much of the context window the thread's agent has used (once it has answered at least once), and usage for the current thread's agent only. A usage window T3 doesn't report for that agent, such as the 5-hour one when T3 only has weekly figures, is left out. The statusline stays on screen under dialogs, permission prompts and the new-thread screen. When the second line is too long for the space beside the thread list, t3tui shortens the thread's title so the context and usage figures after it stay visible. When the thread's model (such as Fable) has its own weekly limit, t3tui adds it at the end of the script's second line, as in `7d Fable ▓░░░░░░░░░ 14%`. Press `⌘U` to view usage across every agent.
 
 ## Development and testing
 
@@ -86,11 +133,11 @@ To capture scripted terminal screenshots as text, HTML and PNG, run `scripts/sho
 
 ```sh
 npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/run \
-  --steps "wait:1500 snap:start key:meta+k wait:300 snap:resume" \
+  --steps "wait:1500 snap:start key:meta+f wait:300 snap:search" \
   -- t3tui
 ```
 
-Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
+Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. A `click:<col>,<row>` step presses the left mouse button on a cell; set `T3TUI_OPEN` to a script of your own so that clicking a link in a test run doesn't open anything on your desktop. A `drag:<col>,<row>-<col>,<row>` step drags between two cells; set `T3TUI_COPY` to a script that reads its standard input so that a test run leaves your clipboard alone. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
 
 ## Not done yet
 

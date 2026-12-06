@@ -1,15 +1,18 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 
-// The mouse wheel. t3tui draws on the terminal's alternate screen, where
-// Terminal.app and Alacritty turn the wheel into ↑/↓ key presses unless the
-// program asks for mouse reports, and those fake arrows would scroll through
-// your old prompts in the input box. So t3tui turns mouse reporting on (SGR
-// encoding) and takes the reports out of stdin before Ink reads it; the wheel
-// then arrives here as its own event, with the cell it happened over.
+// The mouse: the wheel, clicks and drags. t3tui draws on the terminal's
+// alternate screen, where Terminal.app and Alacritty turn the wheel into ↑/↓
+// key presses unless the program asks for mouse reports, and those fake arrows
+// would scroll through your old prompts in the input box. So t3tui turns mouse
+// reporting on (SGR encoding, with movement reported while a button is held)
+// and takes the reports out of stdin before Ink reads it. The wheel then
+// arrives here as its own event with the cell it happened over, and so do the
+// left button going down, moving while held and coming up, which the
+// workspace reads as a click on a link or a drag that selects text.
 //
-// While reporting is on, the terminal no longer selects text on a plain drag:
-// hold Shift (Alacritty and the Dock app) or Fn (Terminal.app) while dragging.
+// While reporting is on, the terminal's own selection needs a modifier: hold
+// Shift (Alacritty and the Dock app) or Fn (Terminal.app) while dragging.
 
 export type Wheel = {
 	// -1 is up (back towards older lines), 1 is down.
@@ -24,15 +27,28 @@ export type Wheel = {
 // moves three lines, as its native scrolling does.
 export const WHEEL_LINES = 3;
 
-export const ENABLE_MOUSE ='\u001b[?1000h\u001b[?1006h';
-export const DISABLE_MOUSE = '\u001b[?1000l\u001b[?1006l';
+// 1002 reports presses, releases and movement while a button is held; 1006 is
+// the SGR encoding, which has no limit on the column.
+export const ENABLE_MOUSE = '\u001b[?1002h\u001b[?1006h';
+export const DISABLE_MOUSE = '\u001b[?1002l\u001b[?1006l';
 
-const wheel = new EventEmitter<{wheel: [Wheel]}>();
+// What the left button did, on the cell it happened over (counted as Wheel's
+// are): went down, moved to another cell while held, or came up.
+export type Button = {type: 'press' | 'drag' | 'release'; x: number; y: number};
+
+const events = new EventEmitter<{wheel: [Wheel]; button: [Button]}>();
 
 export const onWheel = (fn: (w: Wheel) => void) => {
-	wheel.on('wheel', fn);
+	events.on('wheel', fn);
 	return () => {
-		wheel.off('wheel', fn);
+		events.off('wheel', fn);
+	};
+};
+
+export const onButton = (fn: (button: Button) => void) => {
+	events.on('button', fn);
+	return () => {
+		events.off('button', fn);
 	};
 };
 
@@ -45,10 +61,17 @@ const MODIFIERS = 4 | 8 | 16;
 const WHEEL_UP = 64;
 const WHEEL_DOWN = 65;
 
-const report = (button: number, column: number, row: number) => {
+const LEFT_BUTTON = 0;
+// Added to the button number of a report made by moving with the button held.
+const MOVED = 32;
+
+const report = (button: number, column: number, row: number, pressed: boolean) => {
 	const b = button & ~MODIFIERS;
-	if (b !== WHEEL_UP && b !== WHEEL_DOWN) return; // clicks: nothing uses them yet
-	wheel.emit('wheel', {delta: b === WHEEL_UP ? -1 : 1, x: column - 1, y: row - 1});
+	if (b === WHEEL_UP || b === WHEEL_DOWN) events.emit('wheel', {delta: b === WHEEL_UP ? -1 : 1, x: column - 1, y: row - 1});
+	// Only without a modifier: Shift+click and Shift+drag are the terminal's
+	// own, for its selection.
+	else if (button === LEFT_BUTTON) events.emit('button', {type: pressed ? 'press' : 'release', x: column - 1, y: row - 1});
+	else if (button === LEFT_BUTTON + MOVED) events.emit('button', {type: 'drag', x: column - 1, y: row - 1});
 };
 
 // A stand-in for process.stdin that Ink reads instead: the same keys, minus
@@ -65,8 +88,8 @@ export const mouseStdin = (source: NodeJS.ReadStream): NodeJS.ReadStream => {
 			held = partial[0];
 			text = text.slice(0, partial.index);
 		}
-		text = text.replace(REPORT, (_all, button: string, column: string, row: string) => {
-			report(Number(button), Number(column), Number(row));
+		text = text.replace(REPORT, (_all, button: string, column: string, row: string, state: string) => {
+			report(Number(button), Number(column), Number(row), state === 'M');
 			return '';
 		});
 		if (text) out.write(text);

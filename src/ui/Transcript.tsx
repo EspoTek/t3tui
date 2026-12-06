@@ -1,14 +1,22 @@
-import {useEffect, useRef, useState, type ReactNode} from 'react';
+import {memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {readFileSync} from 'node:fs';
 import {Box, Text, measureElement, type DOMElement} from 'ink';
+import stringWidth from 'string-width';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {Msg, Thread} from './model.ts';
-import {Tapir, tapirWidth} from './Tapir.tsx';
-import {Markdown} from './markdown.tsx';
+import {useTick} from './keys.tsx';
+import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
+import {markdownRows, wrapMarked} from './markdown.tsx';
+import {columnsOf, highlighted, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
+import {keywordColours} from './keywords.ts';
+import {expandRowTabs, expandTabs, type Row, type Span} from './rows.ts';
 import {shortPath, trunc, wrapText} from './ui.tsx';
 
-// The conversation, drawn the way Claude Code 2.1 draws it.
+// The conversation, drawn the way Claude Code 2.1 draws it. The whole thread
+// is laid out as a flat list of one-line rows (see rows.ts), and only the rows
+// inside the view are mounted, so a long thread costs no more to draw than a
+// short one.
 
 type Tool = Extract<Msg, {kind: 'tool'}>;
 type Diff = Extract<Msg, {kind: 'diff'}>;
@@ -36,38 +44,21 @@ const doneAt = (at: number) => {
 };
 
 // Bold numbers inside grey text, as in "Searched for 1 pattern, read 2 files".
-const Counted = ({text, color}: {text: string; color?: string}) => (
-	<>
-		{text.split(/(\d+)/).map((part, i) => (
-			<Text key={i} color={color} bold={i % 2 === 1}>
-				{part}
-			</Text>
-		))}
-	</>
-);
+const counted = (text: string, color?: string): Span[] =>
+	text
+		.split(/(\d+)/)
+		.map((part, i) => ({text: part, color, bold: i % 2 === 1}))
+		.filter(s => s.text);
 
-const Bullet = ({color, width, children}: {color?: string; width: number; children: ReactNode}) => (
-	<Box flexShrink={0} flexDirection="row" width={width}>
-		<Box width={2} flexShrink={0}>
-			<Text color={color}>{g.bullet}</Text>
-		</Box>
-		<Box width={width - 2} flexDirection="column">
-			{children}
-		</Box>
-	</Box>
-);
+// The ⏺ in a two-column gutter before the first row, and the gutter alone
+// before the rest. A block with no rows still shows its bullet.
+const bulleted = (color: string | undefined, rows: Row[]): Row[] =>
+	rows.length
+		? rows.map((r, i) => [...(i === 0 ? [{text: g.bullet, color, chrome: true}, {text: ' ', chrome: true}] : [{text: '  ', chrome: true}]), ...expandRowTabs(r)])
+		: [[{text: g.bullet, color, chrome: true}]];
 
 // "  ⎿  first line", then the rest indented under it.
-const Result = ({lines, width, color}: {lines: ReactNode[]; width: number; color?: string}) => (
-	<Box flexDirection="column" flexShrink={0} width={width}>
-		{lines.map((l, i) => (
-			<Text key={i} wrap="truncate-end">
-				<Text color={c.muted}>{i === 0 ? `  ${g.result}  ` : '     '}</Text>
-				<Text color={color}>{l}</Text>
-			</Text>
-		))}
-	</Box>
-);
+const result = (lines: Row[]): Row[] => lines.map((l, i) => [{text: i === 0 ? `  ${g.result}  ` : '     ', color: c.muted, chrome: true}, ...l]);
 
 // ---------------------------------------------------------------- tools
 
@@ -90,30 +81,27 @@ const summarise = (tools: Tool[]) => {
 	return text[0]!.toUpperCase() + text.slice(1);
 };
 
+const toolsRows = (tools: Tool[]): Row[] => [[], [{text: '  '}, ...counted(summarise(tools), c.muted)]];
+
 const FOLDED_LINES = 3;
 const toolColour = (status: Tool['status']) => (status === 'ok' ? c.ok : status === 'err' ? c.err : c.muted);
 
-const ToolView = ({m, width, expanded}: {m: Tool; width: number; expanded: boolean}) => {
+const toolRows = (m: Tool, width: number, expanded: boolean): Row[] => {
 	// A running call shows only its grey bullet, as in Claude Code (it may be
 	// waiting for your approval rather than running).
 	const out = m.status === 'run' ? [] : m.out;
 	const shown = expanded ? out : out.slice(0, FOLDED_LINES);
 	const more = out.length - shown.length;
-	return (
-		<Box flexShrink={0} marginTop={1} flexDirection="column">
-			<Bullet color={toolColour(m.status)} width={width}>
-				<Text wrap="truncate-end">
-					<Text bold>{m.name}</Text>
-					<Text>({trunc(m.arg, Math.max(12, width - m.name.length - 6))})</Text>
-				</Text>
-			</Bullet>
-			{shown.length ? <Result lines={[...shown, ...(more > 0 ? [<Text color={c.muted}>{copy.tools.more(more)}</Text>] : [])]} width={width} color={m.status === 'err' ? c.err : undefined} /> : null}
-		</Box>
-	);
+	const color = m.status === 'err' ? c.err : undefined;
+	return [
+		[],
+		...bulleted(toolColour(m.status), [[{text: m.name, bold: true}, {text: `(${trunc(m.arg, Math.max(12, width - m.name.length - 6))})`}]]),
+		...result([...shown.map(l => [{text: l, color}]), ...(more > 0 ? [[{text: copy.tools.more(more), color: c.muted}]] : [])]),
+	];
 };
 
 const FOLDED_DIFF = 20;
-const DiffView = ({m, width, expanded}: {m: Diff; width: number; expanded: boolean}) => {
+const diffRows = (m: Diff, width: number, expanded: boolean): Row[] => {
 	const summary =
 		m.added !== null && m.removed !== null
 			? `${copy.tools.added(m.added)}, ${copy.tools.removed(m.removed)}`
@@ -123,132 +111,97 @@ const DiffView = ({m, width, expanded}: {m: Diff; width: number; expanded: boole
 	const shown = expanded ? m.lines : m.lines.slice(0, FOLDED_DIFF);
 	const more = m.lines.length - shown.length;
 	const lineWidth = width - 5;
-	return (
-		<Box flexShrink={0} marginTop={1} flexDirection="column">
-			<Bullet color={c.ok} width={width}>
-				<Text wrap="truncate-end">
-					<Text bold>{m.created ? 'Write' : 'Update'}</Text>
-					<Text>({m.file})</Text>
-				</Text>
-			</Bullet>
-			<Result lines={[<Counted text={summary} />]} width={width} />
-			{shown.map((l, i) => {
-				const num = l.n ? String(l.n).padStart(4) : '    ';
-				const body = trunc(l.t.replace(/\t/g, '    '), lineWidth - 6);
-				if (l.s === ' ')
-					return (
-						<Text key={i} wrap="truncate-end">
-							{'     '}
-							<Text dimColor>{`${num} `}</Text> {body}
-						</Text>
-					);
-				const [fg, bg] = l.s === '+' ? [c.diffAdd, c.diffAddBg] : [c.diffDel, c.diffDelBg];
-				return (
-					<Text key={i} wrap="truncate-end">
-						{'     '}
-						<Text color={fg} backgroundColor={bg}>{`${num} ${l.s}`}</Text>
-						<Text color={c.diffText} backgroundColor={bg}>
-							{body.padEnd(lineWidth - 6)}
-						</Text>
-					</Text>
-				);
-			})}
-			{more > 0 ? <Text color={c.muted}>{`     ${copy.tools.more(more)}`}</Text> : null}
-		</Box>
-	);
+	const lines = shown.map((l): Row => {
+		const num = l.n ? String(l.n).padStart(4) : '    ';
+		const body = trunc(l.t.replace(/\t/g, '    '), lineWidth - 6);
+		if (l.s === ' ') return [{text: '     '}, {text: `${num} `, dimColor: true}, {text: ` ${body}`}];
+		const [fg, bg] = l.s === '+' ? [c.diffAdd, c.diffAddBg] : [c.diffDel, c.diffDelBg];
+		return [{text: '     '}, {text: `${num} ${l.s}`, color: fg, backgroundColor: bg}, {text: body.padEnd(lineWidth - 6), color: c.diffText, backgroundColor: bg}];
+	});
+	return [
+		[],
+		...bulleted(c.ok, [[{text: m.created ? 'Write' : 'Update', bold: true}, {text: `(${m.file})`}]]),
+		...result([counted(summary)]),
+		...lines,
+		...(more > 0 ? [[{text: `     ${copy.tools.more(more)}`, color: c.muted}]] : []),
+	];
 };
 
 // ---------------------------------------------------------------- messages
 
-// Finished tool calls next to each other fold into one summary line unless
-// tool output is expanded (⌘O); a failed or running call is always shown.
-type Block = {kind: 'msg'; m: Msg} | {kind: 'tools'; id: string; tools: Tool[]};
-const blocksOf = (messages: Msg[], expanded: boolean): Block[] => {
-	const out: Block[] = [];
-	for (const m of messages) {
-		const foldable = !expanded && m.kind === 'tool' && m.status === 'ok';
-		const last = out.at(-1);
-		if (foldable && last?.kind === 'tools') last.tools.push(m);
-		else if (foldable) out.push({kind: 'tools', id: m.id, tools: [m]});
-		else out.push({kind: 'msg', m});
-	}
-	return out;
-};
-
-export const MessageView = ({m, width, expanded}: {m: Msg; width: number; expanded: boolean}) => {
-	switch (m.kind) {
-		case 'user': {
-			// Your message on a grey band across the whole width.
-			const lines = wrapText(m.text, width - 2);
-			return (
-				<Box flexShrink={0} marginTop={1} width={width} flexDirection="column">
-					{lines.map((l, i) => (
-						<Text key={i}>
-							<Text color={c.muted} backgroundColor={c.userBg}>
-								{i === 0 ? `${g.prompt} ` : '  '}
-							</Text>
-							<Text color={c.userText} backgroundColor={c.userBg}>
-								{l.padEnd(width - 2)}
-							</Text>
-						</Text>
-					))}
-				</Box>
-			);
+// A message of yours on a grey band across the whole width. Tabs become
+// spaces first, so the band is padded to the width they really take. In a
+// Claude thread (`keywords`) the words that change how a turn runs keep the
+// colours they had in the input (see keywords.ts).
+const bandRows = (text: string, width: number, color: string, keywords: boolean): Row[] => {
+	const shown = expandTabs(text);
+	const colours = keywords ? keywordColours(shown) : new Array<string | undefined>(shown.length).fill(undefined);
+	return wrapMarked(shown, colours, width - 2).map((l, i): Row => {
+		const row: Row = [{text: i === 0 ? `${g.prompt} ` : '  ', color: c.muted, backgroundColor: c.userBg, chrome: true}];
+		const padded = l.text.padEnd(width - 2);
+		for (let at = 0; at < padded.length; ) {
+			let end = at + 1;
+			while (end < padded.length && l.mark[end] === l.mark[at]) end++;
+			row.push({text: padded.slice(at, end), color: l.mark[at] ?? color, backgroundColor: c.userBg});
+			at = end;
 		}
+		if (l.wrap !== undefined) row[row.length - 1] = {...row.at(-1)!, wrap: l.wrap};
+		return row;
+	});
+};
+
+// Every block but an interruption starts with a blank row.
+const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean): Row[] => {
+	switch (m.kind) {
+		case 'user':
+			return [[], ...bandRows(m.text, width, c.userText, keywords)];
+		case 'queued':
+			// Waiting for the running turn to end, as Claude Code draws it: the
+			// band of your other messages with the text in grey, and a line
+			// under it that says so.
+			return [[], ...bandRows(m.text, width, c.muted, keywords), ...result([[{text: copy.queued, color: c.muted}]])];
 		case 'assistant':
-			return (
-				<Box flexShrink={0} marginTop={1}>
-					<Bullet color={c.bullet} width={width}>
-						<Markdown text={m.text} width={width - 2} />
-					</Bullet>
-				</Box>
-			);
+			return [[], ...bulleted(c.bullet, markdownRows(m.text, width - 2))];
 		case 'tool':
-			return <ToolView m={m} width={width} expanded={expanded} />;
+			return toolRows(m, width, expanded);
 		case 'diff':
-			return <DiffView m={m} width={width} expanded={expanded} />;
+			return diffRows(m, width, expanded);
 		case 'error':
-			return (
-				<Box flexShrink={0} marginTop={1}>
-					<Bullet color={c.err} width={width}>
-						{wrapText(m.text, width - 2).map((l, i) => (
-							<Text key={i} color={c.err}>
-								{l}
-							</Text>
-						))}
-					</Bullet>
-				</Box>
-			);
+			return [[], ...bulleted(c.err, wrapText(m.text, width - 2).map(l => [{text: l, color: c.err}]))];
 		case 'interrupted':
-			return <Result lines={[copy.interrupted]} width={width} color={c.err} />;
+			// Straight under the call it stopped.
+			return result([[{text: copy.interrupted, color: c.err}]]);
 		case 'turn':
-			return (
-				<Box flexShrink={0} marginTop={1}>
-					<Text color={c.muted}>{`${g.done} ${copy.turn(verbFor(m.id.replace(/^turn-/, ''))[1], duration(m.seconds), doneAt(m.at))}`}</Text>
-				</Box>
-			);
+			return [[], ...wrapText(`${g.done} ${copy.turn(verbFor(m.id.replace(/^turn-/, ''))[1], duration(m.seconds), doneAt(m.at))}`, width).map(l => [{text: l, color: c.muted}])];
 	}
 };
 
-const ToolsLine = ({tools}: {tools: Tool[]}) => (
-	<Box flexShrink={0} marginTop={1}>
-		<Text wrap="truncate-end">
-			{'  '}
-			<Counted text={summarise(tools)} color={c.muted} />
-		</Text>
-	</Box>
-);
+// Rows are kept per message for the width, fold state and day they were built
+// for (the day because a turn's finishing time is written differently once it
+// is no longer today). A message object keeps its identity while its content
+// is unchanged, so a thread that grows by one message builds rows for that
+// message only. A folded run of tools is kept under its first call, together
+// with the calls it was built from.
+type Key = {width: number; expanded: boolean; day: string; keywords: boolean};
+const sameKey = (a: Key, b: Key) => a.width === b.width && a.expanded === b.expanded && a.day === b.day && a.keywords === b.keywords;
+const messageCache = new WeakMap<Msg, Key & {rows: Row[]}>();
+const runCache = new WeakMap<Tool, Key & {tools: Tool[]; rows: Row[]}>();
 
-// While the agent works: Claude Code's growing star, a verb, and the time so far.
-export const WorkingLine = ({seed, seconds, tick}: {seed: string; seconds: number; tick: number}) => (
-	<Box flexShrink={0} marginTop={1}>
-		<Text>
-			<Text color={c.claude}>{g.star[tick % g.star.length]}</Text>
-			<Text color={c.shimmer}>{` ${copy.working(verbFor(seed)[0])}`}</Text>
-			<Text color={c.muted}>{` (${duration(seconds)})`}</Text>
-		</Text>
-	</Box>
-);
+const cachedMessage = (m: Msg, key: Key): Row[] => {
+	const hit = messageCache.get(m);
+	if (hit && sameKey(hit, key)) return hit.rows;
+	const rows = messageRows(m, key.width, key.expanded, key.keywords);
+	messageCache.set(m, {...key, rows});
+	return rows;
+};
+
+const cachedRun = (tools: Tool[], key: Key): Row[] => {
+	const hit = runCache.get(tools[0]!);
+	if (hit && sameKey(hit, key) && hit.tools.length === tools.length && hit.tools.every((t, i) => t === tools[i])) return hit.rows;
+	const rows = toolsRows(tools);
+	runCache.set(tools[0]!, {...key, tools, rows});
+	return rows;
+};
 
 // ---------------------------------------------------------------- header
 
@@ -257,39 +210,137 @@ export const WorkingLine = ({seed, seconds, tick}: {seed: string; seconds: numbe
 // working folder). It scrolls away with the conversation.
 const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {version: string}).version;
 
-export const Header = ({thread, width}: {thread: Thread; width: number}) => {
-	const textW = Math.max(10, width - tapirWidth - 2);
-	const model = thread.model + (thread.effort ? ` with ${thread.effort} effort` : '');
+// The tapir as Tapir.tsx draws it: each cell shows two pixels stacked, the
+// upper one as the colour of a ▀ and the lower one as the cell's background,
+// so the 17-pixel-tall tapir takes nine rows. Transparent pixels paint
+// nothing. Neighbouring cells of one colour share a span.
+const pixel = (p: string | undefined) => (p && p !== '.' ? TAPIR_PALETTE[p] : undefined);
+const TAPIR_WIDTH = TAPIR_PIXELS[0]!.length;
+const TAPIR: Row[] = [];
+for (let y = 0; y < TAPIR_PIXELS.length; y += 2) {
+	const top = TAPIR_PIXELS[y]!;
+	const bottom = TAPIR_PIXELS[y + 1] ?? '';
+	const row: Row = [];
+	for (let x = 0; x < top.length; x++) {
+		const up = pixel(top[x]);
+		const down = pixel(bottom[x]);
+		const cell: Span = up && down ? (up === down ? {text: '█', color: up} : {text: '▀', color: up, backgroundColor: down}) : up ? {text: '▀', color: up} : down ? {text: '▄', color: down} : {text: ' '};
+		const last = row.at(-1);
+		if (last && last.color === cell.color && last.backgroundColor === cell.backgroundColor) last.text += cell.text;
+		else row.push(cell);
+	}
+	TAPIR.push(row);
+}
+
+type HeaderFields = Pick<Thread, 'model' | 'effort' | 'machineName' | 'cwd'>;
+// The header's fields, and the agent the thread talks to: only Claude reads
+// the keywords that are coloured in your messages.
+type ThreadFields = HeaderFields & Pick<Thread, 'provider'>;
+
+const headerRows = (h: HeaderFields, width: number): Row[] => {
+	const textW = Math.max(10, width - TAPIR_WIDTH - 2);
+	const model = h.model + (h.effort ? ` with ${h.effort} effort` : '');
+	const lines: Row[] = [
+		[{text: 't3tui', bold: true}, {text: ` v${VERSION}`, color: c.muted}],
+		[{text: trunc(`${model} ${g.dot} ${h.machineName}`, textW), color: c.muted}],
+		[{text: shortPath(h.cwd, textW), color: c.muted}],
+	];
+	// The lines sit level with the middle of the tapir, two columns to its right.
+	const first = Math.floor((TAPIR.length - lines.length) / 2);
+	return TAPIR.map((r, y) => {
+		const line = lines[y - first];
+		return line ? [...r, {text: '  '}, ...line] : r;
+	});
+};
+
+// ---------------------------------------------------------------- the whole thread
+
+// The header, then every message. Finished tool calls next to each other fold
+// into one summary line unless tool output is expanded (⌘O); a failed or
+// running call is always shown.
+export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string): Row[] => {
+	const out = headerRows(thread, width);
+	if (messages === null) {
+		out.push([], [{text: '  Loading…', color: c.muted}]);
+		return out;
+	}
+	const key = {width, expanded, day, keywords: thread.provider === 'claude'};
+	let run: Tool[] = [];
+	const endRun = () => {
+		if (run.length) for (const r of cachedRun(run, key)) out.push(r);
+		run = [];
+	};
+	for (const m of messages) {
+		if (!expanded && m.kind === 'tool' && m.status === 'ok') {
+			run.push(m);
+			continue;
+		}
+		endRun();
+		for (const r of cachedMessage(m, key)) out.push(r);
+	}
+	endRun();
+	return out;
+};
+
+// ---------------------------------------------------------------- the views
+
+// One terminal row. Rows are built once and kept, so a row that is still on
+// screen after a re-render is skipped by React altogether.
+const RowView = memo(({row}: {row: Row}) => (
+	<Text wrap="truncate-end">
+		{row.length
+			? row.map(({text, link: _link, chrome: _chrome, wrap: _wrap, ...style}, i) => (
+					<Text key={i} {...style}>
+						{text}
+					</Text>
+				))
+			: ' '}
+	</Text>
+));
+
+// While the agent works: Claude Code's growing star, a verb, and the time so
+// far. It keeps its own clock, so the conversation around it doesn't redraw
+// eight times a second.
+export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}) => {
+	const tick = useTick(120);
+	const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
 	return (
-		<Box flexDirection="row" flexShrink={0} width={width}>
-			<Box width={tapirWidth + 2} flexDirection="column">
-				<Tapir />
-			</Box>
-			<Box width={textW} flexDirection="column" justifyContent="center">
-				<Text wrap="truncate-end">
-					<Text bold>t3tui</Text>
-					<Text color={c.muted}> v{VERSION}</Text>
-				</Text>
-				<Text color={c.muted} wrap="truncate-end">
-					{trunc(`${model} ${g.dot} ${thread.machineName}`, textW)}
-				</Text>
-				<Text color={c.muted} wrap="truncate-end">
-					{shortPath(thread.cwd, textW)}
-				</Text>
-			</Box>
+		<Box flexShrink={0} marginTop={1}>
+			<Text>
+				<Text color={c.claude}>{g.star[tick % g.star.length]}</Text>
+				<Text color={c.shimmer}>{` ${copy.working(verbFor(seed)[0])}`}</Text>
+				<Text color={c.muted}>{` (${duration(seconds)})`}</Text>
+			</Text>
 		</Box>
 	);
 };
 
-// ---------------------------------------------------------------- the view
+// The header on its own, for a screen that has no conversation yet (a new
+// thread). In a conversation it is the first rows of the list.
+export const Header = ({thread, width}: {thread: Thread; width: number}) => (
+	<Box flexDirection="column" flexShrink={0} width={width}>
+		{headerRows(thread, width).map((row, i) => (
+			<RowView key={i} row={row} />
+		))}
+	</Box>
+);
 
 // A short conversation sits at the top, under the header, like Claude Code;
-// once it outgrows the view the newest lines stay at the bottom and older ones
-// are clipped off the top. The view takes whatever height the input and
-// dialogs below it leave, and measures it. Scrolled back, `scroll` is the row
-// of the conversation at the top of the view, counted from its first row, so
-// new lines arriving at the bottom don't move what you're reading; null
-// follows the newest lines. `onOverflow` reports how many rows don't fit.
+// once it outgrows the view the newest rows stay at the bottom and older ones
+// are cut off the top. The view takes whatever height the input and dialogs
+// below it leave, and measures it. Scrolled back, `scroll` is the row of the
+// conversation at the top of the view, counted from its first row, so new
+// rows arriving at the bottom don't move what you're reading; null follows the
+// newest rows. `onOverflow` reports how many rows don't fit. `children` (the
+// working line) are pinned under the rows, outside the scrolled part, where
+// Claude Code puts its spinner; while the conversation is short, blank rows
+// fill the gap between the two.
+//
+// `linkAt` is how a click finds what it landed on: the view keeps it pointing
+// at a function that takes a cell of the view (column and row from its top
+// left) and gives the target of the link drawn there, or null.
+export type LinkAt = (column: number, row: number) => string | null;
+
 export const Transcript = ({
 	thread,
 	messages,
@@ -297,6 +348,9 @@ export const Transcript = ({
 	scroll,
 	onOverflow,
 	expanded,
+	linkAt,
+	pane,
+	selected,
 	children,
 }: {
 	thread: Thread;
@@ -305,33 +359,67 @@ export const Transcript = ({
 	scroll: number | null;
 	onOverflow: (rows: number) => void;
 	expanded: boolean;
+	linkAt: {current: LinkAt};
+	// For selecting text with the mouse (see selection.ts): the view fills in
+	// `pane`, and draws `selected`, which counts rows from the conversation's first.
+	pane: {current: PaneHandle | null};
+	selected: Range | null;
 	children?: ReactNode;
 }) => {
-	const outer = useRef<DOMElement>(null);
-	const inner = useRef<DOMElement>(null);
-	const [size, setSize] = useState({view: 0, content: 0});
-	useEffect(() => {
-		if (!outer.current || !inner.current) return;
-		const view = measureElement(outer.current).height;
-		const content = measureElement(inner.current).height;
-		if (view !== size.view || content !== size.content) setSize({view, content});
+	const day = new Date().toDateString();
+	const {model, effort, machineName, cwd, provider} = thread;
+	const rows = useMemo(() => transcriptRows({model, effort, machineName, cwd, provider}, messages, width, expanded, day), [model, effort, machineName, cwd, provider, messages, width, expanded, day]);
+
+	const view = useRef<DOMElement>(null);
+	const [height, setHeight] = useState<number | null>(null);
+	// Measured after every render (it only reads the layout), so a resized
+	// terminal or a working line that appears is picked up straight away.
+	useLayoutEffect(() => {
+		if (!view.current) return;
+		const h = measureElement(view.current).height;
+		if (h !== height) setHeight(h);
 	});
-	const overflow = Math.max(0, size.content - size.view);
+	const overflow = height === null ? null : Math.max(0, rows.length - height);
+	// The parent passes a new function every render, so the latest one is
+	// kept aside and called only when the number changes.
+	const report = useRef(onOverflow);
+	report.current = onOverflow;
 	useEffect(() => {
-		onOverflow(overflow);
+		if (overflow !== null) report.current(overflow);
 	}, [overflow]);
-	const top = -(scroll === null ? overflow : Math.min(scroll, overflow));
+
+	const top = overflow === null ? 0 : scroll === null ? overflow : Math.max(0, Math.min(scroll, overflow));
+	const shown = height === null ? [] : rows.slice(top, top + height);
+	usePane(pane, {
+		rect: () => screenRect(view.current!),
+		top: () => top,
+		text: range =>
+			textOf(range, r => {
+				const row = rows[r];
+				return row && {parts: row.map(s => ({text: s.text, chrome: s.chrome})), join: row.at(-1)?.wrap ?? null};
+			}),
+	});
+	linkAt.current = (column, row) => {
+		let at = 0;
+		for (const span of shown[row] ?? []) {
+			at += stringWidth(span.text);
+			if (column < at) return span.link ?? null;
+		}
+		return null;
+	};
 	return (
-		<Box ref={outer} flexGrow={1} flexShrink={1} flexBasis={0} width={width} flexDirection="column" overflow="hidden">
-			<Box ref={inner} flexDirection="column" flexShrink={0} marginTop={top}>
-				<Header thread={thread} width={width} />
-				{messages === null ? (
-					<Text color={c.muted}>{'\n  Loading…'}</Text>
-				) : (
-					blocksOf(messages, expanded).map(b => (b.kind === 'tools' ? <ToolsLine key={b.id} tools={b.tools} /> : <MessageView key={b.m.id} m={b.m} width={width} expanded={expanded} />))
-				)}
-				{children}
+		<Box flexGrow={1} flexShrink={1} flexBasis={0} width={width} flexDirection="column">
+			<Box ref={view} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
+				{shown.map((row, i) => {
+					const columns = columnsOf(selected, top + i);
+					return <RowView key={top + i} row={columns ? highlighted(row, columns) : row} />;
+				})}
 			</Box>
+			{children ? (
+				<Box flexShrink={0} flexDirection="column">
+					{children}
+				</Box>
+			) : null}
 		</Box>
 	);
 };

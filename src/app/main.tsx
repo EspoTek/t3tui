@@ -5,7 +5,7 @@ import {appendFileSync, mkdirSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {useMemo} from 'react';
-import {Box, Text, render, useApp, useInput, useWindowSize, type Instance} from 'ink';
+import {Box, Text, render, useApp, useInput, usePaste, useWindowSize, type Instance} from 'ink';
 import {KeyBusContext, createBus} from '../ui/keys.tsx';
 import {BackendContext} from '../ui/backend.tsx';
 import {Workspace} from '../ui/Workspace.tsx';
@@ -32,9 +32,12 @@ the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
 
 const App = ({backend}: {backend: Backend}) => {
 	const {columns, rows} = useWindowSize();
-	const {bus, dispatch} = useMemo(createBus, []);
+	const {bus, dispatch, paste} = useMemo(createBus, []);
 	const {exit} = useApp();
 	useInput((input, key) => dispatch(input, key, exit));
+	// Asks the terminal to mark pasted text, so a paste arrives whole here and
+	// a line break inside it is never taken for Enter.
+	usePaste(paste);
 	if (columns < MIN_COLS || rows < MIN_ROWS) {
 		return (
 			<Box width={columns} height={rows} justifyContent="center" alignItems="center">

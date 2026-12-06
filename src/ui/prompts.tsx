@@ -2,8 +2,8 @@ import {useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {AgentCommand, Approval, Question} from './model.ts';
-import {useKeys} from './keys.tsx';
+import type {AgentCommand, Approval, Question, SecretRequest} from './model.ts';
+import {isCtrl, useKeys} from './keys.tsx';
 import {trunc, wrapText} from './ui.tsx';
 
 const INLINE = 5;
@@ -153,14 +153,106 @@ export const QuestionPrompt = ({
 	);
 };
 
+// T3 asking for a secret on the agent's behalf (an API token, a password). It
+// is typed here and sent straight to T3: it is drawn as dots, and it never
+// goes into the conversation, the input's history or anything t3tui keeps.
+// Esc declines, and the agent is told.
+const MASK = '•';
+export const SecretPrompt = ({
+	request,
+	width,
+	active,
+	onAnswer,
+	onOther,
+}: {
+	request: SecretRequest;
+	width: number;
+	active: boolean;
+	onAnswer: (values: Record<string, string> | null) => void;
+	onOther: (input: string, key: Key) => boolean;
+}) => {
+	const [values, setValues] = useState<string[]>(() => request.fields.map(() => ''));
+	const [at, setAt] = useState(0);
+	const n = request.fields.length;
+	const change = (fn: (v: string) => string) => setValues(vs => vs.map((v, i) => (i === at ? fn(v) : v)));
+	// A secret is one line, so line breaks around a pasted one are dropped.
+	const add = (text: string) => change(v => v + text.replace(/[\r\n]+/g, ''));
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (key.escape) return onAnswer(null);
+			if (key.tab || key.downArrow) return setAt(i => (i + 1) % n);
+			if (key.upArrow) return setAt(i => (i + n - 1) % n);
+			if (key.return) {
+				// Enter moves to the first field still empty, and saves once none is.
+				const empty = values.findIndex(v => !v);
+				if (empty !== -1) return setAt(empty);
+				return onAnswer(Object.fromEntries(request.fields.map((f, i) => [f.name, values[i]!])));
+			}
+			if (isCtrl(input, key, 'u') || (key.backspace && (key.meta || key.ctrl))) return change(() => '');
+			if (key.backspace) return change(v => v.slice(0, -1));
+			if (input && !key.ctrl && !key.meta && !key.super) add(input);
+		},
+		INLINE,
+		active,
+		false,
+		add,
+	);
+	const labelW = n > 1 ? Math.max(...request.fields.map(f => f.label.length)) + 2 : 0;
+	return (
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Text color={c.accent}>{'─'.repeat(width)}</Text>
+			<Text color={c.accent} bold wrap="truncate-end">
+				{` ${request.label}`}
+			</Text>
+			{wrapText(request.reason, width - 2).map((l, i) => (
+				<Text key={i} color={c.muted}>{` ${l}`}</Text>
+			))}
+			{request.url ? <Text wrap="truncate-end">{` ${request.url}`}</Text> : null}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			{request.fields.map((f, i) => {
+				const value = values[i]!;
+				const shown = f.secret ? MASK.repeat(value.length) : value;
+				const room = Math.max(4, width - 4 - labelW);
+				const current = active && i === at;
+				return (
+					<Text key={f.name} wrap="truncate-end">
+						<Text color={c.accent}>{i === at ? ` ${g.prompt} ` : '   '}</Text>
+						{n > 1 ? <Text color={i === at ? undefined : c.muted}>{f.label.padEnd(labelW)}</Text> : null}
+						{value ? (
+							<>
+								{/* The end of a long value stays in view, under the cursor. */}
+								<Text>{shown.slice(-(room - 1))}</Text>
+								{current ? <Text inverse> </Text> : null}
+							</>
+						) : (
+							<>
+								<Text inverse={current} dimColor>
+									{(f.placeholder || copy.secret.placeholder)[0]}
+								</Text>
+								<Text dimColor>{trunc((f.placeholder || copy.secret.placeholder).slice(1), room - 1)}</Text>
+							</>
+						)}
+					</Text>
+				);
+			})}
+			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
+			<Text color={c.muted} wrap="truncate-end">{` ${copy.secret.kept}`}</Text>
+			<Box marginTop={1}>
+				<Text color={c.muted} wrap="truncate-end">{` ${n > 1 ? copy.secret.footerFields : copy.secret.footer}`}</Text>
+			</Box>
+		</Box>
+	);
+};
+
 // ---------------------------------------------------------------- slash commands
 
 // t3tui's own commands first, then the agent's (its built-ins and skills, as
 // T3 lists them), without repeating a name t3tui handles itself.
 export type SlashItem = {name: string; description: string; agent: boolean};
 
-// `hidden` holds t3tui commands that don't apply right now (/unshelve on a
-// thread that isn't shelved, and so on).
+// `hidden` holds t3tui commands that don't apply right now (/unkick on a
+// thread that isn't kicked, and so on).
 export const slashMatches = (value: string, agent: AgentCommand[], hidden: Set<string>): SlashItem[] => {
 	if (!value.startsWith('/') || value.includes(' ')) return [];
 	const own = copy.slash.commands.filter(cmd => !hidden.has(cmd.name)).map(cmd => ({...cmd, agent: false}));

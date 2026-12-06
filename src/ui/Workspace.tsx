@@ -1,37 +1,48 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ModelChoice, Project, Thread} from './model.ts';
+import type {ModelChoice, Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
-import {useKeys, useTick} from './keys.tsx';
+import {DOUBLE_PRESS_MS, isChord, isCtrl, useChords, useInterrupt, useKeys} from './keys.tsx';
+import {basename} from 'node:path';
 import {Sidebar, navOrder} from './Sidebar.tsx';
-import {Header, Transcript, WorkingLine} from './Transcript.tsx';
+import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
-import {ApprovalPrompt, QuestionPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
+import {ApprovalPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
 import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
-import {WHEEL_LINES, onWheel, type Wheel} from './mouse.ts';
-import {EffortDialog, ImportDialog, ModelDialog, NewProjectDialog, NewThreadDialog, ResumeDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
-import {MOD, pad, sectionOf} from './ui.tsx';
+import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
+import {ordered, type Cell, type PaneHandle} from './selection.ts';
+import {copyToClipboard} from './clipboard.ts';
+import {EffortDialog, ImportDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
+import {SearchScreen} from './Search.tsx';
+import {linkTarget, openOnThisMac} from './links.ts';
+import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
+import {recordSent, sentIn} from './history.ts';
+import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
 
-type Dialog = null | 'resume' | 'newThread' | 'newProject' | 'rewind' | 'model' | 'effort' | 'usage' | 'import';
+// 'search' is the search screen, which takes the whole pane; the others open
+// at the bottom of the conversation in place of the input.
+type Dialog = null | 'search' | 'project' | 'newProject' | 'rewind' | 'model' | 'effort' | 'usage' | 'import';
 // A thread that exists only here until its first message creates it in T3.
-type Draft = {project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
+// The new-thread screen shows one, and any you typed in and left without
+// sending wait in Needs attention as New Thread drafts.
+type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
+// The panes whose text can be selected with the mouse.
+type PaneName = 'conversation' | 'terminal' | 'composer';
 type TypedAnswer = {threadId: string; requestId: string; answers: Record<string, unknown>; questionId: string};
+// The first message of a new thread, drawn from the moment it is sent until
+// T3's own copy of the thread and its conversation has arrived.
+type Starting = {thread: Thread; messages: Msg[]};
 
 const SIDEBAR_AUTO_WIDTH = 120;
-// Shift+Tab steps through these, in Claude Code's order with bypass last.
-const MODES = ['auto', 'approval-required', 'auto-accept-edits', 'plan', 'full-access'];
-const modeStyle: Record<string, {glyph: string; color: string; hint: boolean}> = {
-	auto: {glyph: g.play, color: c.warn, hint: true},
-	'approval-required': {glyph: g.pause, color: c.muted, hint: false},
-	'auto-accept-edits': {glyph: g.play, color: c.acceptEdits, hint: true},
-	plan: {glyph: g.pause, color: c.plan, hint: true},
-	'full-access': {glyph: g.play, color: c.bypass, hint: true},
-};
 const SLASH_ROWS = 8;
 const HELP_ROWS = Math.max(...copy.help.map(col => col.length));
+// What you've typed is kept under the id of the thread or the draft you typed
+// it in, and under this name while neither is open.
+const NOWHERE = 'nowhere';
+const NEW_MAX_WIDTH = 100;
 
 export const Workspace = ({width: W, height: H}: {width: number; height: number}) => {
 	const backend = useBackend();
@@ -39,16 +50,27 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const {exit} = useApp();
 	const order = navOrder(snap.threads);
 	const [currentId, setCurrentId] = useState<string | null>(null);
-	const [draft, setDraft] = useState<Draft | null>(null);
+	// Every new thread not yet sent, newest first: the one on the new-thread
+	// screen (`openDraftId`) and the ones waiting in Needs attention.
+	const [drafts, setDrafts] = useState<Draft[]>([]);
+	const [openDraftId, setOpenDraftId] = useState<string | null>(null);
+	const draftCount = useRef(0);
+	const draft = drafts.find(d => d.id === openDraftId) ?? null;
+	const [starting, setStarting] = useState<Starting | null>(null);
 	const [dialog, setDialog] = useState<Dialog>(null);
 	// ? on an empty input: the shortcuts, under the input, until the next key.
 	const [help, setHelp] = useState(false);
+	// ⌘B shows and hides the thread list; ← on an empty input puts the keys there.
 	const [sidebarOpen, setSidebarOpen] = useState(W >= SIDEBAR_AUTO_WIDTH);
-	// ⌘B or ←: shows and focuses the thread list; ⌘B again while focused hides it.
 	const [sidebarFocused, setSidebarFocused] = useState(false);
 	// feedback: the thread whose /feedback terminal the pane shows instead of its shell.
 	const [term, setTerm] = useState<{open: boolean; focused: boolean; feedback: string | null}>({open: false, focused: false, feedback: null});
 	const [expanded, setExpanded] = useState(false);
+	// A settled thread that is open without Settled having been opened: one
+	// you settled while it was on screen, or one you opened from Search. Settled
+	// stays shut and shows that one thread under its heading, until you move
+	// away. Walking into Settled with Shift+↑/↓ is what opens the whole list.
+	const [broughtOut, setBroughtOut] = useState<string | null>(null);
 	// The conversation's scroll position (see Transcript): null follows the newest lines.
 	const [scroll, setScroll] = useState<number | null>(null);
 	const [overflow, setOverflow] = useState(0);
@@ -57,22 +79,37 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const sideLayout = useRef({offset: 0, max: 0});
 	const wheel = useRef<(w: Wheel) => void>(() => {});
 	useEffect(() => onWheel(w => wheel.current(w)), []);
+	const button = useRef<(b: Button) => void>(() => {});
+	useEffect(() => onButton(b => button.current(b)), []);
+	// Text selected with the mouse (see selection.ts): the pane the drag began
+	// in, the cell it began on and the cell it has reached. The panes fill in
+	// their handles as they draw.
+	const [selection, setSelection] = useState<{pane: PaneName; anchor: Cell; head: Cell} | null>(null);
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null)};
+	// The left button while it is down: where it went down, the pane and cell
+	// under it there, and whether it has moved since (a drag) or not (a click).
+	const held = useRef<{x: number; y: number; at: {pane: PaneName; cell: Cell} | null; dragged: boolean} | null>(null);
+	// Finds the link under a cell of the conversation (see Transcript).
+	const linkAt = useRef<LinkAt>(() => null);
 	const [slashSel, setSlashSel] = useState(0);
 	const [toast, setToast] = useState<{text: string; color?: string} | null>(null);
 	const [flashId, setFlashId] = useState<string | null>(null);
 	const [typedAnswer, setTypedAnswer] = useState<TypedAnswer | null>(null);
+	// The key (Ctrl-C or Ctrl-D) that will quit if it is pressed again in time.
+	const [exitKey, setExitKey] = useState<string | null>(null);
+	const lastExit = useRef(0);
 	const lastEsc = useRef(0);
 	const timers = useRef<NodeJS.Timeout[]>([]);
 	const seenAttention = useRef<Set<string> | null>(null);
+	const seenMachines = useRef(new Set<string>());
 	// A thread we just created, until it shows up in T3's list. Nothing may
 	// switch away from it meanwhile (or later keys would act on another thread).
 	const awaiting = useRef<string | null>(null);
-	// What you've typed belongs to the thread you typed it in (memory only).
-	const drafts = useRef(new Map<string, string>());
+	// What you've typed belongs to the thread or the draft you typed it in (memory only).
+	const typed = useRef(new Map<string, string>());
+	// The drafts that have been kept in Needs attention at least once.
+	const kept = useRef(new Set<string>());
 	const composer = useComposer('', []);
-	const anyWorking = snap.threads.some(t => t.status === 'working');
-	const tick = useTick(120, anyWorking);
-	useTick(1000, anyWorking); // elapsed times
 
 	const later = (ms: number, fn: () => void) => timers.current.push(setTimeout(fn, ms));
 	useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -83,16 +120,95 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// Every failed action is shown, never dropped.
 	const act = (p: Promise<unknown>) => p.catch((e: Error) => showToast(e.message, c.err, 10_000));
 
-	// Start on the most recent thread that needs you.
 	const current: Thread | null = snap.threads.find(t => t.id === currentId) ?? null;
+	// Where the text in the input belongs: the new-thread screen's draft, or the open thread.
+	const place = draft?.id ?? current?.id ?? NOWHERE;
+	const placeNow = useRef(place);
+	placeNow.current = place;
+	const unstash = (key: string) => composer.set(typed.current.get(key) ?? '');
+	// Called on the way to somewhere else: what you typed stays with the place
+	// you typed it in. A new thread with text in it stays in Needs attention as
+	// a draft; one you typed nothing in is dropped, so empty drafts never pile up.
+	const leave = () => {
+		typed.current.set(place, composer.text);
+		if (!draft) return;
+		if (composer.text.trim()) {
+			// Said once for each draft, the first time it is kept.
+			if (!kept.current.has(draft.id)) showToast(copy.toasts.draftKept);
+			kept.current.add(draft.id);
+			return;
+		}
+		typed.current.delete(draft.id);
+		setDrafts(ds => ds.filter(d => d.id !== draft.id));
+	};
+	const updateDraft = (patch: Partial<Draft>) => {
+		if (draft) setDrafts(ds => ds.map(d => (d.id === draft.id ? {...d, ...patch} : d)));
+	};
+
+	// Opens the new-thread screen on a new draft.
+	const addDraft = (fields: Omit<Draft, 'id'>) => {
+		leave();
+		const d: Draft = {...fields, id: `draft-${++draftCount.current}`};
+		composer.set('');
+		setDrafts(ds => [d, ...ds]);
+		setOpenDraftId(d.id);
+		setDialog(now => (now === 'search' ? null : now));
+		setTerm({open: false, focused: false, feedback: null});
+		setSidebarFocused(false);
+		setScroll(null);
+	};
+	// A new thread takes its model, effort and mode from the thread it is started from.
+	const startDraft = (project: Project, worktree: boolean, from: Thread | null) => {
+		const model = (from && snap.models.find(m => m.name === from.model && m.provider === from.provider)) ?? snap.models[0];
+		if (!model) return showToast('T3 offers no models to start a thread with', c.err);
+		addDraft({project, model, effort: from?.effort ?? null, worktree: worktree && !project.scratch, mode: from?.mode ?? 'auto'});
+	};
+	// A new new-thread screen: like the one you are on if you have typed in it
+	// (which then waits in Needs attention), otherwise for the project of the
+	// thread you were in, or with no thread open, the one you worked in last.
+	// `quiet` is for when it opens by itself.
+	const openNew = (quiet = false) => {
+		if (draft) return composer.text.trim() ? addDraft(draft) : undefined;
+		const from = current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+		const project = (from && snap.projects.find(p => p.id === from.projectId)) ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
+		if (!project) return quiet ? undefined : showToast(copy.newThread.noProject, c.err);
+		startDraft(project, current ? !!current.worktree : true, from);
+	};
+	// A project chosen with the picker: the screen keeps the model and mode it
+	// had, and a thread in a git repo gets a worktree unless you had turned that off.
+	const pickProject = (project: Project) => {
+		if (!draft) return startDraft(project, true, current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null);
+		updateDraft({project, worktree: !project.scratch && (draft.project.scratch || draft.worktree)});
+	};
+	// Esc Esc on an empty new-thread screen: back to the thread you came from.
+	const leaveNew = () => {
+		leave();
+		setOpenDraftId(null);
+		unstash(current?.id ?? NOWHERE);
+	};
+
+	// A selection is of what was on screen when it was made. It goes when that
+	// changes under it: another thread or screen, a different width or folding
+	// (which lay the conversation out again), or an edit to the input.
+	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open]);
+	useEffect(() => setSelection(s => (s?.pane === 'composer' ? null : s)), [composer.value]);
+	// It lasts only while you stay on that thread. Once you have moved away it
+	// is a settled thread like any other, and moving back onto it opens the
+	// list with it in its place. (Kept for the whole session, it made the newest
+	// settled thread, the top one of Settled, look as if it couldn't be reached.)
+	useEffect(() => setBroughtOut(id => (id === place ? id : null)), [place]);
+
+	// t3tui opens on the new-thread screen, and comes back to it whenever no
+	// thread is open (the one you were in was archived on another machine, say).
 	useEffect(() => {
 		if (current) {
 			if (awaiting.current === current.id) awaiting.current = null;
 			return;
 		}
 		if (draft || awaiting.current) return;
-		if (order[0]) setCurrentId(order[0].id);
-	}, [current, draft, order[0]?.id]);
+		// Projects arrive together with the threads, so having one means T3's list is in.
+		if (snap.projects.length && snap.models.length) openNew(true);
+	}, [current, draft, snap.projects.length, snap.models.length]);
 	useEffect(() => {
 		if (current) backend.openThread(current.id);
 	}, [current?.id, backend]);
@@ -104,9 +220,13 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		const now = new Set(snap.threads.filter(t => sectionOf(t) === 'attention').map(t => t.id));
 		const before = seenAttention.current;
 		seenAttention.current = now;
+		// A machine's threads all arrive at once when it connects; those were
+		// already waiting, so they are where its comparing starts.
+		const known = new Set(seenMachines.current);
+		for (const t of snap.threads) seenMachines.current.add(t.machineId);
 		if (!before || snap.connection.state !== 'ready') return;
 		for (const t of snap.threads) {
-			if (!now.has(t.id) || before.has(t.id) || t.id === current?.id) continue;
+			if (!now.has(t.id) || before.has(t.id) || t.id === current?.id || !known.has(t.machineId)) continue;
 			const reason = copy.reasons[t.reason ?? 'finished'];
 			if (process.env['TERM_PROGRAM'] !== 'Apple_Terminal') process.stdout.write(`\u001b]9;${copy.notify.title(t.projectName)}: ${copy.notify.body(t.title, reason)}\u0007`);
 			process.stdout.write('\u0007');
@@ -117,20 +237,46 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		}
 	}, [snap]);
 
+	// Opens a stop of the thread list: a New Thread draft or a thread.
 	const select = (id: string) => {
-		if (current) drafts.current.set(current.id, composer.value);
-		composer.set(drafts.current.get(id) ?? '');
+		setDialog(now => (now === 'search' ? null : now));
+		const toDraft = drafts.some(d => d.id === id);
+		// Already open under the search screen.
+		if (toDraft ? draft?.id === id : !draft && current?.id === id) return;
+		leave();
+		unstash(id);
 		awaiting.current = null;
-		setCurrentId(id);
-		setDraft(null);
+		if (toDraft) setOpenDraftId(id);
+		else {
+			setCurrentId(id);
+			setOpenDraftId(null);
+		}
 		setScroll(null);
 		setSideScroll(null);
 		setTypedAnswer(null);
 	};
+	// The list from the top: the New Thread drafts, then the threads. It stops
+	// at both ends: up from the first row and down from the last stay where
+	// they are, so nothing is ever reached by coming round.
+	const stops = [...drafts.map(d => d.id), ...order.map(t => t.id)];
+	const here = draft?.id ?? current?.id ?? null;
 	const moveThread = (d: 1 | -1) => {
-		if (!order.length) return;
-		const i = order.findIndex(t => t.id === current?.id);
-		select(order[(i + d + order.length) % order.length]!.id);
+		if (!stops.length) return;
+		const i = here === null ? -1 : stops.indexOf(here);
+		const next = Math.max(0, Math.min(stops.length - 1, i + d));
+		if (next !== i) select(stops[next]!);
+	};
+	// Whether Settled lists its threads or only its count (see Sidebar).
+	const settledOpen = !draft && !!current && sectionOf(current) === 'settled' && broughtOut !== current.id;
+	// The rows with a number key: the first nine the list shows, top to bottom,
+	// whether or not the list itself is on screen. Settled's threads are rows
+	// only while Settled is open, except the one brought out of it, which is
+	// the last row while it is there. ⌘1 to ⌘9 open them as Shift+↑/↓ would; a
+	// number with no row does nothing.
+	const numbered = [...drafts.map(d => d.id), ...order.filter(t => sectionOf(t) !== 'settled' || settledOpen || t.id === here).map(t => t.id)].slice(0, 9);
+	const openNumbered = (n: number) => {
+		const id = numbered[n - 1];
+		if (id) select(id);
 	};
 	// Moves the conversation by some rows (negative is back in time). Reaching
 	// the newest lines goes back to following them.
@@ -145,12 +291,27 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		// Folding tool output can shrink the conversation below where you were.
 		setScroll(s => (s !== null && s >= rows ? null : s));
 	};
+	// Kicked is called "shelved" in the code and in the tag T3 keeps for it.
 	const toggleShelve = (t: Thread) => {
-		act(backend.setShelved(t.id, !t.shelved).then(() => showToast(t.shelved ? copy.toasts.unshelved(t.title) : copy.toasts.shelved(t.title))));
+		showToast(t.shelved ? copy.toasts.unshelved(t.title) : copy.toasts.shelved(t.title));
+		act(backend.setShelved(t.id, !t.shelved));
+	};
+	const toggleSettle = (t: Thread) => {
+		if (t.status === 'settled') {
+			showToast(copy.toasts.unsettled);
+			return act(backend.unsettle(t.id));
+		}
+		setBroughtOut(t.id);
+		showToast(copy.toasts.settled(t.title));
+		act(backend.settle(t.id));
 	};
 	const toggleTerminal = () => {
-		if (!current) return;
+		if (!current || draft) return;
 		setTerm(t => (!t.open ? {open: true, focused: true, feedback: null} : t.focused ? {open: false, focused: false, feedback: null} : {...t, focused: true}));
+	};
+	const toggleExpanded = () => {
+		setExpanded(e => !e);
+		showToast(expanded ? copy.toasts.folded : copy.toasts.expanded);
 	};
 	// Claude Code's own /feedback, run on a copy of the thread's Claude session
 	// (--fork-session leaves the original alone) in the terminal on the
@@ -171,37 +332,92 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		setTerm(t => ({...t, focused: false}));
 	};
 
-	const detail = current ? snap.details[current.id] : undefined;
+	const detail = current && !draft ? snap.details[current.id] : undefined;
+	// The new thread's conversation is here, so its stand-in has done its job.
+	useEffect(() => {
+		if (starting && detail) setStarting(null);
+	}, [starting, detail]);
+	// The thread whose conversation is drawn.
+	const view = draft ? null : (current ?? starting?.thread ?? null);
 	// The model as T3's list has it: the draft's, or the current thread's.
 	const threadModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
 	const activeModel = draft ? draft.model : threadModel;
 	const approval = detail?.approval ?? null;
 	const question = detail?.question && detail.question.requestId !== typedAnswer?.requestId ? detail.question : null;
-	const prompting = !draft && !!(approval || question);
+	const secret = detail?.secret ?? null;
+	const prompting = !!(approval || question || secret);
 	const promptActive = prompting && !dialog && !term.focused && !sidebarFocused;
 	const typing = !dialog && !term.focused && !sidebarFocused && !prompting;
+	const working = !!view && (current ? current.status === 'working' : true);
+	// Messages waiting behind the running turn are drawn after the conversation, as Claude Code draws them.
+	const queued = detail?.queued ?? [];
+	const messages = useMemo<Msg[] | null>(
+		() => (detail ? (detail.queued.length ? [...detail.messages, ...detail.queued.map((q): Msg => ({kind: 'queued', id: `queued-${q.id}`, text: q.text}))] : detail.messages) : (starting?.messages ?? null)),
+		[detail?.messages, detail?.queued, starting],
+	);
+	// ↑ recalls what you sent before, newest first: this thread's messages as
+	// T3 has them, and everything sent from t3tui in this project (see history.ts).
+	const projectId = draft ? draft.project.id : (current?.projectId ?? null);
+	const [sends, setSends] = useState(0);
+	const sent = useMemo(() => {
+		const here = (detail?.messages ?? []).flatMap(m => (m.kind === 'user' ? [{text: m.text, at: m.at}] : []));
+		const texts = [...(projectId ? sentIn(projectId) : []), ...here].sort((a, b) => a.at - b.at).map(e => e.text);
+		// A message sent more than once is recalled once, at its latest place.
+		return texts.filter((t, i) => texts.indexOf(t, i + 1) === -1);
+	}, [detail?.messages, projectId, sends]);
+	useEffect(() => composer.setHistory(sent), [sent]);
+	const remember = (text: string) => {
+		if (!projectId) return;
+		recordSent(text, projectId);
+		setSends(n => n + 1);
+	};
+
 	// The agent's own commands for the thread on screen (or the draft's model and folder).
 	const agentCommands = draft
-		? backend.agentCommands(draft.project.machineId, draft.model.providerInstanceId, draft.project.path)
+		? backend.agentCommands(draft.project.machineId, draft.model.providerInstanceId, draft.project.root)
 		: current
 			? backend.agentCommands(current.machineId, current.providerInstanceId, current.cwd)
 			: [];
-	// Only one of each opposite pair applies to the thread on screen.
-	const hiddenCommands = new Set([
-		current?.shelved ? '/shelve' : '/unshelve',
-		current?.status === 'settled' ? '/settle' : '/unsettle',
-		// Feedback goes to Anthropic, about a Claude thread.
-		...(draft || current?.provider !== 'claude' ? ['/feedback'] : []),
-	]);
+	// Only one of each opposite pair applies to the thread on screen, and the
+	// new-thread screen has no thread yet for the commands that act on one.
+	const hiddenCommands = new Set(
+		draft
+			? ['/new', '/clear', '/feedback', '/fork', '/rename', '/rewind', '/settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			: [
+					current?.shelved ? '/kick' : '/unkick',
+					current?.status === 'settled' ? '/settle' : '/unsettle',
+					// Feedback goes to Anthropic, about a Claude thread.
+					...(current?.provider !== 'claude' ? ['/feedback'] : []),
+				],
+	);
 	const slashItems = typing ? slashMatches(composer.value, agentCommands, hiddenCommands) : [];
 
-	const startDraft = (project: Project, worktree: boolean, from: Thread | null) => {
-		const model = (from && snap.models.find(m => m.name === from.model && m.provider === from.provider)) ?? snap.models[0];
-		if (!model) return showToast('T3 offers no models to start a thread with', c.err);
-		setDraft({project, model, effort: from?.effort ?? null, worktree, mode: from?.mode ?? 'auto'});
-		setTerm({open: false, focused: false, feedback: null});
-		showToast(copy.newThread.ready(project.name));
-	};
+	// The thread a draft will become, for the header and the statusline.
+	const pseudo: Thread | null = draft
+		? {
+				id: 'draft',
+				machineId: draft.project.machineId,
+				machineName: draft.project.machineName,
+				projectId: draft.project.id,
+				projectName: draft.project.name,
+				title: copy.sidebar.draft,
+				provider: draft.model.provider,
+				providerInstanceId: draft.model.providerInstanceId,
+				runId: null,
+				model: draft.model.name,
+				effort: draft.effort,
+				mode: draft.mode,
+				status: 'attention',
+				reason: 'new',
+				shelved: false,
+				updatedAt: 0,
+				startedAt: null,
+				branch: draft.worktree ? 'new worktree' : null,
+				worktree: null,
+				cwd: draft.project.root,
+				pr: null,
+			}
+		: null;
 
 	const runSlash = (item: SlashItem): void => {
 		composer.set('');
@@ -209,16 +425,16 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		// The agent's own commands and skills go to it as the message.
 		if (item.agent) return submit(item.name);
 		switch (item.name) {
-			case '/shelve':
+			case '/kick':
 				if (current && !current.shelved) toggleShelve(current);
 				return;
-			case '/unshelve':
+			case '/unkick':
 				if (current?.shelved) toggleShelve(current);
 				return;
 			case '/new':
-				return setDialog('newThread');
+				return openNew();
 			case '/resume':
-				return setDialog('resume');
+				return setDialog('search');
 			case '/terminal':
 				return toggleTerminal();
 			case '/usage':
@@ -232,12 +448,12 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			case '/model':
 				return draft || current ? setDialog('model') : undefined;
 			case '/rewind':
-				return current ? setDialog('rewind') : undefined;
+				return current && !draft ? setDialog('rewind') : undefined;
 			case '/settle':
-				if (current) act(backend.settle(current.id));
+				if (current && current.status !== 'settled') toggleSettle(current);
 				return;
 			case '/unsettle':
-				if (current) act(backend.unsettle(current.id).then(() => showToast(copy.toasts.unsettled)));
+				if (current?.status === 'settled') toggleSettle(current);
 				return;
 			case '/rename':
 				composer.set('/rename ');
@@ -259,9 +475,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 					);
 				return;
 			case '/clear': {
-				// Claude Code's /clear: a fresh thread in the same project and model.
+				// Claude Code's /clear: a new thread in the same project and model.
 				const project = current && snap.projects.find(p => p.id === current.projectId);
-				if (!current || !project) return setDialog('newThread');
+				if (!current || !project) return openNew();
 				return startDraft(project, !!current.worktree, current);
 			}
 			case '/help':
@@ -271,11 +487,19 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		}
 	};
 
+	// A message T3 refused goes back where it was typed, so it is never lost.
+	const refused = (key: string, text: string) => (e: Error) => {
+		if (placeNow.current === key && !composer.value) composer.set(text);
+		else if (!typed.current.get(key)) typed.current.set(key, text);
+		throw new Error(copy.composer.refused(e.message));
+	};
+
 	const submit = (text: string): void => {
 		const name = text.trim().split(' ')[0]!;
 		const rest = text.trim().slice(name.length).trim();
-		if (name === '/rename' && rest && current) {
-			act(backend.rename(current.id, rest).then(() => showToast(copy.toasts.renamed(rest))));
+		if (name === '/rename' && rest && current && !draft) {
+			showToast(copy.toasts.renamed(rest));
+			act(backend.rename(current.id, rest));
 			return;
 		}
 		if (name === '/feedback' && rest && current?.provider === 'claude' && !draft) {
@@ -284,18 +508,46 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		}
 		const own = copy.slash.commands.find(cmd => cmd.name === name);
 		if (own && !rest) return runSlash({...own, agent: false});
-		if (draft) {
+		if (draft && pseudo) {
 			const d = draft;
+			const now = Date.now();
+			// Sent, so it is a draft no longer.
+			typed.current.delete(d.id);
+			setDrafts(ds => ds.filter(x => x.id !== d.id));
+			setOpenDraftId(null);
+			// The message and the spinner show now; T3's thread takes their place when it arrives.
+			setStarting({thread: {...pseudo, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
+			awaiting.current = 'starting';
+			setCurrentId(null);
 			act(
-				backend.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text}).then(id => {
-					awaiting.current = id;
-					setCurrentId(id);
-					setDraft(null);
-				}),
+				backend
+					.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text})
+					.then(id => {
+						awaiting.current = id;
+						setCurrentId(id);
+					})
+					.catch((e: Error) => {
+						// T3 made no thread, so the draft is back with its message: on
+						// the new-thread screen if you were still waiting for the
+						// thread, otherwise in Needs attention.
+						const waiting = awaiting.current === 'starting';
+						setStarting(null);
+						typed.current.set(d.id, text);
+						setDrafts(ds => [d, ...ds]);
+						if (!waiting) throw new Error(copy.composer.refusedKept(e.message));
+						awaiting.current = null;
+						setOpenDraftId(d.id);
+						composer.set(text);
+						throw new Error(copy.composer.refused(e.message));
+					}),
 			);
 			return;
 		}
-		if (!current) return;
+		if (!current) {
+			// No thread to send to yet (a new one is still being made): keep the text.
+			composer.set(text);
+			return showToast(copy.connection.starting);
+		}
 		if (typedAnswer && typedAnswer.threadId === current.id) {
 			const a = typedAnswer;
 			setTypedAnswer(null);
@@ -303,50 +555,106 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			return;
 		}
 		setScroll(null);
-		act(backend.send(current.id, text));
+		act(backend.send(current.id, text).catch(refused(current.id, text)));
+	};
+
+	// ↑ on a queued message, as in Claude Code: every queued message comes out
+	// of the queue and into the input, above whatever you had typed.
+	const pullQueue = () => {
+		if (!current || !queued.length) return;
+		composer.set([...queued.map(q => q.text), composer.text].filter(Boolean).join('\n'));
+		act(backend.cancelQueued(current.id));
 	};
 
 	const cycleMode = () => {
 		const now = draft ? draft.mode : (current?.mode ?? 'auto');
 		const next = MODES[(MODES.indexOf(now) + 1) % MODES.length]!;
-		if (draft) return setDraft({...draft, mode: next});
+		if (draft) return updateDraft({mode: next});
 		if (current) act(backend.setMode(current.id, next));
 	};
 
-	// ⌘/⌥ shortcuts and thread stepping, shared with the prompts and terminal.
-	const globalChord = (input: string, key: Key): boolean => {
-		if (key.meta) {
-			switch (input) {
-				case 'k':
+	// Ctrl+C or Ctrl+D: the first press says how to quit, and the same key
+	// again within the double-press time does it. Agents carry on in T3 either way.
+	const pressExit = (name: string) => {
+		const now = Date.now();
+		if (exitKey === name && now - lastExit.current <= DOUBLE_PRESS_MS) return exit();
+		lastExit.current = now;
+		setExitKey(name);
+		later(DOUBLE_PRESS_MS, () => setExitKey(k => (Date.now() - lastExit.current >= DOUBLE_PRESS_MS ? null : k)));
+	};
+	// The first Ctrl+C also backs out of what is open: a dialog closes, and
+	// text in the input is cleared (ctrl+z brings it back). It never interrupts
+	// the agent, which Esc does: quitting t3tui leaves agents running.
+	useInterrupt(() => {
+		if (dialog) setDialog(null);
+		else if (typing && composer.value) composer.clear(true);
+		setHelp(false);
+		pressExit('Ctrl-C');
+	});
+
+	// t3tui's own shortcuts, thread stepping and scrolling. Each shortcut does
+	// one thing wherever it is pressed: in the input, in a prompt, in the
+	// terminal or with a dialog open (see useChords below). One that opens a
+	// dialog closes it again. `editing` is true where ⌥B and ⌥F are wanted as
+	// text keys: Terminal.app sends them for ⌥← and ⌥→.
+	const toggleDialog = (d: Exclude<Dialog, null>) => setDialog(now => (now === d ? null : d));
+	const globalChord = (input: string, key: Key, editing = false): boolean => {
+		if (isChord(key)) {
+			const letter = input.toLowerCase();
+			// Where shortcuts are ⌥ keys, ⌥B and ⌥F are also what the terminal
+			// sends for ⌥← and ⌥→. While there is text to move through they are
+			// those, and they are the shortcuts (thread list, Search) only on an
+			// empty input. In the t3tui app ⌘B and ⌘F are shortcuts everywhere.
+			if (editing && !key.super && (letter === 'b' || letter === 'f')) return false;
+			if (/^[1-9]$/.test(letter)) {
+				openNumbered(Number(letter));
+				return true;
+			}
+			switch (letter) {
 				case 'f':
-					setDialog('resume');
+					toggleDialog('search');
+					return true;
+				case 'c':
+					if (selection) copySelection(selection);
+					return true;
+				case 'k':
+					if (current && !draft) toggleShelve(current);
+					return true;
+				case 's':
+					if (current && !draft) toggleSettle(current);
 					return true;
 				case 'n':
-					setDialog('newThread');
+					setDialog(null);
+					openNew();
+					return true;
+				// The project, the worktree and the model of a new thread, in
+				// the order the new-thread screen lists them.
+				case 'p':
+					toggleDialog('project');
+					return true;
+				case 'w':
+					if (draft?.project.scratch) showToast(copy.newThread.noWorktree);
+					else if (draft) updateDraft({worktree: !draft.worktree});
+					return true;
+				case 'm':
+					if (draft || current) toggleDialog('model');
 					return true;
 				case 't':
+					setDialog(null);
 					setSidebarFocused(false);
 					toggleTerminal();
 					return true;
+				// Shows and hides the thread list, and nothing else: the keys stay
+				// where they were. ⌘1 to ⌘9 are how you move in it from here.
 				case 'b':
-					if (sidebarOpen && sidebarFocused) {
-						setSidebarOpen(false);
-						setSidebarFocused(false);
-					} else focusSidebar();
+					setSidebarOpen(open => !open);
+					setSidebarFocused(false);
 					return true;
 				case 'u':
-					setDialog('usage');
-					return true;
-				// Claude Code's opt+p: switch model.
-				case 'p':
-					if (draft || current) setDialog('model');
-					return true;
-				case 's':
-					if (current) toggleShelve(current);
+					toggleDialog('usage');
 					return true;
 				case 'o':
-					setExpanded(e => !e);
-					showToast(expanded ? copy.toasts.folded : copy.toasts.expanded);
+					toggleExpanded();
 					return true;
 			}
 		}
@@ -358,73 +666,108 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		return false;
 	};
 
-	useKeys((input, key) => {
-		if (help) {
-			setHelp(false);
-			if (key.escape || input === '?') return;
-		}
-		if (globalChord(input, key)) return;
-		if (sidebarFocused) {
-			if (key.upArrow || input === 'k') return moveThread(-1);
-			if (key.downArrow || input === 'j') return moveThread(1);
-			if (input === 's' && current) return toggleShelve(current);
-			if (input === 'n') {
-				setSidebarFocused(false);
-				return setDialog('newThread');
-			}
-			if (key.rightArrow || key.return || key.escape) return setSidebarFocused(false);
-			return;
-		}
-		if (key.escape) {
-			if (slashItems.length) return composer.clear(false);
-			if (current?.status === 'working' && !draft) {
-				act(backend.interrupt(current.id).then(() => showToast(copy.toasts.interrupted)));
-				return;
-			}
-			const now = Date.now();
-			if (key.meta || now - lastEsc.current < 600) {
-				lastEsc.current = 0;
-				if (composer.value) return composer.clear(true);
-				if (draft) return setDraft(null);
-				if (current) setDialog('rewind');
-				return;
-			}
-			lastEsc.current = now;
-			return;
-		}
-		if (slashItems.length) {
-			if (key.upArrow) return setSlashSel(s => Math.max(0, s - 1));
-			if (key.downArrow) return setSlashSel(s => Math.min(slashItems.length - 1, s + 1));
-			const item = slashItems[Math.min(slashSel, slashItems.length - 1)]!;
-			if (key.tab) return composer.set(item.name + ' ');
-			if (key.return) return runSlash(item);
-		}
-		if (!composer.value) {
-			if (input === '?') return setHelp(true);
-			// ← on an empty input goes to the thread list, as Claude Code's goes to its agents.
-			if (key.leftArrow) return focusSidebar();
-		}
-		const r = composer.handle(input, key);
-		if (r.type === 'handled') setSlashSel(0);
-		if (r.type === 'submit') submit(r.text);
+	useChords((input, key) => {
+		// On the search screen, kick and settle act on the thread highlighted there.
+		if (dialog === 'search' && (input.toLowerCase() === 'k' || input.toLowerCase() === 's')) return false;
+		return globalChord(input, key, true);
 	});
+
+	useKeys(
+		(input, key) => {
+			if (help) {
+				setHelp(false);
+				if (key.escape || input === '?') return;
+			}
+			// Esc with text selected only drops the selection.
+			if (key.escape && selection) return setSelection(null);
+			// Claude Code's key for showing tool output in full.
+			if (isCtrl(input, key, 'o')) return toggleExpanded();
+			if (globalChord(input, key, !sidebarFocused && !!composer.value)) return;
+			if (sidebarFocused) {
+				if (key.upArrow || input === 'k') return moveThread(-1);
+				if (key.downArrow || input === 'j') return moveThread(1);
+				if (input === 's' && current && !draft) return toggleSettle(current);
+				if (input === 'n') {
+					setSidebarFocused(false);
+					return openNew();
+				}
+				if (key.rightArrow || key.return || key.escape) return setSidebarFocused(false);
+				return;
+			}
+			if (key.escape) {
+				if (slashItems.length) return composer.clear(false);
+				if (working && current) {
+					showToast(copy.toasts.interrupted);
+					act(backend.interrupt(current.id));
+					return;
+				}
+				// Nothing is running, so anything still queued can only be edited.
+				if (queued.length) return pullQueue();
+				const now = Date.now();
+				if (key.meta || now - lastEsc.current <= DOUBLE_PRESS_MS) {
+					lastEsc.current = 0;
+					setToast(null);
+					if (composer.value) return composer.clear(true);
+					// With no thread to go back to, the new-thread screen is where you stay.
+					if (draft) return current ? leaveNew() : undefined;
+					if (current) setDialog('rewind');
+					return;
+				}
+				lastEsc.current = now;
+				if (composer.value) showToast(copy.composer.escAgain, undefined, DOUBLE_PRESS_MS);
+				return;
+			}
+			if (slashItems.length) {
+				if (key.upArrow) return setSlashSel(s => Math.max(0, s - 1));
+				if (key.downArrow) return setSlashSel(s => Math.min(slashItems.length - 1, s + 1));
+				const item = slashItems[Math.min(slashSel, slashItems.length - 1)]!;
+				if (key.tab) return composer.set(item.name + ' ');
+				if (key.return && !key.shift && !key.meta) return runSlash(item);
+			}
+			if (!composer.value) {
+				if (input === '?') return setHelp(true);
+				// ← on an empty input goes to the thread list, as Claude Code's goes to its agents.
+				if (key.leftArrow && !key.meta && !key.ctrl) return focusSidebar();
+				if (isCtrl(input, key, 'd')) return pressExit('Ctrl-D');
+			}
+			// ↑ from the first line reaches for the queue before the history.
+			const up = (key.upArrow && !key.shift) || isCtrl(input, key, 'p');
+			if (up && queued.length && !composer.value.slice(0, composer.cursor).includes('\n')) return pullQueue();
+			const r = composer.handle(input, key);
+			if (r.type === 'handled') setSlashSel(0);
+			if (r.type === 'submit') {
+				remember(r.text);
+				submit(r.text);
+			}
+		},
+		0,
+		true,
+		false,
+		text => {
+			if (!typing) return;
+			composer.paste(text);
+			setSlashSel(0);
+		},
+	);
 
 	// ---------------------------------------------------------------- layout
 	// Claude Code's arrangement: the conversation; a line above the input with
 	// notices on the left and the effort on the right; the input between two
-	// rules; then the statusline and the mode line. A dialog or a permission
-	// prompt replaces everything from the line above the input down.
-	const takeover = !!dialog || prompting;
-	const footerH = takeover ? 0 : help ? HELP_ROWS : STATUS_HEIGHT + 1;
+	// rules; then the statusline and the mode line, which are always there. A
+	// dialog or a permission prompt takes the place of the input and the line
+	// above it. The shortcuts (?) open between the input and the statusline.
+	const footerH = (help ? HELP_ROWS : 0) + STATUS_HEIGHT + 1;
 	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
 	const mainW = sidebarOpen ? W - sideW - 1 : W;
 	const termKind = term.feedback && term.feedback === current?.id ? 'feedback' : 'shell';
-	const termH = term.open && current ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
+	const searching = dialog === 'search';
+	const termH = term.open && current && !draft && !searching ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
-	const working = !draft && current?.status === 'working';
 	const attentionCount = snap.threads.filter(t => sectionOf(t) === 'attention').length;
 	const dialogSize = {width: mainW, height: Math.max(10, colH - 4)};
+	// The input never takes more than about half the window.
+	const inputRows = Math.max(3, Math.floor(colH / 2) - 4);
 
 	// The wheel scrolls whatever is under the pointer: the thread list, the
 	// terminal pane, or (anywhere else) the conversation.
@@ -434,12 +777,27 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			if (w.x < sideW && max) setSideScroll(s => Math.max(0, Math.min((s ?? offset) + w.delta * WHEEL_LINES, max)));
 			return;
 		}
-		if (term.open && current && w.y >= colH && w.y < colH + termH) {
+		if (termH && current && w.y >= colH && w.y < colH + termH) {
 			// The pane's first row is its title; the shell starts below it.
 			if (w.y > colH) wheelTerminal(current.id, termKind, w.delta, w.x - (W - mainW), w.y - colH - 1);
 			return;
 		}
-		if (current && !draft) scrollBy(w.delta * WHEEL_LINES);
+		if (current && !draft && !searching) scrollBy(w.delta * WHEEL_LINES);
+	};
+	// A click on a link in the conversation opens it. T3 has its agents link
+	// files by their path on the thread's machine: one on this Mac opens as it
+	// is, and one on another machine is fetched through T3 and opened as a copy.
+	const openLink = (t: Thread, raw: string) => {
+		const target = linkTarget(raw);
+		if (!target) return;
+		if (target.kind === 'url') return act(openOnThisMac(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
+		const name = basename(target.path);
+		act(
+			backend.localFile(t.id, target.path).then(async file => {
+				await openOnThisMac(file.path);
+				showToast(file.copiedFrom ? copy.links.openedCopy(name, file.copiedFrom) : copy.links.opened(name));
+			}),
+		);
 	};
 	const below = scroll === null ? 0 : overflow - Math.min(scroll, overflow);
 
@@ -451,60 +809,96 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				? {text: copy.connection.failed(snap.connection.detail), color: c.err}
 				: sidebarFocused
 					? {text: copy.sidebar.focusHint, color: c.accent}
-					: {text: '', color: c.muted};
-	const effort = draft ? draft.effort : (current?.effort ?? null);
+					: detail && !prompting && (current?.reason === 'question' || current?.reason === 'approval')
+						? {text: copy.otherRequest, color: c.warn}
+						: {text: '', color: c.muted};
+	const effort = draft ? draft.effort : (view?.effort ?? null);
 	// Scrolled back, the right of this line says how much is below instead.
 	const rightText = below ? copy.scroll.below(below) : effort ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
-	const mode = draft ? draft.mode : (current?.mode ?? null);
-	const style = mode ? (modeStyle[mode] ?? {glyph: g.play, color: c.muted, hint: false}) : null;
-	const modeHint = working ? ` ${g.dot} ${copy.interrupt}` : style?.hint ? ` ${copy.modeHint}` : '';
+	const mode = draft ? draft.mode : (view?.mode ?? null);
+	const style = mode ? modeLook(mode) : null;
+	const modeText = style ? style.text : '';
+	const modeHint = working && current ? ` ${g.dot} ${copy.interrupt}` : style?.hint ? ` ${copy.modeHint}` : '';
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 
 	const placeholder = draft
-		? copy.composer.placeholderNew(draft.project.name, draft.project.machineName)
+		? copy.newThread.placeholder
 		: typedAnswer
 			? copy.composer.typeAnswer
-			: current?.shelved
-				? copy.composer.placeholderShelved
-				: copy.composer.placeholder;
+			: queued.length
+				? copy.composer.queued
+				: current?.shelved
+					? copy.composer.placeholderShelved
+					: copy.composer.placeholder;
+
+	const shown = pseudo ?? view;
+	// The conversation is drawn from the top left of the pane beside the thread list.
+	const reading = !!view && !searching;
+	if (!reading) linkAt.current = () => null;
+	// The pane under a cell of the screen and the cell of its content there.
+	// With `within`, the nearest cell of that pane, for a drag that has left it.
+	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
+		for (const pane of within ? [within] : (['composer', 'terminal', 'conversation'] as const)) {
+			const handle = panes[pane].current;
+			if (!handle) continue;
+			const r = handle.rect();
+			const inside = x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+			if (!inside && !within) continue;
+			const col = Math.max(0, Math.min(r.width - 1, x - r.x));
+			const row = Math.max(0, Math.min(r.height - 1, y - r.y));
+			return {pane, cell: {row: row + handle.top(), col}};
+		}
+		return null;
+	};
+	// Copies what a selection says, and says so. A selection of nothing but
+	// blank space copies nothing.
+	const copySelection = (s: {pane: PaneName; anchor: Cell; head: Cell}): boolean => {
+		const text = panes[s.pane].current?.text(ordered(s.anchor, s.head)) ?? '';
+		if (!text.trim()) return false;
+		act(copyToClipboard(text).then(() => showToast(copy.selection.copied(text.split('\n').length, text.length))));
+		return true;
+	};
+	// A press and release on one cell is a click, which opens a link. Moving
+	// with the button held is a drag, which selects text in the pane it began
+	// in and copies it when the button comes up.
+	button.current = b => {
+		if (b.type === 'press') {
+			held.current = {x: b.x, y: b.y, at: cellAt(b.x, b.y), dragged: false};
+			return;
+		}
+		const h = held.current;
+		if (!h) return;
+		const moved = b.x !== h.x || b.y !== h.y;
+		if (b.type === 'drag') {
+			if (!h.at || (!moved && !h.dragged)) return;
+			h.dragged = true;
+			setSelection({pane: h.at.pane, anchor: h.at.cell, head: cellAt(b.x, b.y, h.at.pane)!.cell});
+			return;
+		}
+		held.current = null;
+		if (h.at && (h.dragged || moved)) {
+			const dragged = {pane: h.at.pane, anchor: h.at.cell, head: cellAt(b.x, b.y, h.at.pane)!.cell};
+			return setSelection(copySelection(dragged) ? dragged : null);
+		}
+		setSelection(null);
+		const column = b.x - (W - mainW);
+		const target = reading && column >= 0 ? linkAt.current(column, b.y) : null;
+		if (target && view) openLink(view, target);
+	};
+	const selectedIn = (pane: PaneName) => (selection?.pane === pane ? ordered(selection.anchor, selection.head) : null);
 
 	let body;
-	if (draft) {
-		const pseudo: Thread = {
-			id: 'draft',
-			machineId: draft.project.machineId,
-			machineName: draft.project.machineName,
-			projectId: draft.project.id,
-			projectName: draft.project.name,
-			title: 'New thread',
-			provider: draft.model.provider,
-			providerInstanceId: draft.model.providerInstanceId,
-			runId: null,
-			model: draft.model.name,
-			effort: draft.effort,
-			mode: draft.mode,
-			status: 'attention',
-			reason: 'new',
-			shelved: false,
-			updatedAt: Date.now(),
-			startedAt: null,
-			branch: draft.worktree ? 'new worktree' : null,
-			worktree: null,
-			cwd: draft.project.path,
-			pr: null,
-			ctxUsed: null,
-			ctxMax: null,
-		};
+	if (pseudo) {
 		body = (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
 				<Header thread={pseudo} width={mainW} />
 			</Box>
 		);
-	} else if (current) {
+	} else if (view) {
 		body = (
-			<Transcript thread={current} messages={detail ? detail.messages : null} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded}>
-				{working ? <WorkingLine seed={current.runId ?? current.id} seconds={Math.max(0, Math.floor((Date.now() - (current.startedAt ?? Date.now())) / 1000))} tick={tick} /> : null}
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')}>
+				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
 	} else {
@@ -518,40 +912,26 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	}
 
 	const close = () => setDialog(null);
-	let bottom;
-	if (dialog === 'resume') {
-		bottom = (
-			<ResumeDialog
-				size={dialogSize}
-				threads={snap.threads}
-				currentId={current?.id ?? null}
-				tick={tick}
-				onPick={id => {
-					select(id);
-					close();
-				}}
-				onShelve={id => {
-					const t = snap.threads.find(x => x.id === id);
-					if (t) toggleShelve(t);
-				}}
-				onClose={close}
-			/>
-		);
-	} else if (dialog === 'newThread') {
-		bottom = (
-			<NewThreadDialog
+	let overlay = null;
+	if (dialog === 'project') {
+		overlay = (
+			<ProjectDialog
 				size={dialogSize}
 				snapshot={snap}
-				onPick={(project, worktree) => {
+				onPick={project => {
 					close();
-					startDraft(project, worktree, current);
+					pickProject(project);
+				}}
+				onScratch={machineId => {
+					close();
+					act(backend.ensureScratch(machineId).then(pickProject));
 				}}
 				onCreateProject={() => setDialog('newProject')}
 				onClose={close}
 			/>
 		);
 	} else if (dialog === 'newProject') {
-		bottom = (
+		overlay = (
 			<NewProjectDialog
 				size={dialogSize}
 				machineName={snap.machines.find(m => m.local)?.name ?? 'this machine'}
@@ -559,13 +939,13 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 					const machine = snap.machines.find(m => m.local);
 					if (!machine) return showToast('This machine is not connected to T3', c.err);
 					close();
-					act(backend.createProject({machineId: machine.id, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), startDraft(p, false, current))));
+					act(backend.createProject({machineId: machine.id, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), pickProject(p))));
 				}}
 				onClose={close}
 			/>
 		);
-	} else if (dialog === 'rewind' && current) {
-		bottom = (
+	} else if (dialog === 'rewind' && current && !draft) {
+		overlay = (
 			<RewindDialog
 				size={dialogSize}
 				messages={detail?.messages ?? []}
@@ -574,7 +954,8 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 					close();
 					act(
 						backend.rewind(current.id, id).then(text => {
-							composer.set(text);
+							// Anything you had typed meanwhile stays within reach of ↑.
+							composer.replace(text);
 							showToast(copy.rewind.done);
 						}),
 					);
@@ -583,11 +964,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			/>
 		);
 	} else if (dialog === 'usage') {
-		bottom = <UsageDialog size={dialogSize} snapshot={snap} onClose={close} />;
+		overlay = <UsageDialog size={dialogSize} snapshot={snap} onClose={close} />;
 	} else if (dialog === 'import') {
-		bottom = <ImportDialog size={dialogSize} onClose={close} />;
+		overlay = <ImportDialog size={dialogSize} onClose={close} />;
 	} else if (dialog === 'model' && (draft || current)) {
-		bottom = (
+		overlay = (
 			<ModelDialog
 				size={dialogSize}
 				models={snap.models}
@@ -596,28 +977,30 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				currentEffort={draft ? draft.effort : current!.effort}
 				onPick={(m, e) => {
 					close();
-					if (draft) return setDraft({...draft, model: m, effort: e});
-					act(backend.setModel(current!.id, m, e).then(() => showToast(copy.model.switched(m.name))));
+					if (draft) return updateDraft({model: m, effort: e});
+					showToast(copy.model.switched(m.name));
+					act(backend.setModel(current!.id, m, e));
 				}}
 				onClose={close}
 			/>
 		);
 	} else if (dialog === 'effort' && activeModel) {
-		bottom = (
+		overlay = (
 			<EffortDialog
 				size={dialogSize}
 				levels={activeModel.efforts}
 				current={effort}
 				onPick={e => {
 					close();
-					if (draft) return setDraft({...draft, effort: e});
-					act(backend.setModel(current!.id, activeModel, e).then(() => showToast(copy.effort.set(e))));
+					if (draft) return updateDraft({effort: e});
+					showToast(copy.effort.set(e));
+					act(backend.setModel(current!.id, activeModel, e));
 				}}
 				onClose={close}
 			/>
 		);
 	} else if (prompting && approval && current) {
-		bottom = (
+		overlay = (
 			<ApprovalPrompt
 				key={approval.requestId}
 				approval={approval}
@@ -631,7 +1014,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 			/>
 		);
 	} else if (prompting && question && current) {
-		bottom = (
+		overlay = (
 			<QuestionPrompt
 				key={question.requestId}
 				question={question}
@@ -645,84 +1028,179 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				}}
 			/>
 		);
+	} else if (prompting && secret && current) {
+		overlay = (
+			<SecretPrompt
+				key={secret.itemId}
+				request={secret}
+				width={mainW}
+				active={promptActive}
+				onOther={globalChord}
+				onAnswer={values => {
+					showToast(values ? copy.secret.saved : copy.secret.declined);
+					act(backend.answerSecret(current.id, secret, values));
+				}}
+			/>
+		);
+	}
+
+	const noticeLine = (width: number) => (
+		<Text wrap="truncate-end">
+			<Text color={notice.color}>{pad(notice.text ? `  ${notice.text}` : '', width - rightText.length - 2)} </Text>
+			<Text color={below ? c.accent : c.muted}>{rightText}</Text>
+		</Text>
+	);
+	const menu = (width: number) => <SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={width} max={SLASH_ROWS} />;
+
+	// Only Claude agents act on the keywords the input colours (see keywords.ts).
+	const keywords = (draft ? draft.model.provider : view?.provider) === 'claude';
+	let column;
+	if (searching) {
+		const withThread = (id: string, fn: (t: Thread) => void) => {
+			const t = snap.threads.find(x => x.id === id);
+			if (t) fn(t);
+		};
+		column = (
+			<SearchScreen
+				width={mainW}
+				height={colH}
+				threads={snap.threads}
+				currentId={draft ? null : (current?.id ?? null)}
+				onPick={id => {
+					// A settled thread found by searching comes out on its own.
+					if (snap.threads.some(t => t.id === id && sectionOf(t) === 'settled')) setBroughtOut(id);
+					select(id);
+				}}
+				onKick={id => withThread(id, toggleShelve)}
+				onSettle={id => withThread(id, toggleSettle)}
+				onClose={close}
+				onOther={globalChord}
+			/>
+		);
+	} else if (draft && !overlay) {
+		// The new-thread screen: the question and the input in the middle of the window.
+		// The space under the input is a fixed height, so opening the command
+		// menu there doesn't move the input.
+		const newW = Math.min(mainW - 4, NEW_MAX_WIDTH);
+		column = (
+			<Box width={mainW} height={colH} flexDirection="column" alignItems="center" flexShrink={0}>
+				<Box flexGrow={1} />
+				<NewThreadHeading width={newW} tapir={colH >= NEW_TAPIR_ROWS + NEW_HEADING_ROWS + 3 + SLASH_ROWS} />
+				<ComposerView composer={composer} width={newW} focused={typing} dim={false} placeholder={placeholder} keywords={keywords} pane={panes.composer} selected={selectedIn('composer')} maxRows={inputRows} />
+				<Box width={newW} height={SLASH_ROWS} flexDirection="column" flexShrink={0} overflow="hidden">
+					{slashItems.length ? (
+						menu(newW)
+					) : (
+						<>
+							<NewThreadTarget
+								width={newW}
+								project={draft.project.name}
+								machine={draft.project.machineName}
+								model={draft.model.name}
+								effort={draft.effort}
+								mode={draft.mode}
+								worktree={draft.worktree}
+								scratch={draft.project.scratch}
+								canGoBack={!!current}
+							/>
+							{notice.text ? (
+								<Box marginTop={1}>
+									<Text color={notice.color} wrap="truncate-end">{`  ${notice.text}`}</Text>
+								</Box>
+							) : null}
+						</>
+					)}
+				</Box>
+				<Box flexGrow={1} />
+			</Box>
+		);
 	} else {
-		bottom = (
-			<>
-				{slashItems.length ? (
-					<SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={mainW} max={SLASH_ROWS} />
-				) : (
-					<Text wrap="truncate-end">
-						<Text color={notice.color}>{pad(notice.text ? `  ${notice.text}` : '', mainW - rightText.length - 1)}</Text>
-						<Text color={below ? c.accent : c.muted}>{rightText}</Text>
-					</Text>
+		column = (
+			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
+				{body}
+				{overlay ?? (
+					<>
+						{slashItems.length ? menu(mainW) : noticeLine(mainW)}
+						<ComposerView composer={composer} width={mainW} focused={typing} dim={working} placeholder={placeholder} keywords={keywords} pane={panes.composer} selected={selectedIn('composer')} maxRows={inputRows} />
+					</>
 				)}
-				<ComposerView composer={composer} width={mainW} focused={typing} dim={working} placeholder={placeholder} />
-			</>
+			</Box>
 		);
 	}
 
 	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
+	// The thread list takes the whole height of the window on the left. Beside
+	// it, top to bottom: the conversation (or the new-thread or search screen),
+	// the terminal, the shortcuts, the statusline and the mode line.
 	return (
-		<Box width={W} height={H} flexDirection="column">
-			<Box width={W} height={mainH} flexDirection="row" flexShrink={0}>
-				{sidebarOpen ? (
-					<>
-						<Sidebar
-							threads={snap.threads}
-							machineCount={snap.machines.length}
-							width={sideW}
-							height={mainH}
-							currentId={draft ? null : (current?.id ?? null)}
-							focused={sidebarFocused && !dialog}
-							tick={tick}
-							flashId={flashId}
-							scroll={sideScroll}
-							onLayout={l => {
-								sideLayout.current = l;
-							}}
-						/>
-						<Box width={1} height={mainH} flexShrink={0} flexDirection="column">
-							{Array.from({length: mainH}, (_, i) => (
-								<Text key={i} color={sidebarFocused ? c.accent : c.rule}>
-									│
-								</Text>
-							))}
-						</Box>
-					</>
-				) : null}
-				<Box width={mainW} height={mainH} flexDirection="column" flexShrink={0}>
-					<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
-						{body}
-						{bottom}
-					</Box>
-					{term.open && current ? (
-						<TerminalPane key={current.id} threadId={current.id} kind={termKind} label={`${current.machineName}  ${current.cwd}`} width={mainW} height={termH} focused={term.focused && !dialog} onGlobal={globalChord} />
-					) : null}
-				</Box>
-			</Box>
-			{takeover ? null : help ? (
-				<Box flexDirection="column" height={HELP_ROWS} flexShrink={0}>
-					{Array.from({length: HELP_ROWS}, (_, row) => (
-						<Text key={row} color={c.muted} wrap="truncate-end">
-							{'  ' + copy.help.map((col, i) => pad(col[row] ?? '', helpWidths[i]!)).join('')}
-						</Text>
-					))}
-				</Box>
-			) : (
+		<Box width={W} height={H} flexDirection="row">
+			{sidebarOpen ? (
 				<>
-					{current && !draft ? (
-						<StatusLine thread={current} usage={snap.usage} local={snap.machines.find(m => m.id === current.machineId)?.local ?? false} width={W} />
-					) : (
-						<Box height={STATUS_HEIGHT} flexShrink={0} />
-					)}
-					<Text wrap="truncate-end">
-						{'  '}
-						{style && mode ? <Text color={style.color}>{`${style.glyph} ${copy.modes[mode] ?? mode}`}</Text> : null}
-						<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, W - 2 - (style && mode ? `${style.glyph} ${copy.modes[mode] ?? mode}`.length : 0) - badge.length - 1)}</Text>
-						<Text color={c.attention}>{badge}</Text>
-					</Text>
+					<Sidebar
+						threads={snap.threads}
+						drafts={drafts.map(d => ({id: d.id, preview: d.id === draft?.id ? composer.text : (typed.current.get(d.id) ?? '')}))}
+						machineCount={snap.machines.length}
+						width={sideW}
+						height={H}
+						cursor={here}
+						numbered={numbered}
+						settledOpen={settledOpen}
+						focused={sidebarFocused && !dialog}
+						flashId={flashId}
+						scroll={sideScroll}
+						onLayout={l => {
+							sideLayout.current = l;
+						}}
+					/>
+					<Box width={1} height={H} flexShrink={0} flexDirection="column">
+						{Array.from({length: H}, (_, i) => (
+							<Text key={i} color={sidebarFocused ? c.accent : c.rule}>
+								│
+							</Text>
+						))}
+					</Box>
 				</>
-			)}
+			) : null}
+			<Box width={mainW} height={H} flexDirection="column" flexShrink={0}>
+				{column}
+				{termH && current ? (
+					<TerminalPane
+						key={current.id}
+						threadId={current.id}
+						kind={termKind}
+						label={`${current.machineName}  ${current.cwd}`}
+						width={mainW}
+						height={termH}
+						focused={term.focused && !dialog}
+						onGlobal={(input, key) => globalChord(input, key, true)}
+						pane={panes.terminal}
+						selected={selectedIn('terminal')}
+						onChanged={() => setSelection(s => (s?.pane === 'terminal' ? null : s))}
+					/>
+				) : null}
+				{help ? (
+					<Box flexDirection="column" height={HELP_ROWS} flexShrink={0}>
+						{Array.from({length: HELP_ROWS}, (_, row) => (
+							<Text key={row} color={c.muted} wrap="truncate-end">
+								{'  ' + copy.help.map((col, i) => pad(col[row] ?? '', helpWidths[i]!)).join('')}
+							</Text>
+						))}
+					</Box>
+				) : null}
+				{shown ? <StatusLine thread={shown} context={detail?.context ?? null} usage={snap.usage} local={snap.machines.find(m => m.id === shown.machineId)?.local ?? false} width={mainW} /> : <Box height={STATUS_HEIGHT} flexShrink={0} />}
+				<Text wrap="truncate-end">
+					{'  '}
+					{exitKey ? (
+						<Text color={c.muted}>{pad(copy.exitHint(exitKey), mainW - 2 - badge.length - 2)} </Text>
+					) : (
+						<>
+							{modeText ? <Text color={style!.color}>{modeText}</Text> : null}
+							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, mainW - 2 - modeText.length - badge.length - 2)} </Text>
+						</>
+					)}
+					<Text color={c.attention}>{badge}</Text>
+				</Text>
+			</Box>
 		</Box>
 	);
 };

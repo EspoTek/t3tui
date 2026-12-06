@@ -1,205 +1,195 @@
-import {useReducer, useRef} from 'react';
-import {Box, Text, type Key} from 'ink';
+import {useReducer, useRef, type ReactNode} from 'react';
+import {Box, Text, type DOMElement, type Key} from 'ink';
 import {c} from './theme.ts';
-import {copy} from './copy.ts';
+import stringWidth from 'string-width';
+import * as ed from './editor.ts';
+import {keywordColours} from './keywords.ts';
+import {columnsOf, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
 
-// The composer keeps everything in memory only: a stack of snapshots taken
-// before anything destructive (clear, delete word, a run of backspaces), so
-// ^Z can bring text back. Nothing is ever written to disk, since prompts can
-// hold secrets.
+// The composer is a thin hook around the pure editing rules in editor.ts. What
+// you type stays in memory only (the undo stack, long pastes, and everything
+// typed and not sent), since prompts can hold secrets.
 
-type State = {
-	value: string;
-	cursor: number;
-	snapshots: string[];
-	history: string[];
-	historyIndex: number | null;
-	lastOp: 'type' | 'delete' | null;
-	notice: string | null;
-};
-
-export type ComposerResult = {type: 'submit'; text: string} | {type: 'handled'} | {type: 'unhandled'};
+export type {ComposerResult} from './editor.ts';
 
 export const useComposer = (initial = '', history: string[] = []) => {
-	const st = useRef<State>({
-		value: initial,
-		cursor: initial.length,
-		snapshots: [],
-		history,
-		historyIndex: null,
-		lastOp: null,
-		notice: null,
-	});
+	const st = useRef<ed.EditorState | null>(null);
+	if (!st.current) st.current = ed.createEditor(initial, history);
+	// Moving up and down follows the rows as drawn, so the hook needs the
+	// width the view last drew at. Until it has drawn, lines do not wrap.
+	const width = useRef(Infinity);
 	const [, force] = useReducer((x: number) => x + 1, 0);
-	const update = (patch: Partial<State>) => {
-		Object.assign(st.current, patch);
+	const state = () => st.current!;
+	const commit = (next: ed.EditorState) => {
+		if (next === st.current) return;
+		st.current = next;
 		force();
-	};
-	const snapshot = () => {
-		const s = st.current;
-		if (s.value && s.snapshots.at(-1) !== s.value) s.snapshots.push(s.value);
-	};
-
-	const clear = (withNotice: boolean) => {
-		const n = st.current.value.length;
-		if (!n) return;
-		snapshot();
-		update({value: '', cursor: 0, lastOp: null, historyIndex: null, notice: withNotice ? copy.composer.cleared(n) : null});
-	};
-
-	const set = (value: string) => update({value, cursor: value.length, historyIndex: null, notice: null});
-
-	const handle = (input: string, key: Key): ComposerResult => {
-		const s = st.current;
-		const {value, cursor} = s;
-
-		if (key.ctrl && input === 'z') {
-			const prev = s.snapshots.pop();
-			if (prev === undefined) {
-				update({notice: copy.composer.nothingToRestore});
-				return {type: 'handled'};
-			}
-			update({value: prev, cursor: prev.length, lastOp: null, notice: copy.composer.restored(prev.length)});
-			return {type: 'handled'};
-		}
-		if (key.ctrl && input === 'u') {
-			clear(true);
-			return {type: 'handled'};
-		}
-		if (key.ctrl && input === 'w') {
-			if (!cursor) return {type: 'handled'};
-			snapshot();
-			const before = value.slice(0, cursor).replace(/\S+\s*$/, '');
-			update({value: before + value.slice(cursor), cursor: before.length, lastOp: null, notice: null});
-			return {type: 'handled'};
-		}
-		if (key.ctrl && input === 'a') {
-			update({cursor: value.lastIndexOf('\n', cursor - 1) + 1});
-			return {type: 'handled'};
-		}
-		if (key.ctrl && input === 'e') {
-			const nl = value.indexOf('\n', cursor);
-			update({cursor: nl === -1 ? value.length : nl});
-			return {type: 'handled'};
-		}
-		if (key.return) {
-			if (value[cursor - 1] === '\\') {
-				const v = value.slice(0, cursor - 1) + '\n' + value.slice(cursor);
-				update({value: v, cursor, lastOp: 'type', notice: null});
-				return {type: 'handled'};
-			}
-			if (!value.trim()) return {type: 'handled'};
-			const text = value;
-			s.history.push(text);
-			update({value: '', cursor: 0, snapshots: [], historyIndex: null, lastOp: null, notice: null});
-			return {type: 'submit', text};
-		}
-		if (key.backspace || key.delete) {
-			if (!cursor) return {type: 'handled'};
-			if (s.lastOp !== 'delete') snapshot();
-			update({value: value.slice(0, cursor - 1) + value.slice(cursor), cursor: cursor - 1, lastOp: 'delete', notice: null});
-			return {type: 'handled'};
-		}
-		if (key.leftArrow) {
-			update({cursor: Math.max(0, cursor - 1)});
-			return {type: 'handled'};
-		}
-		if (key.rightArrow) {
-			update({cursor: Math.min(value.length, cursor + 1)});
-			return {type: 'handled'};
-		}
-		if ((key.upArrow || key.downArrow) && !key.shift && !value.includes('\n')) {
-			if (!value && key.downArrow && s.historyIndex === null) return {type: 'unhandled'};
-			if (value && s.historyIndex === null) return {type: 'unhandled'};
-			const h = s.history;
-			if (!h.length) return {type: 'handled'};
-			let i = s.historyIndex ?? h.length;
-			i = key.upArrow ? Math.max(0, i - 1) : i + 1;
-			if (i >= h.length) {
-				update({value: '', cursor: 0, historyIndex: null});
-				return {type: 'handled'};
-			}
-			update({value: h[i]!, cursor: h[i]!.length, historyIndex: i});
-			return {type: 'handled'};
-		}
-		if (key.ctrl || key.meta || key.escape || key.tab || key.upArrow || key.downArrow || key.pageUp || key.pageDown) {
-			return {type: 'unhandled'};
-		}
-		if (input) {
-			const text = input.replace(/\r\n?/g, '\n');
-			update({
-				value: value.slice(0, cursor) + text + value.slice(cursor),
-				cursor: cursor + text.length,
-				lastOp: 'type',
-				historyIndex: null,
-				notice: null,
-			});
-			return {type: 'handled'};
-		}
-		return {type: 'unhandled'};
 	};
 
 	return {
 		get value() {
-			return st.current.value;
+			return state().value;
 		},
 		get cursor() {
-			return st.current.cursor;
+			return state().cursor;
 		},
 		get notice() {
-			return st.current.notice;
+			return state().notice;
 		},
-		setNotice: (notice: string | null) => update({notice}),
-		handle,
-		clear,
-		set,
+		// The text with every paste placeholder expanded: what would be sent.
+		get text() {
+			return ed.text(state());
+		},
+		get pastes() {
+			return state().pastes;
+		},
+		setNotice: (notice: string | null) => commit({...state(), notice}),
+		handle: (input: string, key: Key): ed.ComposerResult => {
+			const {state: next, result} = ed.handleKey(state(), input, key, ed.textColumns(width.current), Date.now());
+			commit(next);
+			return result;
+		},
+		paste: (text: string) => commit(ed.paste(state(), text)),
+		clear: (withNotice: boolean) => commit(ed.clear(state(), withNotice)),
+		set: (value: string) => commit(ed.setValue(state(), value)),
+		// Like set, for when the text already there would otherwise be lost: ↑ can still reach it.
+		replace: (value: string) => commit(ed.setValue(state(), value, true)),
+		setHistory: (entries: string[]) => commit(ed.setBase(state(), entries)),
+		// Called by ComposerView while drawing; it does not re-render.
+		setWidth: (w: number) => {
+			width.current = w;
+		},
 	};
 };
 
 export type Composer = ReturnType<typeof useComposer>;
 
+type Span = {text: string; color: string | undefined; inverse: boolean};
+
+// A selection counts columns from the left of the input, where the prompt
+// takes the first two; the text's own columns start after it.
+const PROMPT = 2;
+const shifted = (columns: [number, number] | null): [number, number] | null => columns && [columns[0] - PROMPT, columns[1] - PROMPT];
+
+// One drawn row as runs of text that share a look: paste placeholders muted,
+// keywords in their own colours (see keywords.ts), the cursor cell inverse (a
+// space when the cursor is at the end of the row).
+// `selected` is the columns of the row's text that are selected, if any; they
+// are drawn inverse, as the cursor is.
+const spans = (value: string, row: ed.Row, cursor: number | null, ranges: [number, number][], colours: (string | undefined)[], selected: [number, number] | null) => {
+	const out: Span[] = [];
+	const add = (text: string, color: string | undefined, inverse: boolean) => {
+		const last = out.at(-1);
+		if (last && last.color === color && last.inverse === inverse) last.text += text;
+		else out.push({text, color, inverse});
+	};
+	let at = row.start;
+	let col = 0;
+	while (at < row.end) {
+		const next = ed.nextGrapheme(value, at);
+		const from = at;
+		const text = value.slice(from, next);
+		const isSelected = !!selected && col >= selected[0] && col < selected[1];
+		add(text, ranges.some(([a, b]) => from >= a && from < b) ? c.muted : colours[from], (from === cursor) !== isSelected);
+		col += stringWidth(text);
+		at = next;
+	}
+	if (cursor === row.end) add(' ', undefined, true);
+	return out;
+};
+
 // Claude Code's input: a ❯ prompt between two grey rules. The ❯ turns grey
-// while the agent works (`dim`), and the placeholder is dimmed text.
-export const ComposerView = ({composer, width, focused, dim, placeholder}: {composer: Composer; width: number; focused: boolean; dim: boolean; placeholder: string}) => {
+// while the agent works (`dim`), and the placeholder is dimmed text. Long text
+// wraps under itself, and past maxRows only a window around the cursor shows.
+// `keywords` is whether the message goes to a Claude agent, which is the one
+// that acts on the words keywords.ts colours.
+export const ComposerView = ({
+	composer,
+	width,
+	focused,
+	dim,
+	placeholder,
+	keywords,
+	pane,
+	selected,
+	maxRows = 10,
+}: {
+	composer: Composer;
+	width: number;
+	focused: boolean;
+	dim: boolean;
+	placeholder: string;
+	keywords: boolean;
+	// For selecting text with the mouse (see selection.ts): the view fills in
+	// `pane`, and draws `selected`, which counts the input's rows from its first.
+	pane: {current: PaneHandle | null};
+	selected: Range | null;
+	maxRows?: number;
+}) => {
+	composer.setWidth(width);
+	const top = useRef(0);
+	const rowsBox = useRef<DOMElement>(null);
 	const {value, cursor} = composer;
-	const lines = value.split('\n');
+	// The rows under the top rule. The prompt's two columns are not text.
+	usePane(pane, {
+		rect: () => screenRect(rowsBox.current!),
+		top: () => top.current,
+		text: range => {
+			const rows = ed.layout(value, ed.textColumns(width));
+			return textOf(range, r => {
+				const row = rows[r];
+				return row && {parts: [{text: '  ', chrome: true}, {text: value.slice(row.start, row.end)}], join: row.nl || r === rows.length - 1 ? null : ''};
+			});
+		},
+	});
 	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
 	const prompt = (first: boolean) => <Text color={focused && !dim ? c.text : c.muted}>{first ? '❯ ' : '  '}</Text>;
-	let offset = 0;
+
+	let body: ReactNode;
+	if (value === '') {
+		top.current = 0;
+		body = (
+			<Text wrap="truncate-end">
+				{prompt(true)}
+				{/* The cursor sits on the placeholder's first letter, as Claude Code's does. */}
+				<Text inverse={focused} dimColor={!focused}>
+					{placeholder[0]}
+				</Text>
+				<Text dimColor>{placeholder.slice(1)}</Text>
+			</Text>
+		);
+	} else {
+		const rows = ed.layout(value, ed.textColumns(width));
+		const cursorRow = ed.rowOf(rows, cursor);
+		// Keep the window where it was while the cursor stays inside it.
+		let first = top.current;
+		if (cursorRow < first) first = cursorRow;
+		if (cursorRow >= first + maxRows) first = cursorRow - maxRows + 1;
+		first = Math.max(0, Math.min(first, rows.length - maxRows));
+		top.current = first;
+		const ranges = ed.pasteRanges(value, composer.pastes);
+		const colours = keywords ? keywordColours(value) : [];
+		body = rows.slice(first, first + maxRows).map((row, k) => {
+			const i = first + k;
+			return (
+				<Text key={i}>
+					{prompt(i === 0)}
+					{spans(value, row, focused && i === cursorRow ? cursor : null, ranges, colours, shifted(columnsOf(selected, i))).map((s, j) => (
+						<Text key={j} inverse={s.inverse} color={s.color}>
+							{s.text}
+						</Text>
+					))}
+				</Text>
+			);
+		});
+	}
+
 	return (
 		<Box width={width} flexShrink={0} flexDirection="column">
 			{rule}
-			{value === '' ? (
-				<Text wrap="truncate-end">
-					{prompt(true)}
-					{/* The cursor sits on the placeholder's first letter, as Claude Code's does. */}
-					<Text inverse={focused} dimColor={!focused}>
-						{placeholder[0]}
-					</Text>
-					<Text dimColor>{placeholder.slice(1)}</Text>
-				</Text>
-			) : (
-				lines.map((line, i) => {
-					const start = offset;
-					offset += line.length + 1;
-					const at = cursor - start;
-					const hasCursor = focused && at >= 0 && at <= line.length;
-					return (
-						<Text key={i}>
-							{prompt(i === 0)}
-							{hasCursor ? (
-								<>
-									<Text>{line.slice(0, at)}</Text>
-									<Text inverse>{line[at] ?? ' '}</Text>
-									<Text>{line.slice(at + 1)}</Text>
-								</>
-							) : (
-								<Text>{line}</Text>
-							)}
-						</Text>
-					);
-				})
-			)}
+			<Box ref={rowsBox} flexDirection="column" flexShrink={0}>
+				{body}
+			</Box>
 			{rule}
 		</Box>
 	);

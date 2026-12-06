@@ -6,11 +6,17 @@
 //     -- npx tsx src/mockups/index.tsx 1
 //
 // Steps: wait:<ms>  key:<name>  type:<text, _ for space>  snap:<name>
+//        paste:<text, _ for space, | for a new line>  (a bracketed paste)
 //        exited:<ms>  (fail unless the program has quit within ms)
 //        wheel:<up|down>@<col>,<row>[*<count>]  (SGR mouse wheel reports, cells from 1)
+//        click:<col>,<row>  (a left-button press and release, cells from 1)
+//        drag:<col>,<row>-<col>,<row>  (press on the first cell, move to the second with
+//                                      the button held, release there)
 // Options: --profile homebrew|basic  Terminal.app profile colours (default homebrew)
-// Keys:  ctrl+<letter> esc enter tab backspace up down left right
-//        shift+up shift+down shift+tab pgup pgdn
+// Keys:  ctrl+<letter> meta+<letter> cmd+<letter> cmd+shift+<letter> (cmd is the
+//        "super" modifier the t3tui app sends) esc enter tab backspace delete
+//        up down left right home end opt+left opt+right opt+backspace
+//        opt+enter shift+up shift+down shift+tab pgup pgdn
 //
 // The child sees TERM_PROGRAM=Apple_Terminal and no COLORTERM, so colour
 // output is limited to 256 colours exactly as in macOS Terminal.app.
@@ -54,11 +60,20 @@ const keys: Record<string, string> = {
 	pgup: '\x1b[5~',
 	pgdn: '\x1b[6~',
 	space: ' ',
+	delete: '\x1b[3~',
+	home: '\x1b[H',
+	end: '\x1b[F',
+	'opt+left': '\x1b[1;3D',
+	'opt+right': '\x1b[1;3C',
+	'opt+backspace': '\x1b\x7f',
+	'opt+enter': '\x1b\r',
 };
 const encodeKey = (name: string): string => {
 	const meta = /^meta\+(.)$/.exec(name);
 	if (meta) return '\x1b' + meta[1];
-	const ctrl = /^ctrl\+([a-z\\\]])$/.exec(name);
+	const cmd = /^cmd\+(shift\+)?([a-z0-9])$/.exec(name);
+	if (cmd) return `\x1b[${cmd[2]!.charCodeAt(0)};${cmd[1] ? 10 : 9}u`;
+	const ctrl = /^ctrl\+([a-z\\\]_])$/.exec(name);
 	if (ctrl) return String.fromCharCode(ctrl[1]!.charCodeAt(0) & 0x1f);
 	const k = keys[name];
 	if (k === undefined) throw new Error(`shoot: unknown key "${name}"`);
@@ -226,6 +241,9 @@ try {
 		} else if (kind === 'type') {
 			send(arg.replace(/_/g, ' '));
 			await sleep(150);
+		} else if (kind === 'paste') {
+			send(`\x1b[200~${arg.replace(/_/g, ' ').replace(/\|/g, '\n')}\x1b[201~`);
+			await sleep(150);
 		} else if (kind === 'wheel') {
 			const m = /^(up|down)@(\d+),(\d+)(?:\*(\d+))?$/.exec(arg);
 			if (!m) throw new Error(`shoot: bad wheel step "${step}" (want wheel:up@col,row*count)`);
@@ -235,6 +253,24 @@ try {
 				send(report);
 				await sleep(15);
 			}
+			await sleep(150);
+		} else if (kind === 'click') {
+			const m = /^(\d+),(\d+)$/.exec(arg);
+			if (!m) throw new Error(`shoot: bad click step "${step}" (want click:col,row)`);
+			send(`\x1b[<0;${m[1]};${m[2]}M`);
+			send(`\x1b[<0;${m[1]};${m[2]}m`);
+			await sleep(150);
+		} else if (kind === 'drag') {
+			const m = /^(\d+),(\d+)-(\d+),(\d+)$/.exec(arg);
+			if (!m) throw new Error(`shoot: bad drag step "${step}" (want drag:col,row-col,row)`);
+			const [x0, y0, x1, y1] = m.slice(1).map(Number) as [number, number, number, number];
+			send(`\x1b[<0;${x0};${y0}M`);
+			// Movement with the button held is reported as button 32, a few cells at a time.
+			for (let i = 1; i <= 4; i++) {
+				send(`\x1b[<32;${Math.round(x0 + ((x1 - x0) * i) / 4)};${Math.round(y0 + ((y1 - y0) * i) / 4)}M`);
+				await sleep(30);
+			}
+			send(`\x1b[<0;${x1};${y1}m`);
 			await sleep(150);
 		} else if (kind === 'snap') await snap(arg);
 		else throw new Error(`shoot: unknown step "${step}"`);

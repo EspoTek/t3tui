@@ -2,21 +2,25 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ImportPlan, ImportResult, ModelChoice, Msg, Project, SearchHit, Snapshot, Thread, Usage} from './model.ts';
-import {ago, elapsed, useBackend} from './backend.tsx';
-import {useKeys, useTick} from './keys.tsx';
-import {navOrder} from './Sidebar.tsx';
-import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, glyphFor, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, sectionOf, slug, trunc, windowAround, type Section} from './ui.tsx';
+import type {ImportPlan, ImportResult, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
+import {ago, useBackend} from './backend.tsx';
+import {POPUP, isChord, isCtrl, useKeys, useTick} from './keys.tsx';
+import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
 // as Claude Code's do, and gets at most `height` rows.
 type Size = {width: number; height: number};
-const DIALOG = 10;
+const DIALOG = POPUP;
 
-// A one-line text field: typing appends, backspace deletes, ctrl+u clears.
-const useLine = (initial = '') => {
+// A one-line text field: typing appends, backspace deletes (a whole word with
+// ⌥ or ctrl+w), ctrl+u clears.
+export const useLine = (initial = '') => {
 	const [value, setValue] = useState(initial);
 	const handle = (input: string, key: Key) => {
+		if ((key.backspace && (key.meta || key.ctrl)) || isCtrl(input, key, 'w')) {
+			setValue(v => v.replace(/\S+\s*$/, ''));
+			return true;
+		}
 		if (key.backspace || key.delete) {
 			setValue(v => v.slice(0, -1));
 			return true;
@@ -25,7 +29,7 @@ const useLine = (initial = '') => {
 			setValue('');
 			return true;
 		}
-		if (input && !key.ctrl && !key.meta && !key.return && !key.escape && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow) {
+		if (input && !key.ctrl && !key.meta && !key.super && !key.return && !key.escape && !key.tab && !key.upArrow && !key.downArrow && !key.leftArrow && !key.rightArrow) {
 			setValue(v => v + input);
 			return true;
 		}
@@ -34,16 +38,18 @@ const useLine = (initial = '') => {
 	return {value, setValue, handle};
 };
 
-const moveSel = (key: Key, sel: number, n: number) => {
-	if (key.upArrow) return Math.max(0, sel - 1);
-	if (key.downArrow) return Math.min(Math.max(0, n - 1), sel + 1);
+// ↑/↓ and ctrl+p/ctrl+n move through a list, as in Claude Code; so do k/j
+// (`letters`) in a list that has no search box to type them into.
+export const moveSel = (input: string, key: Key, sel: number, n: number, letters = false) => {
+	if (key.upArrow || isCtrl(input, key, 'p') || (letters && input === 'k' && !key.ctrl && !key.meta)) return Math.max(0, sel - 1);
+	if (key.downArrow || isCtrl(input, key, 'n') || (letters && input === 'j' && !key.ctrl && !key.meta)) return Math.min(Math.max(0, n - 1), sel + 1);
 	return sel;
 };
 
 // A list of two-line entries (a label, then a grey line under it) with a blank
 // row between them and grey group headings, the way /resume lays out sessions.
-type Entry = {key: string; group: string | null; label: string; detail: ReactNode};
-const EntryList = ({entries, sel, rows}: {entries: Entry[]; sel: number; rows: number}) => {
+export type Entry = {key: string; group: string | null; label: string; detail: ReactNode};
+export const EntryList = ({entries, sel, rows}: {entries: Entry[]; sel: number; rows: number}) => {
 	// Each entry is three rows (label, detail, gap); a new group adds a heading.
 	const per = 3;
 	const view = windowAround(entries, sel, Math.max(1, Math.floor(rows / per) - 1));
@@ -68,107 +74,34 @@ const EntryList = ({entries, sel, rows}: {entries: Entry[]; sel: number; rows: n
 	return <>{out}</>;
 };
 
-// ---------------------------------------------------------------- resume
-
-// Finding a thread: what you type filters titles, projects and machines at
-// once, and from two letters on T3 also searches the messages themselves.
-export const ResumeDialog = ({size, threads, currentId, tick, onPick, onShelve, onClose}: {size: Size; threads: Thread[]; currentId: string | null; tick: number; onPick: (id: string) => void; onShelve: (id: string) => void; onClose: () => void}) => {
-	const backend = useBackend();
-	const q = useLine();
-	const [hits, setHits] = useState<SearchHit[] | null>([]);
-	const [error, setError] = useState<string | null>(null);
-	const query = q.value.trim();
-	useEffect(() => {
-		if (query.length < 2) {
-			setHits([]);
-			return;
-		}
-		setHits(null);
-		let live = true;
-		const timer = setTimeout(() => {
-			backend.search(query).then(
-				h => live && (setHits(h), setError(null)),
-				(e: Error) => live && setError(e.message),
-			);
-		}, 250);
-		return () => {
-			live = false;
-			clearTimeout(timer);
-		};
-	}, [query, backend]);
-
-	const now = Date.now();
-	const detailOf = (t: Thread) => {
-		const s = sectionOf(t);
-		const {glyph, color} = glyphFor(t, tick);
-		const when = s === 'working' ? elapsed(t.startedAt, now) : ago(t.updatedAt, now);
-		return (
-			<>
-				<Text color={color}>{glyph}</Text>
-				<Text color={c.muted}>{` ${t.projectName} ${g.dot} ${t.machineName} ${g.dot} ${when}`}</Text>
-			</>
-		);
-	};
-	const titled = navOrder(threads)
-		.filter(t => fuzzy(query, `${t.projectName} ${t.title} ${t.machineName}`))
-		.map((t, i) => ({t, i, r: Math.min(matchRank(query, t.title, `${t.projectName} ${t.machineName}`), matchRank(query, t.projectName, t.title))}))
-		.sort((a, b) => a.r - b.r || a.i - b.i)
-		.map(x => x.t);
-	const byMessage = (hits ?? []).filter(h => !titled.some(t => t.id === h.threadId)).flatMap(h => {
-		const t = threads.find(x => x.id === h.threadId);
-		return t ? [{t, h}] : [];
-	});
-	const entries: Entry[] = [
-		...titled.map(t => ({key: t.id, group: query ? null : copy.sections[sectionOf(t) as Section], label: t.title, detail: detailOf(t)})),
-		...byMessage.map(({t, h}) => ({
-			key: `m-${t.id}`,
-			group: copy.resume.inMessages,
-			label: t.title,
-			detail: (
-				<>
-					<Text color={c.muted}>{`${t.projectName} ${g.dot} …${h.before.replace(/\s+/g, ' ').slice(-30)}`}</Text>
-					<Text color={c.highlight} bold>
-						{h.match}
-					</Text>
-					<Text color={c.muted}>{h.after.replace(/\s+/g, ' ')}</Text>
-				</>
-			),
-		})),
-	];
-	const ids = [...titled.map(t => t.id), ...byMessage.map(x => x.t.id)];
-	const [sel, setSel] = useState(() => Math.max(0, ids.indexOf(currentId ?? '')));
-	const s = Math.min(sel, Math.max(0, entries.length - 1));
-	useKeys((input, key) => {
-		if (key.escape) return onClose();
-		if (key.return && ids[s]) return onPick(ids[s]);
-		if (key.meta && input === 's' && ids[s]) return onShelve(ids[s]);
-		const next = moveSel(key, s, entries.length);
-		if (next !== s) return setSel(next);
-		if (q.handle(input, key)) setSel(0);
-	}, DIALOG);
-	const inner = size.width - 4;
-	const status = error ?? (hits === null ? copy.resume.searching : entries.length ? null : copy.resume.none);
-	const rows = size.height - dialogChrome(undefined, size.width) - SEARCH_BOX_ROWS - 1;
-	return (
-		<Dialog width={size.width} title={copy.resume.title} footer={copy.resume.footer} gap={false}>
-			<SearchBox value={q.value} placeholder={copy.resume.search} width={inner} />
-			{status ? <Text color={error ? c.err : c.muted}>{`  ${status}`}</Text> : <Text> </Text>}
-			<EntryList entries={entries} sel={s} rows={rows} />
-		</Dialog>
-	);
-};
-
 // ---------------------------------------------------------------- new thread
 
-type Where = {kind: 'project'; project: Project} | {kind: 'none'; project: Project} | {kind: 'create'};
+type Where = {kind: 'project'; project: Project} | {kind: 'none'; machine: Machine} | {kind: 'create'};
 
-// Where a new thread runs. The model comes from the thread you start it from,
-// and /model or /effort change it before the first message, as for any thread.
-export const NewThreadDialog = ({size, snapshot, onPick, onCreateProject, onClose}: {size: Size; snapshot: Snapshot; onPick: (project: Project, worktree: boolean) => void; onCreateProject: () => void; onClose: () => void}) => {
+// Which project a new thread is for. Whether it gets a worktree, and its
+// model, are chosen on the new-thread screen itself.
+export const ProjectDialog = ({
+	size,
+	snapshot,
+	onPick,
+	onScratch,
+	onCreateProject,
+	onClose,
+}: {
+	size: Size;
+	snapshot: Snapshot;
+	onPick: (project: Project) => void;
+	// "No project" on this machine.
+	onScratch: (machineId: string) => void;
+	onCreateProject: () => void;
+	onClose: () => void;
+}) => {
 	const q = useLine();
 	const [sel, setSel] = useState(0);
-	const [worktree, setWorktree] = useState(true);
-	const localScratch = snapshot.projects.find(p => p.scratch && snapshot.machines.find(m => m.id === p.machineId)?.local);
+	// "No project" on each machine t3tui is connected to, this one first.
+	const scratch = snapshot.machines
+		.filter(m => m.online && fuzzy(q.value, `${copy.project.noProject} ${m.name}`))
+		.sort((a, b) => Number(b.local) - Number(a.local));
 	const projects = snapshot.projects
 		.filter(p => !p.scratch)
 		.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
@@ -177,20 +110,20 @@ export const NewThreadDialog = ({size, snapshot, onPick, onCreateProject, onClos
 		.sort((a, b) => a.r - b.r || a.i - b.i)
 		.map(x => x.p);
 	const choices: Where[] = [
-		...(localScratch && !q.value ? [{kind: 'none' as const, project: localScratch}] : []),
+		...scratch.map(m => ({kind: 'none' as const, machine: m})),
 		...(!q.value ? [{kind: 'create' as const}] : []),
 		...projects.map(p => ({kind: 'project' as const, project: p})),
 	];
 	const s = Math.min(sel, Math.max(0, choices.length - 1));
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
-		if (key.tab) return setWorktree(w => !w);
 		if (key.return && choices[s]) {
 			const ch = choices[s];
 			if (ch.kind === 'create') return onCreateProject();
-			return onPick(ch.project, worktree && ch.kind === 'project');
+			if (ch.kind === 'none') return onScratch(ch.machine.id);
+			return onPick(ch.project);
 		}
-		const next = moveSel(key, s, choices.length);
+		const next = moveSel(input, key, s, choices.length);
 		if (next !== s) return setSel(next);
 		if (q.handle(input, key)) setSel(0);
 	}, DIALOG);
@@ -198,18 +131,14 @@ export const NewThreadDialog = ({size, snapshot, onPick, onCreateProject, onClos
 		ch.kind === 'project'
 			? {key: ch.project.id, group: null, label: ch.project.name, detail: <Text color={c.muted}>{`${ch.project.machineName} ${g.dot} ${shortPath(ch.project.path, size.width - 30)} ${g.dot} ${ago(ch.project.lastUsedAt)}`}</Text>}
 			: ch.kind === 'none'
-				? {key: 'none', group: null, label: copy.newThread.noProject, detail: <Text color={c.muted}>{copy.newThread.noProjectHint}</Text>}
-				: {key: 'create', group: null, label: copy.newThread.newProject, detail: <Text color={c.muted}>{copy.newThread.newProjectHint}</Text>},
+				? {key: `none-${ch.machine.id}`, group: null, label: copy.project.noProject, detail: <Text color={c.muted}>{`${ch.machine.name} ${g.dot} ${copy.project.noProjectHint}`}</Text>}
+				: {key: 'create', group: null, label: copy.project.newProject, detail: <Text color={c.muted}>{copy.project.newProjectHint}</Text>},
 	);
 	const inner = size.width - 4;
-	const rows = size.height - dialogChrome(copy.newThread.subtitle, size.width) - SEARCH_BOX_ROWS - 2;
+	const rows = size.height - dialogChrome(copy.project.subtitle, size.width) - SEARCH_BOX_ROWS - 1;
 	return (
-		<Dialog width={size.width} title={copy.newThread.title} subtitle={copy.newThread.subtitle} footer={copy.newThread.footer} gap={false}>
-			<SearchBox value={q.value} placeholder={copy.newThread.search} width={inner} />
-			<Text>
-				<Text bold>{`  ${copy.newThread.workIn}  `}</Text>
-				<Text color={c.accent}>{worktree ? copy.newThread.where[0] : copy.newThread.where[1]}</Text>
-			</Text>
+		<Dialog width={size.width} title={copy.project.title} subtitle={copy.project.subtitle} footer={copy.project.footer} gap={false}>
+			<SearchBox value={q.value} placeholder={copy.project.search} width={inner} />
 			<Text> </Text>
 			<EntryList entries={entries} sel={s} rows={rows} />
 		</Dialog>
@@ -221,10 +150,10 @@ export const NewThreadDialog = ({size, snapshot, onPick, onCreateProject, onClos
 export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {size: Size; messages: Msg[]; worktree: boolean; onRewind: (userMessageId: string) => void; onClose: () => void}) => {
 	const prompts = messages.filter((m): m is Extract<Msg, {kind: 'user'}> => m.kind === 'user');
 	const [sel, setSel] = useState(Math.max(0, prompts.length - 1));
-	useKeys((_input, key) => {
+	useKeys((input, key) => {
 		if (key.escape) return onClose();
 		if (key.return && prompts[sel]) return onRewind(prompts[sel].id);
-		setSel(moveSel(key, sel, prompts.length));
+		setSel(moveSel(input, key, sel, prompts.length, true));
 	}, DIALOG);
 	const subtitle = copy.rewind.subtitle(worktree);
 	const rows = size.height - dialogChrome(subtitle, size.width);
@@ -254,7 +183,7 @@ const UsageWindows = ({windows}: {windows: Usage[number]['windows']}) => (
 
 export const UsageDialog = ({size, snapshot, onClose}: {size: Size; snapshot: Snapshot; onClose: () => void}) => {
 	useKeys((input, key) => {
-		if (key.escape || key.return || (key.meta && input === 'u')) onClose();
+		if (key.escape || key.return || (isChord(key) && input === 'u')) onClose();
 	}, DIALOG);
 	return (
 		<Dialog width={size.width} title={copy.usage.title} footer={copy.usage.footer}>
@@ -312,7 +241,7 @@ export const ModelDialog = ({
 			const d = key.rightArrow ? 1 : -1;
 			return setEffortIdx(i => Math.max(0, Math.min(m.efforts.length - 1, Math.min(i, m.efforts.length - 1) + d)));
 		}
-		setSel(moveSel(key, sel, models.length));
+		setSel(moveSel(input, key, sel, models.length, true));
 	}, DIALOG);
 
 	type Row = {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number};

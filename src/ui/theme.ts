@@ -78,7 +78,6 @@ export const g = {
 	model: '◆',
 	session: '✎',
 	worktree: '⌂',
-	block: '▌',
 	fill: '▓',
 	empty: '░',
 	pr: '⇡',

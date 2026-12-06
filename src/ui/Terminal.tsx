@@ -1,5 +1,5 @@
-import {useEffect, useReducer} from 'react';
-import {Box, Text, type Key} from 'ink';
+import {useEffect, useReducer, useRef} from 'react';
+import {Box, Text, type DOMElement, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {c} from './theme.ts';
 import {copy} from './copy.ts';
@@ -9,6 +9,7 @@ import {useKeys} from './keys.tsx';
 import {xterm256} from './theme.ts';
 import {MOD, trunc} from './ui.tsx';
 import {WHEEL_LINES} from './mouse.ts';
+import {columnsOf, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
 
 // A T3 terminal session for a thread, drawn through a headless terminal
 // emulator so full-screen programs and colours work. Sessions and their
@@ -94,7 +95,9 @@ const colourOf = (palette: boolean, rgb: boolean, value: number): string | undef
 
 type Run = {text: string; fg?: string; bg?: string; bold: boolean; dim: boolean; italic: boolean; underline: boolean; inverse: boolean};
 
-const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null): Run[] => {
+// `selected` is the columns of the row that are selected, if any; they are
+// drawn inverse, as the cursor is.
+const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null, selected: [number, number] | null): Run[] => {
 	const buf = emulator.buffer.active;
 	const line = buf.getLine(buf.viewportY + y);
 	const runs: Run[] = [];
@@ -111,7 +114,7 @@ const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null): R
 			dim: !!cell.isDim(),
 			italic: !!cell.isItalic(),
 			underline: !!cell.isUnderline(),
-			inverse: !!cell.isInverse() !== (x === cursorX),
+			inverse: (!!cell.isInverse() !== (x === cursorX)) !== (!!selected && x >= selected[0] && x < selected[1]),
 		};
 		const last = runs.at(-1);
 		if (last && last.fg === run.fg && last.bg === run.bg && last.bold === run.bold && last.dim === run.dim && last.italic === run.italic && last.underline === run.underline && last.inverse === run.inverse) {
@@ -126,10 +129,12 @@ const bytesFor = (input: string, key: Key, appCursor: boolean): string => {
 	const arrow = (ch: string) => (appCursor ? `\u001bO${ch}` : `\u001b[${ch}`);
 	if (key.upArrow) return arrow('A');
 	if (key.downArrow) return arrow('B');
-	if (key.rightArrow) return arrow('C');
-	if (key.leftArrow) return arrow('D');
+	// ⌥→ and ⌥← move by a word in a shell, which reads them as ESC f and ESC b.
+	if (key.rightArrow) return key.meta ? '\u001bf' : arrow('C');
+	if (key.leftArrow) return key.meta ? '\u001bb' : arrow('D');
 	if (key.return) return '\r';
-	if (key.backspace || key.delete) return '\u007f';
+	if (key.backspace) return key.meta ? '\u001b\u007f' : '\u007f';
+	if (key.delete) return '\u001b[3~';
 	if (key.tab) return key.shift ? '\u001b[Z' : '\t';
 	if (key.escape) return '\u001b';
 	if (key.pageUp) return '\u001b[5~';
@@ -137,6 +142,8 @@ const bytesFor = (input: string, key: Key, appCursor: boolean): string => {
 	if (key.home) return '\u001b[H';
 	if (key.end) return '\u001b[F';
 	if (key.ctrl && input.length === 1) return String.fromCharCode(input.toLowerCase().charCodeAt(0) & 0x1f);
+	// A ⌘ key the workspace had no use for is not something a shell can take.
+	if (key.super) return '';
 	if (key.meta) return '\u001b' + input;
 	return input;
 };
@@ -149,6 +156,9 @@ export const TerminalPane = ({
 	height,
 	focused,
 	onGlobal,
+	pane,
+	selected,
+	onChanged,
 }: {
 	threadId: string;
 	kind: TerminalKind;
@@ -156,9 +166,16 @@ export const TerminalPane = ({
 	width: number;
 	height: number;
 	focused: boolean;
-	// ⌘/⌥ shortcuts go to the workspace first (⌘T hides this pane); anything
-	// it doesn't use is passed to the shell.
+	// t3tui's own shortcuts go to the workspace first (⌘T hides this pane);
+	// anything it doesn't use is passed to the shell.
 	onGlobal: (input: string, key: Key) => boolean;
+	// For selecting text with the mouse (see selection.ts): the pane fills in
+	// `pane`, and draws `selected`, which counts the rows on screen from the
+	// top one. `onChanged` runs when what is on screen changes (output, or the
+	// scrollback moving), after which a selection would be on other text.
+	pane: {current: PaneHandle | null};
+	selected: Range | null;
+	onChanged: () => void;
 }) => {
 	const backend = useBackend();
 	const cols = Math.max(10, width);
@@ -167,12 +184,31 @@ export const TerminalPane = ({
 	const entry = ensure(backend, threadId, kind, cols, rows);
 	const [, redraw] = useReducer((x: number) => x + 1, 0);
 
+	const changed = useRef(onChanged);
+	changed.current = onChanged;
 	useEffect(() => {
-		entry.listeners.add(redraw);
+		const update = () => {
+			changed.current();
+			redraw();
+		};
+		entry.listeners.add(update);
 		return () => {
-			entry.listeners.delete(redraw);
+			entry.listeners.delete(update);
 		};
 	}, [entry]);
+
+	const shell = useRef<DOMElement>(null);
+	usePane(pane, {
+		rect: () => screenRect(shell.current!),
+		top: () => 0,
+		text: range =>
+			textOf(range, y => {
+				const buf = entry.emulator.buffer.active;
+				const line = buf.getLine(buf.viewportY + y);
+				// A line the shell wrapped carries on in the next one with nothing between.
+				return line && {parts: [{text: line.translateToString(false)}], join: buf.getLine(buf.viewportY + y + 1)?.isWrapped ? '' : null};
+			}),
+	});
 
 	useEffect(() => {
 		if (entry.emulator.cols === cols && entry.emulator.rows === rows) return;
@@ -180,21 +216,25 @@ export const TerminalPane = ({
 		entry.session?.resize(cols, rows);
 	}, [entry, cols, rows]);
 
+	const send = (data: string) => {
+		if (!data || !entry.session) return;
+		// Typing brings a pane scrolled back through its history down to the prompt.
+		if (entry.emulator.buffer.active.viewportY !== entry.emulator.buffer.active.baseY) {
+			entry.emulator.scrollToBottom();
+			redraw();
+		}
+		entry.session.write(data);
+	};
 	useKeys(
 		(input, key) => {
-			if (key.meta && onGlobal(input, key)) return;
-			const data = bytesFor(input, key, entry.emulator.modes.applicationCursorKeysMode);
-			if (!data || !entry.session) return;
-			// Typing brings a pane scrolled back through its history down to the prompt.
-			if (entry.emulator.buffer.active.viewportY !== entry.emulator.buffer.active.baseY) {
-				entry.emulator.scrollToBottom();
-				redraw();
-			}
-			entry.session.write(data);
+			if ((key.meta || key.super) && onGlobal(input, key)) return;
+			send(bytesFor(input, key, entry.emulator.modes.applicationCursorKeysMode));
 		},
 		5,
 		focused,
 		true,
+		// A paste goes in marked as one when the program in the shell asked for that.
+		text => send(entry.emulator.modes.bracketedPasteMode ? `\u001b[200~${text}\u001b[201~` : text),
 	);
 
 	const title = copy.terminal.title(label);
@@ -216,15 +256,17 @@ export const TerminalPane = ({
 			) : !entry.session ? (
 				<Text color={c.muted}>{copy.terminal.opening}</Text>
 			) : (
-				Array.from({length: rows}, (_, y) => (
-					<Text key={y} wrap="truncate-end">
-						{rowRuns(entry.emulator, y, y === cursorRow ? buf.cursorX : null).map((r, i) => (
-							<Text key={i} color={r.fg} backgroundColor={r.bg} bold={r.bold} dimColor={r.dim} italic={r.italic} underline={r.underline} inverse={r.inverse}>
-								{r.text}
-							</Text>
-						))}
-					</Text>
-				))
+				<Box ref={shell} flexDirection="column" flexShrink={0}>
+					{Array.from({length: rows}, (_, y) => (
+						<Text key={y} wrap="truncate-end">
+							{rowRuns(entry.emulator, y, y === cursorRow ? buf.cursorX : null, columnsOf(selected, y)).map((r, i) => (
+								<Text key={i} color={r.fg} backgroundColor={r.bg} bold={r.bold} dimColor={r.dim} italic={r.italic} underline={r.underline} inverse={r.inverse}>
+									{r.text}
+								</Text>
+							))}
+						</Text>
+					))}
+				</Box>
 			)}
 		</Box>
 	);

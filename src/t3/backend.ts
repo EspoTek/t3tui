@@ -1,10 +1,12 @@
 // The T3 data source: one WebSocket connection per T3 server, mapped into the
 // view model the UI draws. Every write is a T3 orchestration command.
 //
-// Tonight only this machine's server is connected. The other machines are
-// listed from this server's linked environments and shown as not connected:
-// T3's MCP forwarding can't approve requests, set tags or open terminals on
-// them, so they need direct connections with a token for each machine.
+// This machine's server is always connected; each linked machine gets its own
+// connection once `t3tui link` has given t3tui a token there.
+//
+// The screen never waits for T3 to answer. A change T3 sends about the open
+// thread is applied as it arrives, and what you do yourself (send, shelve,
+// switch mode, rename) shows at once and is confirmed or undone when T3 replies.
 
 import {execFile, execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
@@ -12,6 +14,7 @@ import {existsSync, mkdirSync, readFileSync, readdirSync, statSync} from 'node:f
 import {homedir} from 'node:os';
 import {join, relative, resolve} from 'node:path';
 import {promisify} from 'node:util';
+import {saveFetchedCopy} from './fetched.ts';
 import {RpcConnection, type ConnectionState} from './rpc.ts';
 import type {
 	Approval,
@@ -26,6 +29,8 @@ import type {
 	Provider,
 	PullRequest,
 	Question,
+	QueuedMessage,
+	SecretRequest,
 	SearchHit,
 	Snapshot,
 	TerminalSession,
@@ -51,6 +56,13 @@ type ShellThread = {
 	worktreePath: string | null;
 	status: string;
 	activeRunId: string | null;
+	// Set while a run is doing something (T3 counts the thread as live).
+	activityRunStatus: string | null;
+	// Waiting on another thread to finish.
+	blockedOnThreadWait: boolean;
+	// Work the agent left running after its turn, such as a subagent or a
+	// monitor. T3 shows the thread as waiting until it ends.
+	pendingBackgroundTasks: unknown[];
 	latestRunId: string | null;
 	latestRunStartedAt?: string | null;
 	pendingRuntimeRequest: {id: string; kind: string} | null;
@@ -64,6 +76,9 @@ type ShellThread = {
 	deletedAt?: string | null;
 	updatedAt: string;
 	lineage?: {parentThreadId: string | null; relationshipToParent: 'fork' | 'subagent' | null};
+	// On a thread that a thread on another machine delegated: that thread, and
+	// the machine it is on. T3 records nothing about it on the parent's side.
+	delegatedFrom?: {environmentId: string; threadId: string} | null;
 };
 type ShellProject = {id: string; title: string; workspaceRoot: string; archivedAt?: string | null; updatedAt: string; trackedFolders?: {path: string; name: string; discovered?: boolean}[]};
 type ShellItem =
@@ -75,16 +90,25 @@ type ShellItem =
 	| {kind: 'thread.updated'; location: 'active' | 'archive'; thread: ShellThread}
 	| {kind: 'thread.removed'; threadId: string};
 type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; [k: string]: unknown};
-type Run = {id: string; ordinal: number; userMessageId: string | null; status: string; startedAt: string | null; completedAt: string | null};
+// How full the agent's context window is, as the agent last reported it.
+type TokenUsage = {usedTokens: number; maxTokens?: number | null; updatedAt: string};
+// A run that is waiting behind the active one has status 'queued'.
+type Run = {id: string; ordinal: number; userMessageId: string | null; status: string; startedAt: string | null; completedAt: string | null; queuePosition?: number | null};
+// T3's own follow-ups (a delegated task finishing, a notification) are
+// messages too, and are marked as such.
+type ThreadMessage = {id: string; text?: string; context?: {guest?: {text?: string}}; delegatedCompletion?: unknown; notification?: unknown};
 type Projection = {
 	thread: ShellThread;
 	runs: Run[];
+	messages: ThreadMessage[];
 	checkpoints: {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number}[];
 	runtimeRequests: {id: string; status: string}[];
 	visibleTurnItems: {item: TurnItem}[];
 	// The agent conversations behind the thread; one handed between agents has
 	// several. For Claude, nativeId is the Claude Code session id.
-	providerThreads: {driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null}[];
+	providerThreads: {id: string; driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
+	// One per turn the agent took; a turn reports its token use once the agent has answered.
+	providerTurns: {providerThreadId: string; ordinal: number; tokenUsage?: TokenUsage | null}[];
 };
 type ServerProvider = {
 	instanceId: string;
@@ -92,7 +116,7 @@ type ServerProvider = {
 	displayName?: string;
 	enabled?: boolean;
 	models?: {slug: string; name: string; isLegacy?: boolean}[];
-	usageLimits?: {windows?: {label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
+	usageLimits?: {windows?: {id?: string; label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
 	// The agent's own slash commands (built-ins and skills); a workspace
 	// snapshot holds the ones it offers in a particular folder.
 	slashCommands?: SlashCommandInfo[];
@@ -105,6 +129,9 @@ type PeerLink = {environmentId: string; label: string; urls: string[]; status: s
 // ---- mapping ---------------------------------------------------------------
 
 const WORKING = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
+// T3's own rule for a thread that is still at work: a run in progress, or work
+// the thread is waiting on (a subagent, a monitor, another thread).
+const busy = (t: ShellThread) => WORKING.has(t.status) || t.activityRunStatus !== null || t.blockedOnThreadWait || t.pendingBackgroundTasks.length > 0;
 const providerOf = (driverOrInstance: string): Provider =>
 	driverOrInstance.startsWith('claude') ? 'claude' : driverOrInstance.startsWith('codex') ? 'codex' : driverOrInstance.startsWith('antigravity') ? 'agy' : 'other';
 // Each driver names its reasoning option differently.
@@ -140,119 +167,247 @@ const itemStatus = (it: TurnItem): 'ok' | 'err' | 'run' => {
 	return 'run';
 };
 
+type DiffLine = {n: number; s: ' ' | '+' | '-'; t: string};
+
+// The line of the conversation a turn item becomes, or null for the ones that
+// aren't drawn (reasoning, checkpoints, notices, plans and requests).
+const buildItemMsg = (it: TurnItem, cwd: string): Msg | null => {
+	switch (it.type) {
+		case 'user_message':
+			return {kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)};
+		case 'assistant_message':
+			return String(it['text'] ?? '').trim() ? {kind: 'assistant', id: it.id, text: String(it['text']).replace(/^\n+/, '').trimEnd()} : null;
+		case 'command_execution': {
+			// T3's own "Preparing workspace" step isn't something the agent did.
+			if (it['input'] === 'Preparing workspace') return null;
+			const failed = it['outputIndicatesFailure'] === true || (typeof it['exitCode'] === 'number' && it['exitCode'] !== 0);
+			return {
+				kind: 'tool',
+				id: it.id,
+				name: 'Bash',
+				arg: toolArg(it['input']),
+				status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
+				out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
+			};
+		}
+		case 'dynamic_tool':
+		case 'file_search':
+		case 'web_search':
+			return {
+				kind: 'tool',
+				id: it.id,
+				name: String(it['toolName'] ?? (it.type === 'web_search' ? 'WebSearch' : 'Search')),
+				arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
+				status: itemStatus(it),
+				out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
+			};
+		case 'file_change': {
+			const file = String(it['fileName'] ?? '');
+			const add = it['additions'];
+			const del = it['deletions'];
+			const oldStr = typeof it['oldStr'] === 'string' ? it['oldStr'] : null;
+			const newStr = typeof it['newStr'] === 'string' ? it['newStr'] : null;
+			let oldN = 0;
+			let newN = 0;
+			// The diff when T3 has one; otherwise the old and new text of the edit, unnumbered.
+			const diff = lines(it['diffStr']).length
+				? lines(it['diffStr'])
+						.filter(l => !l.startsWith('+++') && !l.startsWith('---'))
+						.flatMap((l): DiffLine[] => {
+							// A hunk header only sets where each side's numbering continues.
+							// Removed lines carry their old line number, others their new one.
+							const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
+							if (hunk) {
+								oldN = Number(hunk[1]) - 1;
+								newN = Number(hunk[2]) - 1;
+								return [];
+							}
+							const s = l[0] === '+' ? '+' : l[0] === '-' ? '-' : ' ';
+							if (s === '-') return [{n: ++oldN, s, t: l.slice(1)}];
+							if (s === '+') return [{n: ++newN, s, t: l.slice(1)}];
+							oldN++;
+							return [{n: ++newN, s, t: l.slice(1)}];
+						})
+				: [...lines(oldStr).map((t): DiffLine => ({n: 0, s: '-', t})), ...lines(newStr).map((t): DiffLine => ({n: 0, s: '+', t}))];
+			return {
+				kind: 'diff',
+				id: it.id,
+				file: file.startsWith('/') ? relative(cwd, file) || file : file,
+				added: typeof add === 'number' ? add : null,
+				removed: typeof del === 'number' ? del : null,
+				created: newStr !== null && !oldStr,
+				lines: diff,
+			};
+		}
+		case 'subagent':
+			return {kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])};
+		case 'run_interrupt_result':
+			return {kind: 'interrupted', id: it.id};
+		case 'error': {
+			const f = it['failure'] as {message?: string} | undefined;
+			return {kind: 'error', id: it.id, text: f?.message ?? JSON.stringify(f)};
+		}
+		default:
+			return null;
+	}
+};
+
 // A run that has finished ends with a line saying how long it took, as Claude
 // Code ends each turn.
-type DiffLine = {n: number; s: ' ' | '+' | '-'; t: string};
 const FINISHED_RUN = new Set(['completed', 'failed']);
+const buildTurnMsg = (r: Run): Msg | null =>
+	FINISHED_RUN.has(r.status) && r.startedAt && r.completedAt
+		? {kind: 'turn', id: `turn-${r.id}`, seconds: Math.max(1, Math.round((time(r.completedAt) - time(r.startedAt)) / 1000)), at: time(r.completedAt)}
+		: null;
+
+// Each line is remembered against the record it was made from. T3's records
+// keep their objects until they change (see `kept`), so an unchanged message
+// is the same object every time, and the conversation view only lays out the
+// ones that are new.
+const itemMsgs = new WeakMap<TurnItem, {cwd: string; msg: Msg | null}>();
+const turnMsgs = new WeakMap<Run, Msg | null>();
+const itemMsg = (it: TurnItem, cwd: string): Msg | null => {
+	const known = itemMsgs.get(it);
+	if (known && known.cwd === cwd) return known.msg;
+	const msg = buildItemMsg(it, cwd);
+	itemMsgs.set(it, {cwd, msg});
+	return msg;
+};
+const turnMsg = (r: Run): Msg | null => {
+	if (!turnMsgs.has(r)) turnMsgs.set(r, buildTurnMsg(r));
+	return turnMsgs.get(r)!;
+};
 
 const toMessages = (items: TurnItem[], cwd: string, runs: Run[]): Msg[] => {
 	const out: Msg[] = [];
-	const endRun = (runId: unknown) => {
-		const r = runs.find(x => x.id === runId);
-		if (!r || !FINISHED_RUN.has(r.status) || !r.startedAt || !r.completedAt) return;
-		out.push({kind: 'turn', id: `turn-${r.id}`, seconds: Math.max(1, Math.round((time(r.completedAt) - time(r.startedAt)) / 1000)), at: time(r.completedAt)});
-	};
+	const runsById = new Map(runs.map(r => [r.id, r]));
 	items.forEach((it, i) => {
-		switch (it.type) {
-			case 'user_message':
-				out.push({kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)});
-				break;
-			case 'assistant_message':
-				if (String(it['text'] ?? '').trim()) out.push({kind: 'assistant', id: it.id, text: String(it['text'])});
-				break;
-			case 'command_execution': {
-				// T3's own "Preparing workspace" step isn't something the agent did.
-				if (it['input'] === 'Preparing workspace') break;
-				const failed = it['outputIndicatesFailure'] === true || (typeof it['exitCode'] === 'number' && it['exitCode'] !== 0);
-				out.push({
-					kind: 'tool',
-					id: it.id,
-					name: 'Bash',
-					arg: toolArg(it['input']),
-					status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
-					out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
-				});
-				break;
-			}
-			case 'dynamic_tool':
-			case 'file_search':
-			case 'web_search':
-				out.push({
-					kind: 'tool',
-					id: it.id,
-					name: String(it['toolName'] ?? (it.type === 'web_search' ? 'WebSearch' : 'Search')),
-					arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
-					status: itemStatus(it),
-					out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
-				});
-				break;
-			case 'file_change': {
-				const file = String(it['fileName'] ?? '');
-				const add = it['additions'];
-				const del = it['deletions'];
-				const oldStr = typeof it['oldStr'] === 'string' ? it['oldStr'] : null;
-				const newStr = typeof it['newStr'] === 'string' ? it['newStr'] : null;
-				let oldN = 0;
-				let newN = 0;
-				// The diff when T3 has one; otherwise the old and new text of the edit, unnumbered.
-				const diff = lines(it['diffStr']).length
-					? lines(it['diffStr'])
-							.filter(l => !l.startsWith('+++') && !l.startsWith('---'))
-							.flatMap((l): DiffLine[] => {
-								// A hunk header only sets where each side's numbering continues.
-								// Removed lines carry their old line number, others their new one.
-								const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(l);
-								if (hunk) {
-									oldN = Number(hunk[1]) - 1;
-									newN = Number(hunk[2]) - 1;
-									return [];
-								}
-								const s = l[0] === '+' ? '+' : l[0] === '-' ? '-' : ' ';
-								if (s === '-') return [{n: ++oldN, s, t: l.slice(1)}];
-								if (s === '+') return [{n: ++newN, s, t: l.slice(1)}];
-								oldN++;
-								return [{n: ++newN, s, t: l.slice(1)}];
-							})
-					: [...lines(oldStr).map((t): DiffLine => ({n: 0, s: '-', t})), ...lines(newStr).map((t): DiffLine => ({n: 0, s: '+', t}))];
-				out.push({
-					kind: 'diff',
-					id: it.id,
-					file: file.startsWith('/') ? relative(cwd, file) || file : file,
-					added: typeof add === 'number' ? add : null,
-					removed: typeof del === 'number' ? del : null,
-					created: newStr !== null && !oldStr,
-					lines: diff,
-				});
-				break;
-			}
-			case 'subagent':
-				out.push({kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])});
-				break;
-			case 'run_interrupt_result':
-				out.push({kind: 'interrupted', id: it.id});
-				break;
-			case 'error': {
-				const f = it['failure'] as {message?: string} | undefined;
-				out.push({kind: 'error', id: it.id, text: f?.message ?? JSON.stringify(f)});
-				break;
-			}
-			default:
-				// reasoning, checkpoints, notices, plans and requests are not transcript lines.
-				break;
-		}
+		const msg = itemMsg(it, cwd);
+		if (msg) out.push(msg);
 		// The last item of a finished run is followed by its duration.
 		const next = items[i + 1];
-		if (it['runId'] && (!next || next['runId'] !== it['runId'])) endRun(it['runId']);
+		const run = it['runId'] && (!next || next['runId'] !== it['runId']) ? runsById.get(String(it['runId'])) : undefined;
+		const turn = run ? turnMsg(run) : null;
+		if (turn) out.push(turn);
 	});
 	return out;
 };
 
+// ---- keeping the open thread current --------------------------------------
 
-const pendingRequests = (p: Projection): {approval: Approval | null; question: Question | null} => {
+const upsert = <T extends {id: string}>(list: T[], value: T): T[] => {
+	const i = list.findIndex(x => x.id === value.id);
+	if (i === -1) return [...list, value];
+	const next = list.slice();
+	next[i] = value;
+	return next;
+};
+
+// T3 reports each change to a thread as the whole changed record. The kinds
+// the screen draws go straight into the thread's projection, so a message or
+// a finished tool shows as it happens. Returns null for a change that isn't
+// applied this way (a record removed, or a kind the screen doesn't draw); the
+// thread is read again shortly after every event, which picks those up.
+type ThreadEvent = {type: string; payload?: {id?: unknown}};
+const applyEvent = (p: Projection, event: ThreadEvent): Projection | null => {
+	const kind = /^(.+)\.(created|updated)$/.exec(event.type)?.[1];
+	const payload = event.payload;
+	if (!kind || !payload || typeof payload.id !== 'string') return null;
+	if (kind === 'run') return {...p, runs: upsert(p.runs, payload as Run)};
+	if (kind === 'message') return {...p, messages: upsert(p.messages, payload as ThreadMessage)};
+	if (kind === 'runtime-request') return {...p, runtimeRequests: upsert(p.runtimeRequests, payload as {id: string; status: string})};
+	if (kind === 'turn-item') {
+		const item = payload as TurnItem;
+		const i = p.visibleTurnItems.findIndex(v => v.item.id === item.id);
+		if (i === -1) return {...p, visibleTurnItems: [...p.visibleTurnItems, {item}]};
+		const next = p.visibleTurnItems.slice();
+		next[i] = {...next[i]!, item};
+		return {...p, visibleTurnItems: next};
+	}
+	return null;
+};
+
+// A thread read again from T3 comes back as all-new objects. Records that are
+// unchanged keep the objects already held, so everything remembered against
+// them (the lines above, and the rows the view laid out) stays valid.
+const asText = new WeakMap<object, string>();
+const textOf = (o: object) => {
+	let text = asText.get(o);
+	if (text === undefined) asText.set(o, (text = JSON.stringify(o)));
+	return text;
+};
+const kept = <T extends object>(old: T[], fresh: T[], idOf: (x: T) => string): T[] => {
+	const byId = new Map(old.map(x => [idOf(x), x]));
+	return fresh.map(x => {
+		const before = byId.get(idOf(x));
+		return before && textOf(before) === textOf(x) ? before : x;
+	});
+};
+const settled = (old: Projection | undefined, fresh: Projection): Projection => {
+	if (!old) return fresh;
+	const items = kept(old.visibleTurnItems.map(v => v.item), fresh.visibleTurnItems.map(v => v.item), x => x.id);
+	return {
+		...fresh,
+		runs: kept(old.runs, fresh.runs, x => x.id),
+		messages: kept(old.messages, fresh.messages, x => x.id),
+		visibleTurnItems: fresh.visibleTurnItems.map((v, i) => (v.item === items[i] ? v : {...v, item: items[i]!})),
+	};
+};
+
+// The messages waiting behind the running turn, in the order T3 will send them.
+const queuedMessages = (p: Projection): QueuedMessage[] => {
+	const own = new Map(p.messages.filter(m => m.delegatedCompletion === undefined && m.notification === undefined).map(m => [m.id, m]));
+	return p.runs
+		.filter(r => r.status === 'queued' && r.userMessageId !== null && own.has(r.userMessageId))
+		.sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal) || a.ordinal - b.ordinal)
+		.map(r => {
+			const m = own.get(r.userMessageId!)!;
+			return {id: m.id, text: m.context?.guest?.text ?? m.text ?? ''};
+		});
+};
+
+// How much of its context window the thread's agent has used, from the two
+// places T3's own meter reads, in its order (T3 Code 0.1.12's web client,
+// the functions that pick the usage and build the meter): the newest token
+// report among the turns of the agent conversation the thread is on, and when
+// no turn has reported, that conversation's own contextUsage. Null until the
+// agent has reported one. After the conversation is compacted the old figure
+// no longer holds, so it is null until the next report; T3's meter shows the
+// compaction's own after-count there, which t3tui doesn't read.
+const contextOf = (p: Projection): ThreadDetail['context'] => {
+	const conversation = [...p.providerThreads].sort((a, b) => b.lastRunOrdinal - a.lastRunOrdinal)[0];
+	if (!conversation) return null;
+	const reported = p.providerTurns
+		.flatMap(t => (t.providerThreadId === conversation.id && t.tokenUsage ? [t.tokenUsage] : []))
+		.sort((a, b) => time(b.updatedAt) - time(a.updatedAt))[0];
+	const usage = reported ?? conversation.contextUsage;
+	if (!usage) return null;
+	const reportedAt = time(reported ? reported.updatedAt : conversation.updatedAt);
+	const compacted = p.visibleTurnItems.some(v => v.item.type === 'compaction' && v.item.status === 'completed' && time((v.item['completedAt'] as string | null | undefined) ?? v.item.startedAt) > reportedAt);
+	return compacted ? null : {used: usage.usedTokens, max: usage.maxTokens ?? null};
+};
+
+const pendingRequests = (p: Projection): {approval: Approval | null; question: Question | null; secret: SecretRequest | null} => {
 	const pending = new Set(p.runtimeRequests.filter(r => r.status === 'pending').map(r => r.id));
 	let approval: Approval | null = null;
 	let question: Question | null = null;
+	let secret: SecretRequest | null = null;
 	for (const {item: it} of p.visibleTurnItems) {
+		// A request for a secret is an item of its own, not a runtime request.
+		if (it.type === 'secret_request' && it['secretStatus'] === 'pending') {
+			const fields = it['fields'] as {name: string; label: string; placeholder?: string; secret?: boolean}[] | undefined;
+			const label = String(it['label'] ?? it.title ?? '');
+			secret = {
+				itemId: it.id,
+				label,
+				reason: String(it['reason'] ?? ''),
+				url: typeof it['url'] === 'string' ? it['url'] : null,
+				fields: fields
+					? fields.map(f => ({name: f.name, label: f.label, placeholder: f.placeholder ?? '', secret: f.secret ?? true}))
+					: [{name: '', label, placeholder: typeof it['placeholder'] === 'string' ? it['placeholder'] : '', secret: true}],
+				single: !fields,
+			};
+		}
 		const requestId = it['requestId'];
 		if (typeof requestId !== 'string' || !pending.has(requestId)) continue;
 		if (it.type === 'approval_request') {
@@ -278,16 +433,21 @@ const pendingRequests = (p: Projection): {approval: Approval | null; question: Q
 			};
 		}
 	}
-	return {approval, question};
+	return {approval, question, secret};
 };
 
 // ---- environments -----------------------------------------------------------
 
 type Env = {
 	id: string;
+	// The id T3 itself knows the machine by, which is what a delegated thread
+	// names its parent's machine with. Known for this machine once it has said who it is.
+	environmentId: string | null;
 	label: string;
 	local: boolean;
 	conn: RpcConnection | null;
+	// Where the machine's server answers HTTP, once t3tui is connected to it.
+	origin: (() => string) | null;
 	state: ConnectionState;
 	projects: Map<string, ShellProject>;
 	threads: Map<string, ShellThread>;
@@ -326,9 +486,28 @@ export const createT3Backend = (): Backend => {
 	let connection: Snapshot['connection'] = {state: 'connecting', detail: null};
 	let openThreadStream: (() => void) | null = null;
 	let openThreadId: string | null = null;
+	// The threads each thread delegated to other machines, by the delegating
+	// thread's machine and id. Worked out again after every change.
+	let delegated: Map<string, {env: Env; thread: ShellThread}[]> | null = null;
+
+	// What you have just done, shown before T3 confirms it.
+	// A message on its way to T3: drawn in the conversation, or in the queue
+	// when a turn is running, until T3's own record of it arrives.
+	type PendingSend = {threadId: string; messageId: string; text: string; at: number; queued: boolean; sent: Promise<void>};
+	let pendingSends: PendingSend[] = [];
+	const pendingMsgs = new WeakMap<PendingSend, Msg>();
+	// Queued messages you took back, hidden from the moment you did.
+	const withdrawn = new Set<string>();
+	// Secret requests you have answered, by item id.
+	const answered = new Set<string>();
+	// Changes to a thread's own fields (mode, shelf, title, model), laid over
+	// what T3 last reported until T3 reports the same thing or the wait runs out.
+	const optimistic = new Map<string, {patch: Partial<Thread>; timer: NodeJS.Timeout}>();
+	const OPTIMISTIC_MS = 8000;
 
 	const changed = () => {
 		cached = null;
+		delegated = null;
 		listeners.forEach(fn => fn());
 	};
 
@@ -352,6 +531,7 @@ export const createT3Backend = (): Backend => {
 			},
 		);
 		env.conn = conn;
+		env.origin = base;
 		// A snapshot arrives in parts. Parts of a fresh one (first connect, or
 		// after a reconnect) are collected and swapped in on "synchronized";
 		// any later part only adds or updates (a part can hold a single project).
@@ -374,6 +554,7 @@ export const createT3Backend = (): Backend => {
 				} else if (v.kind === 'thread.updated') {
 					if (v.location === 'archive') env.threads.delete(v.thread.id);
 					else env.threads.set(v.thread.id, v.thread);
+					confirmed(env, v.thread);
 				} else if (v.kind === 'thread.removed') env.threads.delete(v.threadId);
 				else if (v.kind === 'project.updated') env.projects.set(v.project.id, v.project);
 				else if (v.kind === 'project.removed') env.projects.delete(v.projectId);
@@ -397,7 +578,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const origin = runtimeOrigin();
-	const local: Env = {id: 'local', label: 'this machine', local: true, conn: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
+	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
 	envs.set(local.id, local);
 	attach(local, runtimeOrigin, localToken());
 	const conn = local.conn!;
@@ -407,14 +588,17 @@ export const createT3Backend = (): Backend => {
 	void (async () => {
 		const descriptor = (await (await fetch(`${origin}/.well-known/t3/environment`)).json()) as {environmentId: string; label: string};
 		local.label = shortLabel(descriptor.label);
+		local.environmentId = descriptor.environmentId;
 		const tokens = readTokens();
 		const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
 		for (const l of links) {
 			const env: Env = {
 				id: l.environmentId,
+				environmentId: l.environmentId,
 				label: shortLabel(l.label),
 				local: false,
 				conn: null,
+				origin: null,
 				state: {state: 'error', detail: 'not connected: run `t3tui link` to give t3tui a token there'},
 				projects: new Map(),
 				threads: new Map(),
@@ -454,14 +638,77 @@ export const createT3Backend = (): Backend => {
 		return p?.models?.find(m => m.slug === sel.model)?.name ?? sel.model;
 	};
 
+	// The thread as the screen shows it: what T3 reports, with your own
+	// unconfirmed changes on top.
 	const toThread = (env: Env, t: ShellThread): Thread | null => {
+		const reported = reportedThread(env, t);
+		const mine = optimistic.get(t.id);
+		return reported && mine ? {...reported, ...mine.patch} : reported;
+	};
+
+	const forget = (threadId: string) => {
+		const mine = optimistic.get(threadId);
+		if (!mine) return;
+		clearTimeout(mine.timer);
+		optimistic.delete(threadId);
+	};
+	// T3 has reported on a thread: once it says what you asked for, your own
+	// version of it is no longer needed. When a run started is T3's to say.
+	const confirmed = (env: Env, t: ShellThread) => {
+		const mine = optimistic.get(t.id);
+		const reported = mine && reportedThread(env, t);
+		if (!mine || !reported) return;
+		const keys = Object.keys(mine.patch).filter(k => k !== 'startedAt') as (keyof Thread)[];
+		if (keys.every(k => reported[k] === mine.patch[k])) forget(t.id);
+	};
+	// Shows `patch` on the thread now and runs `action`. If T3 refuses, the
+	// thread goes back to what T3 reports and the error carries on to the caller.
+	const expect = (threadId: string, patch: Partial<Thread>, action: () => Promise<void>): Promise<void> => {
+		const before = optimistic.get(threadId);
+		if (before) clearTimeout(before.timer);
+		const timer = setTimeout(() => {
+			optimistic.delete(threadId);
+			changed();
+		}, OPTIMISTIC_MS);
+		timer.unref();
+		optimistic.set(threadId, {patch: {...before?.patch, ...patch}, timer});
+		changed();
+		return action().catch((e: Error) => {
+			forget(threadId);
+			changed();
+			throw e;
+		});
+	};
+
+	const delegatesOf = (env: Env, t: ShellThread) => {
+		if (!delegated) {
+			delegated = new Map();
+			for (const e of envs.values()) {
+				for (const d of e.threads.values()) {
+					if (!d.delegatedFrom || d.archivedAt || d.deletedAt) continue;
+					const key = `${d.delegatedFrom.environmentId} ${d.delegatedFrom.threadId}`;
+					delegated.set(key, [...(delegated.get(key) ?? []), {env: e, thread: d}]);
+				}
+			}
+		}
+		return env.environmentId ? (delegated.get(`${env.environmentId} ${t.id}`) ?? []) : [];
+	};
+	// Whether a thread is at work and so belongs under Working: T3's own rule,
+	// plus one thing T3's sidebar leaves out. A thread that delegated work to
+	// another machine is at work until every such delegate is done; T3 links
+	// the two only from the delegate's side, so its own rule sees the parent as
+	// finished. Only delegates on connected machines are known about. A thread
+	// with a request waiting for you is never at work.
+	const atWork = (env: Env, t: ShellThread): boolean => !t.pendingRuntimeRequest && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
+
+	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
 		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return null;
 		const project = env.projects.get(t.projectId);
 		if (!project || project.archivedAt) return null;
 		const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
 		const pending = t.pendingRuntimeRequest;
-		const working = WORKING.has(t.status) && !pending;
+		const working = atWork(env, t);
 		const settled = t.settledOverride === 'settled' || (t.settledAt !== null && t.settledOverride !== 'active');
 		const status: Thread['status'] = pending ? 'attention' : working ? 'working' : settled ? 'settled' : 'attention';
 		const reason: Thread['reason'] = pending
@@ -510,37 +757,71 @@ export const createT3Backend = (): Backend => {
 			worktree: t.worktreePath,
 			cwd: t.worktreePath ?? project.workspaceRoot,
 			pr,
-			ctxUsed: null,
-			ctxMax: null,
+		};
+	};
+
+	// What T3 holds for a thread, worked out once for each version of it.
+	const reportedDetails = new WeakMap<Projection, ThreadDetail>();
+	const reportedDetail = (p: Projection): ThreadDetail => {
+		let detail = reportedDetails.get(p);
+		if (!detail) {
+			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
+			const {approval, question, secret} = pendingRequests(p);
+			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir(), p.runs), approval, question, secret, queued: queuedMessages(p), context: contextOf(p)};
+			reportedDetails.set(p, detail);
+		}
+		return detail;
+	};
+	// T3's record of a message you sent has arrived: as a line of the
+	// conversation, or as a run waiting in the queue.
+	const arrived = (p: Projection, s: PendingSend) =>
+		p.visibleTurnItems.some(v => v.item.id === `turn-item:message:${s.messageId}`) || p.runs.some(r => r.status === 'queued' && r.userMessageId === s.messageId);
+	const pendingMsg = (s: PendingSend): Msg => {
+		let msg = pendingMsgs.get(s);
+		// The id T3 will give the line, so the view sees one message throughout.
+		if (!msg) pendingMsgs.set(s, (msg = {kind: 'user', id: `turn-item:message:${s.messageId}`, text: s.text, at: s.at}));
+		return msg;
+	};
+	const detailOf = (threadId: string, p: Projection): ThreadDetail => {
+		const reported = reportedDetail(p);
+		const mine = pendingSends.filter(s => s.threadId === threadId && !arrived(p, s));
+		// A secret request you have answered is gone from the screen at once.
+		if (reported.secret && answered.has(reported.secret.itemId)) return detailOver({...reported, secret: null}, mine);
+		return detailOver(reported, mine);
+	};
+	const detailOver = (reported: ThreadDetail, mine: PendingSend[]): ThreadDetail => {
+		if (!mine.length && !reported.queued.some(q => withdrawn.has(q.id))) return reported;
+		const echoed = mine.filter(s => !s.queued);
+		return {
+			...reported,
+			messages: echoed.length ? [...reported.messages, ...echoed.map(pendingMsg)] : reported.messages,
+			queued: [...reported.queued, ...mine.filter(s => s.queued).map(s => ({id: s.messageId, text: s.text}))].filter(q => !withdrawn.has(q.id)),
+		};
+	};
+
+	const toProject = (e: Env, p: ShellProject): Project => {
+		const scratch = p.workspaceRoot === e.config?.scratchWorkspaceRoot;
+		return {
+			id: p.id,
+			machineId: e.id,
+			machineName: e.label,
+			name: scratch ? 'No project' : p.title,
+			path: p.workspaceRoot.replace(homedir(), '~'),
+			root: p.workspaceRoot,
+			repo: null,
+			lastUsedAt: time(p.updatedAt),
+			scratch,
 		};
 	};
 
 	const build = (): Snapshot => {
 		const machines: Machine[] = [...envs.values()].map(e => ({id: e.id, name: e.label, local: e.local, online: e.state.state === 'ready'}));
 		const projects: Project[] = [...envs.values()].flatMap(e =>
-			[...e.projects.values()]
-				.filter(p => !p.archivedAt)
-				.map(p => {
-					const scratch = p.workspaceRoot === e.config?.scratchWorkspaceRoot;
-					return {
-						id: p.id,
-						machineId: e.id,
-						machineName: e.label,
-						name: scratch ? 'No project' : p.title,
-						path: p.workspaceRoot.replace(homedir(), '~'),
-						repo: null,
-						lastUsedAt: time(p.updatedAt),
-						scratch,
-					};
-				}),
+			[...e.projects.values()].filter(p => !p.archivedAt).map(p => toProject(e, p)),
 		);
 		const threads = [...envs.values()].flatMap(e => [...e.threads.values()].map(t => toThread(e, t)).filter((t): t is Thread => t !== null));
 		const details: Record<string, ThreadDetail> = {};
-		for (const [id, p] of projections) {
-			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
-			const {approval, question} = pendingRequests(p);
-			details[id] = {messages: toMessages(p.visibleTurnItems.map(v => v.item), p.thread.worktreePath ?? project?.workspaceRoot ?? homedir(), p.runs), approval, question};
-		}
+		for (const [id, p] of projections) details[id] = detailOf(id, p);
 		const usage: Usage = (local.config?.providers ?? [])
 			.filter(p => p.usageLimits?.windows?.length)
 			.map(p => {
@@ -553,6 +834,9 @@ export const createT3Backend = (): Backend => {
 						label: w.kind === 'session' ? '5h' : w.kind === 'weekly' && weekly++ === 0 ? '7d' : w.label,
 						usedPct: Math.round(w.usedPercent),
 						resetsAt: w.resetsAt ? Date.parse(w.resetsAt) : null,
+						// A model's own weekly limit has an id like seven_day_fable and
+						// a label like "Weekly · Fable".
+						model: /^seven_day_./.test(w.id ?? '') ? (w.label.split('·').pop()?.trim() ?? null) : null,
 					})),
 				};
 			});
@@ -586,24 +870,43 @@ export const createT3Backend = (): Backend => {
 		if ((shellThread(threadId).tags ?? []).includes(SHELVED_TAG)) await dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: false});
 	};
 
-	let refetchTimer: NodeJS.Timeout | null = null;
-	const refetchOpenThread = () => {
-		if (refetchTimer || !openThreadId) return;
-		const id = openThreadId;
-		refetchTimer = setTimeout(() => {
-			refetchTimer = null;
-			const env = envOfThread(id);
-			env.conn!.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId: id}).then(
-				r => {
-					projections.set(id, 'projection' in r ? r.projection : r);
-					changed();
+	const readThread = async (threadId: string): Promise<Projection> => {
+		const env = envOfThread(threadId);
+		if (!env.conn) throw new Error(`${env.label} is not connected`);
+		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
+		return 'projection' in r ? r.projection : r;
+	};
+	// A newer version of a thread: your own sends that T3 now has are dropped.
+	const hold = (threadId: string, p: Projection) => {
+		projections.set(threadId, p);
+		pendingSends = pendingSends.filter(s => s.threadId !== threadId || !arrived(p, s));
+		changed();
+	};
+
+	// Events only add or replace records. What they can't say (a queued message
+	// cancelled, a rewind) comes from reading the open thread again once it has
+	// been quiet for a moment. A read that newer events overtook is dropped,
+	// because those events have already asked for another.
+	const QUIET_MS = 600;
+	let events = 0;
+	let rereadTimer: NodeJS.Timeout | null = null;
+	const reread = (after = QUIET_MS) => {
+		if (rereadTimer) clearTimeout(rereadTimer);
+		rereadTimer = setTimeout(() => {
+			rereadTimer = null;
+			const id = openThreadId;
+			if (!id) return;
+			const seen = events;
+			readThread(id).then(
+				p => {
+					if (events === seen && openThreadId === id) hold(id, settled(projections.get(id), p));
 				},
 				(e: Error) => {
 					connection = {state: 'error', detail: e.message};
 					changed();
 				},
 			);
-		}, 400);
+		}, after);
 	};
 
 	// PR check summaries for threads that have a PR, refreshed every two minutes.
@@ -668,27 +971,70 @@ export const createT3Backend = (): Backend => {
 			openThreadId = threadId;
 			const env = envOfThread(threadId);
 			openThreadStream = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
-				for (const v of values as {kind: string; projection?: Projection}[]) {
-					if (v.kind === 'snapshot' && v.projection) {
-						projections.set(threadId, v.projection);
-						changed();
-					} else if (v.kind === 'event') refetchOpenThread();
+				for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
+					if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), v.projection));
+					else if (v.kind === 'event' && v.event) {
+						events++;
+						const now = projections.get(threadId);
+						const next = now ? applyEvent(now, v.event) : null;
+						if (next) hold(threadId, next);
+						reread();
+					}
 				}
 			});
 		},
-		send: async (threadId, text) => {
-			await unshelve(threadId);
+		send: (threadId, text) => {
 			const t = shellThread(threadId);
-			await dispatch(envOfThread(threadId), {
-				type: 'message.dispatch',
-				createdBy: 'user',
-				creationSource: 'web',
-				threadId,
-				messageId: randomUUID(),
-				text,
-				attachments: [],
-				dispatchMode: WORKING.has(t.status) ? {type: 'queue_after_active'} : {type: 'start_immediately'},
-			});
+			const env = envOfThread(threadId);
+			const messageId = randomUUID();
+			// Behind the running turn, or behind a message of yours that is about to start one.
+			const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
+			const sent = (async () => {
+				await unshelve(threadId);
+				await dispatch(env, {
+					type: 'message.dispatch',
+					createdBy: 'user',
+					creationSource: 'web',
+					threadId,
+					messageId,
+					text,
+					attachments: [],
+					dispatchMode: queued ? {type: 'queue_after_active'} : {type: 'start_immediately'},
+				});
+			})();
+			const mine: PendingSend = {threadId, messageId, text, at: Date.now(), queued, sent};
+			pendingSends.push(mine);
+			const refused = (e: Error) => {
+				pendingSends = pendingSends.filter(s => s !== mine);
+				changed();
+				throw e;
+			};
+			// A message that starts a turn shows the thread working from now.
+			if (queued) {
+				changed();
+				return sent.catch(refused);
+			}
+			return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
+		},
+		cancelQueued: async threadId => {
+			const env = envOfThread(threadId);
+			const p = projections.get(threadId);
+			if (!p) throw new Error('This thread is still loading');
+			const ids = detailOf(threadId, p).queued.map(q => q.id);
+			for (const id of ids) withdrawn.add(id);
+			changed();
+			try {
+				// Messages of yours still on their way have to reach T3 before it can cancel them.
+				await Promise.all(pendingSends.filter(s => ids.includes(s.messageId)).map(s => s.sent));
+				const latest = await readThread(threadId);
+				// One that started in the meantime is no longer queued, and stays sent.
+				for (const run of latest.runs) if (run.status === 'queued' && run.userMessageId && ids.includes(run.userMessageId)) await dispatch(env, {type: 'queued-run.cancel', threadId, runId: run.id});
+			} catch (e) {
+				for (const id of ids) withdrawn.delete(id);
+				changed();
+				throw e;
+			}
+			if (openThreadId === threadId) reread(0);
 		},
 		answerApproval: async (threadId, requestId, decision) => {
 			await unshelve(threadId);
@@ -703,30 +1049,47 @@ export const createT3Backend = (): Backend => {
 			await unshelve(threadId);
 			await dispatch(envOfThread(threadId), {type: 'runtime-request.respond', threadId, requestId, answers});
 		},
+		answerSecret: async (threadId, request, values) => {
+			const env = envOfThread(threadId);
+			if (!env.conn) throw new Error(`${env.label} is not connected`);
+			const answer = values === null ? {type: 'decline'} : request.single ? {type: 'save', secret: values[''] ?? ''} : {type: 'save', values};
+			answered.add(request.itemId);
+			changed();
+			try {
+				await env.conn.call('secrets.answerRequest', {threadId, turnItemId: request.itemId, answer});
+			} catch (e) {
+				answered.delete(request.itemId);
+				changed();
+				throw e;
+			}
+		},
 		interrupt: async threadId => {
 			const t = shellThread(threadId);
 			const runId = t.activeRunId ?? t.latestRunId;
 			if (!runId) throw new Error('Nothing is running in this thread');
 			await dispatch(envOfThread(threadId), {type: 'run.interrupt', threadId, runId});
 		},
-		setShelved: (threadId, shelved) => dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: shelved}),
+		setShelved: (threadId, shelved) => expect(threadId, {shelved}, () => dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: shelved})),
 		setModel: (threadId, model, effort) =>
-			dispatch(envOfThread(threadId), {
-				type: 'thread.model-selection.set',
-				threadId,
-				modelSelection: {instanceId: model.providerInstanceId, model: model.id, ...(effort && model.effortOption ? {options: [{id: model.effortOption, value: effort}]} : {})},
-			}),
-		settle: threadId => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId}),
-		unsettle: threadId => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'}),
-		rename: (threadId, title) => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title}),
+			expect(threadId, {model: model.name, provider: model.provider, providerInstanceId: model.providerInstanceId, effort: model.effortOption ? effort : null}, () =>
+				dispatch(envOfThread(threadId), {
+					type: 'thread.model-selection.set',
+					threadId,
+					modelSelection: {instanceId: model.providerInstanceId, model: model.id, ...(effort && model.effortOption ? {options: [{id: model.effortOption, value: effort}]} : {})},
+				}),
+			),
+		settle: threadId => expect(threadId, {status: 'settled', reason: null}, () => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId})),
+		unsettle: threadId => expect(threadId, {status: 'attention', reason: 'finished'}, () => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'})),
+		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
 		// Plan is T3's interaction mode, separate from the runtime mode; leaving
 		// plan turns it off before the next runtime mode is set.
-		setMode: async (threadId, mode) => {
-			const env = envOfThread(threadId);
-			if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
-			if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
-			await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
-		},
+		setMode: (threadId, mode) =>
+			expect(threadId, {mode}, async () => {
+				const env = envOfThread(threadId);
+				if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
+				if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
+				await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
+			}),
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);
 			if (!env) throw new Error(`agentCommands: no machine ${machineId}`);
@@ -739,10 +1102,7 @@ export const createT3Backend = (): Backend => {
 		},
 		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
 		claudeSession: async threadId => {
-			const env = envOfThread(threadId);
-			if (!env.conn) throw new Error(`${env.label} is not connected`);
-			const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
-			const p = 'projection' in r ? r.projection : r;
+			const p = await readThread(threadId);
 			// The Claude session the conversation reached last.
 			const latest = p.providerThreads.filter(pt => pt.driver === 'claudeAgent' && pt.nativeThreadRef).sort((a, b) => b.lastRunOrdinal - a.lastRunOrdinal)[0];
 			if (!latest) throw new Error("This thread hasn't started a Claude Code session yet, so there is nothing to send feedback about");
@@ -776,6 +1136,8 @@ export const createT3Backend = (): Backend => {
 			// project folder the conversation goes back and the files stay as they are.
 			const restoreFiles = !!shellThread(threadId).worktreePath;
 			await dispatch(envOfThread(threadId), {type: 'checkpoint.rollback', threadId, scopeId: checkpoint.scopeId, checkpointId: checkpoint.id, restoreFiles});
+			// The messages after that point are gone, which only a fresh read shows.
+			if (openThreadId === threadId) reread(0);
 			return String(item['text'] ?? '');
 		},
 		createThread: async t => {
@@ -797,6 +1159,30 @@ export const createT3Backend = (): Backend => {
 			});
 			return result.threadId;
 		},
+		ensureScratch: async machineId => {
+			const env = envs.get(machineId);
+			if (!env) throw new Error(`No machine ${machineId}`);
+			if (!env.conn || env.state.state !== 'ready') throw new Error(`${env.label} is not connected`);
+			const conn = env.conn;
+			const {projectId} = await conn.call<{projectId: string}>('projects.ensureScratch', {});
+			// A folder made just now reaches t3tui through the project stream,
+			// and a thread can only be started in a project t3tui has heard of.
+			await new Promise<void>((resolve, reject) => {
+				if (env.projects.has(projectId)) return resolve();
+				const timer = setTimeout(() => {
+					listeners.delete(check);
+					reject(new Error(`T3 on ${env.label} made its No project folder but has not reported it yet; try again`));
+				}, 10_000);
+				const check = () => {
+					if (!env.projects.has(projectId)) return;
+					clearTimeout(timer);
+					listeners.delete(check);
+					resolve();
+				};
+				listeners.add(check);
+			});
+			return toProject(env, env.projects.get(projectId)!);
+		},
 		createProject: async (p: NewProject) => {
 			if (p.machineId !== local.id) throw new Error('New projects can only be created on this machine until the other machines are connected');
 			// T3's own projects.createNew puts projects in ~/.t3/projects; yours live in ~/git.
@@ -807,16 +1193,35 @@ export const createT3Backend = (): Backend => {
 			const projectId = randomUUID();
 			await conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: p.name, workspaceRoot});
 			if (p.privateRepo) await run('gh', ['repo', 'create', p.name, '--private', '--source', workspaceRoot, '--remote', 'origin']);
-			return {id: projectId, machineId: local.id, machineName: local.label, name: p.name, path: workspaceRoot.replace(homedir(), '~'), repo: null, lastUsedAt: Date.now(), scratch: false};
+			return {id: projectId, machineId: local.id, machineName: local.label, name: p.name, path: workspaceRoot.replace(homedir(), '~'), root: workspaceRoot, repo: null, lastUsedAt: Date.now(), scratch: false};
 		},
+		// Each machine's server searches its own threads, so every connected one is asked.
 		search: async query => {
-			const {matches} = await conn.call<{matches: {threadId: string; snippet: string}[]}>('orchestration.searchThreads', {query, limit: 30});
-			return matches.map((m): SearchHit => {
+			const asked = [...envs.values()].filter(e => e.conn && e.state.state === 'ready');
+			const found = await Promise.all(asked.map(e => e.conn!.call<{matches: {threadId: string; snippet: string}[]}>('orchestration.searchThreads', {query, limit: 30})));
+			return found.flatMap(f => f.matches).map((m): SearchHit => {
 				const at = m.snippet.toLowerCase().indexOf(query.toLowerCase());
 				return at === -1
-					? {threadId: m.threadId, before: m.snippet, match: '', after: '', more: 0}
-					: {threadId: m.threadId, before: m.snippet.slice(0, at), match: m.snippet.slice(at, at + query.length), after: m.snippet.slice(at + query.length), more: 0};
+					? {threadId: m.threadId, before: m.snippet, match: '', after: ''}
+					: {threadId: m.threadId, before: m.snippet.slice(0, at), match: m.snippet.slice(at, at + query.length), after: m.snippet.slice(at + query.length)};
 			});
+		},
+		localFile: async (threadId, path) => {
+			const env = envOfThread(threadId);
+			if (env.local) return {path, copiedFrom: null};
+			if (!env.conn || !env.origin) throw new Error(`${env.label} is not connected, so ${path} can't be fetched from it`);
+			// T3's own client shows a thread's files through a signed address on
+			// the thread's machine; the same address gives t3tui the file. Asked
+			// for as a download, since T3 otherwise serves only the kinds of file
+			// its own viewer can preview.
+			const {relativeUrl} = await env.conn.call<{relativeUrl: string}>('assets.createUrl', {resource: {_tag: 'media-file', threadId, path, disposition: 'attachment'}}).catch((e: Error) => {
+				// T3's name for "no such file" says little to a reader.
+				throw new Error(/NotFound/.test(e.message) ? `There is no file at ${path} on ${env.label}` : `${env.label} can't send ${path} (${e.message})`);
+			});
+			const res = await fetch(`${env.origin()}${relativeUrl}`);
+			if (!res.ok) throw new Error(`${env.label} refused to send ${path} (HTTP ${res.status})`);
+			// The path and the contents are an agent's on another machine: see fetched.ts.
+			return {path: saveFetchedCopy(path, Buffer.from(await res.arrayBuffer())), copiedFrom: env.label};
 		},
 		// Dry run only: lists what an import would do on this machine.
 		planImport: async () => {

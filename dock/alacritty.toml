@@ -82,6 +82,8 @@ bindings = [
 	{ key = "s", mods = "Command", chars = "\u001b[115;9u" },
 	{ key = "o", mods = "Command", chars = "\u001b[111;9u" },
 	{ key = "p", mods = "Command", chars = "\u001b[112;9u" },
+	# ⌘E picks the machine a new thread goes to, before its project (⌘P).
+	{ key = "e", mods = "Command", chars = "\u001b[101;9u" },
 	# ⌘C copies what you selected by dragging in t3tui, which keeps its own
 	# selection (the conversation without the thread list beside it).
 	{ key = "c", mods = "Command", chars = "\u001b[99;9u" },

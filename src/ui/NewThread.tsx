@@ -99,7 +99,7 @@ export const NewThreadTarget = ({
 		...(effort ? [{text: t.effort(effort)}] : []),
 		{text: look.text, color: look.color},
 	];
-	const keys: Part[] = [t.project, scratch ? t.worktreeNone : t.worktree[worktree ? 0 : 1]!, t.model, t.mode, ...(canGoBack ? [t.back] : [])].map(text => ({text}));
+	const keys: Part[] = [t.machine, t.project, scratch ? t.worktreeNone : t.worktree[worktree ? 0 : 1]!, t.model, t.mode, ...(canGoBack ? [t.back] : [])].map(text => ({text}));
 	return (
 		<Box width={width} flexDirection="column" flexShrink={0}>
 			<Parts rows={joined(target, width - 2)} />

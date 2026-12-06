@@ -22,8 +22,9 @@ const describeFailure = (cause: unknown): string => {
 	const parts = Array.isArray(cause) ? cause : [cause];
 	for (const p of parts) {
 		if (p && typeof p === 'object') {
-			const o = p as {_tag?: string; error?: {message?: string; _tag?: string}; defect?: unknown};
-			if (o._tag === 'Fail' && o.error) return o.error.message ?? o.error._tag ?? JSON.stringify(o.error);
+			// Some of T3's errors (SourceControlRepositoryError) say what went wrong in `detail`.
+			const o = p as {_tag?: string; error?: {message?: string; detail?: string; _tag?: string}; defect?: unknown};
+			if (o._tag === 'Fail' && o.error) return o.error.message ?? o.error.detail ?? o.error._tag ?? JSON.stringify(o.error);
 			if (o._tag === 'Die') return `server defect: ${JSON.stringify(o.defect).slice(0, 300)}`;
 			if (o._tag === 'Interrupt') return 'interrupted';
 		}

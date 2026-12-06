@@ -193,19 +193,19 @@ export type Usage = {provider: Provider; label: string; windows: UsageWindow[]}[
 
 export type ModelChoice = {provider: Provider; providerInstanceId: string; id: string; name: string; efforts: string[]; effortOption: string | null};
 
-export type ImportPlan = {
-	machineId: string;
-	machineName: string;
-	// `abs` paths are what T3 is given; `path`/`parent` are for display.
-	add: {name: string; path: string; abs: string}[];
-	attach: {path: string; abs: string; parent: string; parentAbs: string | null}[];
-	skipped: {name: string; why: string}[];
-	known: number;
-}[];
+// A git repo one folder down in a machine's ~/git that T3 has no project for
+// yet. Choosing it in the project list makes it a T3 project. `path` is for
+// display; `root` is the folder as its own machine names it.
+export type FoundRepo = {machineId: string; name: string; path: string; root: string};
+// What t3tui found the last time it looked in a machine's ~/git.
+export type RepoScan = {state: 'done'; repos: FoundRepo[]} | {state: 'error'; message: string};
+
+// A clone T3 is making: the repo as GitHub names it, git's stage
+// (connecting, counting, receiving, resolving or checkout; null before git
+// has started) and how far through it is, where git says.
+export type CloneProgress = {repository: string; stage: string | null; percent: number | null};
 
 // A new thread is created by its first message, so nothing empty is left behind.
-export type ImportResult = {added: number; attached: number; problems: string[]};
-
 export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string};
 
 // A slash command the thread's agent offers itself (its built-ins and skills),
@@ -234,6 +234,9 @@ export type Snapshot = {
 	models: ModelChoice[];
 	// Tools' whole outputs read so far, by outputKey.
 	outputs: ReadonlyMap<string, ToolOutput>;
+	// Each machine's ~/git repos that aren't T3 projects, by machine id. A
+	// machine is missing until t3tui has finished looking there once.
+	repos: Readonly<Record<string, RepoScan>>;
 };
 
 // Everything the UI can ask for. Actions reject with an Error on failure, and
@@ -291,6 +294,15 @@ export type Backend = {
 	fork: (threadId: string) => Promise<string>;
 	createThread: (t: NewThread) => Promise<string>;
 	createProject: (p: NewProject) => Promise<Project>;
+	// Looks in the machine's ~/git again; what it finds shows in the
+	// snapshot's `repos`. t3tui also looks each time it connects to a machine.
+	findRepos: (machineId: string) => void;
+	// Makes a repo found in ~/git a T3 project.
+	addRepo: (repo: FoundRepo) => Promise<Project>;
+	// Clones a GitHub repo (owner/name, a name of your own, or its address)
+	// into ~/git on the machine and makes it a T3 project, once the clone has
+	// finished. `onProgress` sees how far the clone has got.
+	cloneRepo: (machineId: string, repository: string, onProgress: (p: CloneProgress) => void) => Promise<Project>;
 	// The machine's "No project" scratch folder, which T3 makes the first time
 	// it is asked for.
 	ensureScratch: (machineId: string) => Promise<Project>;
@@ -300,7 +312,5 @@ export type Backend = {
 	// file itself for a thread on this machine, otherwise a copy fetched through
 	// T3 from the machine the thread is on (`copiedFrom` names it).
 	localFile: (threadId: string, path: string) => Promise<{path: string; copiedFrom: string | null}>;
-	planImport: () => Promise<ImportPlan>;
-	applyImport: (plan: ImportPlan) => Promise<ImportResult>;
 	openTerminal: (threadId: string, kind: TerminalKind, cols: number, rows: number) => Promise<TerminalSession>;
 };

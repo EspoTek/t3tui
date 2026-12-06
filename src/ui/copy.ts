@@ -165,6 +165,7 @@ export const copy = {
 		where: ['in a new worktree', 'in the project folder'],
 		// What each key changes, in the order the line above lists them. The
 		// worktree key names the choice it switches to.
+		machine: `${M}+e machine`,
 		project: `${M}+p project`,
 		worktree: [`${M}+w for the project folder`, `${M}+w for a new worktree`],
 		// On No project, where the key is listed but can't be used.
@@ -175,16 +176,31 @@ export const copy = {
 		back: 'esc esc to go back',
 		noProject: `T3 has no projects yet; press ${M}+p to create one`,
 	},
-	// ${M}+p: which project the new thread is for.
+	// ${M}+p: which project the new thread is for, among one machine's.
 	project: {
 		title: 'Project',
-		subtitle: 'Choose the project for the new thread.',
+		subtitle: (machine: string) => `Choose the project for the new thread on ${machine} (${M}+e to pick another machine).`,
 		search: 'Search projects…',
 		noProject: 'No project',
 		noProjectHint: 'T3’s scratch folder, outside any git repo',
 		newProject: 'New project…',
-		newProjectHint: 'a new folder and git repo in ~/git on any connected machine',
+		newProjectHint: (machine: string) => `a new folder and git repo in ~/git on ${machine}`,
+		github: 'Import from GitHub…',
+		githubHint: (machine: string) => `clone a repo from GitHub into ~/git on ${machine}`,
+		// A repo in ~/git that T3 has no project for; it becomes one when you choose it.
+		found: (path: string) => `${path} · not in T3 yet`,
+		looking: (machine: string) => `Looking in ~/git on ${machine}…`,
+		lookFailed: (machine: string, error: string) => `Couldn’t look in ~/git on ${machine}: ${error}`,
 		footer: 'Type to filter · Enter to select · Esc to cancel',
+	},
+	// ${M}+e: which machine the new thread is for, then which of its projects.
+	machine: {
+		title: 'Machine',
+		subtitle: 'Choose the machine for the new thread, and then one of its projects.',
+		detail: (local: boolean, projects: number) => `${local ? 'the machine t3tui runs on, with ' : ''}${plural(projects, 'project')} in T3`,
+		// When t3tui has lost every machine, this one included.
+		none: 'No machine is connected to T3 right now.',
+		footer: '↑↓ to choose · Enter to see its projects · Esc to cancel',
 	},
 	slash: {
 		// t3tui's own commands. Anything else starting with / goes to the agent,
@@ -196,7 +212,6 @@ export const copy = {
 			{name: '/feedback', description: 'Send feedback about this thread to Anthropic using Claude Code’s form in the terminal'},
 			{name: '/fork', description: 'Fork this thread into a new one that carries on from here'},
 			{name: '/help', description: 'Show the shortcuts'},
-			{name: '/import', description: 'Scan ~/git for repos and worktrees to import'},
 			{name: '/model', description: `Switch the model or effort for this thread (${M}+m)`},
 			{name: '/new', description: `Start a new thread (${M}+n)`},
 			{name: '/rename', description: 'Rename this thread (/rename New title)'},
@@ -421,28 +436,24 @@ export const copy = {
 	newProject: {
 		title: 'New project',
 		subtitle: (machine: string) => `A new folder in ~/git on ${machine}, with a git repo and a T3 project.`,
-		// When t3tui has lost every machine, this one included.
-		noMachine: 'No machine is connected to T3 right now.',
-		noMachineField: 'none connected',
-		fields: {name: 'Name', machine: 'Machine', repo: 'GitHub'},
+		fields: {name: 'Name', repo: 'GitHub'},
 		repoChoices: ['a private repo with the same name', 'no repo yet'],
 		creates: 'This will create:',
 		steps: (folder: string, repo: boolean) => [folder, 'a git repo on master', 'a first commit holding a README.md', 'a T3 project', ...(repo ? ['a private GitHub repo with that name, with the first commit pushed to it'] : [])],
 		footer: 'Tab to switch field · ←/→ to change · Enter to create · Esc to cancel',
 		created: (name: string) => `Created ${name}`,
 	},
-	importScan: {
-		title: 'Import ~/git',
-		titleDone: 'Import ~/git: done',
-		scanning: 'Scanning ~/git…',
-		add: 'Would add as projects',
-		attach: 'Worktrees (would attach to their repo)',
-		skipped: 'Skipped',
-		known: (n: number) => `${n} already in T3`,
-		footer: 'Esc to close',
-		footerApply: 'Enter to import · Esc to cancel',
-		applying: 'Importing…',
-		done: (added: number, attached: number) => `Imported ${plural(added, 'project')} and attached ${plural(attached, 'worktree')}.`,
+	github: {
+		title: 'Import from GitHub',
+		subtitle: (machine: string) => `Clones a repo into ~/git on ${machine} and makes it a T3 project, using the GitHub login of gh there.`,
+		field: 'Repo',
+		placeholder: 'owner/name, a repo of your own, or its GitHub address',
+		footer: 'Enter to clone · Esc to cancel',
+		// git's own stages, as T3 reports them.
+		stages: {connecting: 'connecting', counting: 'counting objects', receiving: 'receiving objects', resolving: 'resolving deltas', checkout: 'checking out files'} as Record<string, string>,
+		looking: (typed: string) => `Looking up ${typed} on GitHub…`,
+		cloning: (repo: string, machine: string, stage: string | null, percent: number | null) => `Cloning ${repo} into ~/git on ${machine}${stage ? `: ${stage}${percent === null ? '' : ` ${percent}%`}` : '…'}`,
+		cloned: (name: string, machine: string) => `Cloned ${name} into ~/git on ${machine}`,
 	},
 	usage: {
 		title: 'Usage',
@@ -479,7 +490,7 @@ export const copy = {
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
-		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+n for a new thread`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
+		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', 'drag to select and copy', 'enter on empty input opens the newest page or image'],
 	],
 };

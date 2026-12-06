@@ -2,9 +2,9 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ImportPlan, ImportResult, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
+import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
 import {ago, useBackend} from './backend.tsx';
-import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
+import {POPUP, isChord, isCtrl, isText, useKeys} from './keys.tsx';
 import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
@@ -76,43 +76,62 @@ export const EntryList = ({entries, sel, rows}: {entries: Entry[]; sel: number; 
 
 // ---------------------------------------------------------------- new thread
 
-type Where = {kind: 'project'; project: Project} | {kind: 'none'; machine: Machine} | {kind: 'create'};
+type Where = {kind: 'project'; project: Project} | {kind: 'found'; repo: FoundRepo} | {kind: 'none'} | {kind: 'create'} | {kind: 'github'};
+// What the filter ranks: a T3 project or a repo found in ~/git.
+type Listed = Extract<Where, {kind: 'project' | 'found'}>;
+const named = (w: Listed) => (w.kind === 'project' ? w.project : w.repo);
 
-// Which project a new thread is for. Whether it gets a worktree, and its
-// model, are chosen on the new-thread screen itself.
+// Which project a new thread is for, among one machine's: No project, making
+// or cloning one, its T3 projects, then the repos in its ~/git that T3 hasn't
+// got yet. Whether the thread gets a worktree, and its model, are chosen on
+// the new-thread screen itself.
 export const ProjectDialog = ({
 	size,
 	snapshot,
+	machine,
 	onPick,
+	onFound,
 	onScratch,
 	onCreateProject,
+	onImport,
 	onClose,
 }: {
 	size: Size;
 	snapshot: Snapshot;
+	machine: Machine;
 	onPick: (project: Project) => void;
-	// "No project" on this machine.
-	onScratch: (machineId: string) => void;
+	// A repo in ~/git, to be made a T3 project.
+	onFound: (repo: FoundRepo) => void;
+	// The machine's "No project".
+	onScratch: () => void;
 	onCreateProject: () => void;
+	// Import from GitHub.
+	onImport: () => void;
 	onClose: () => void;
 }) => {
+	const backend = useBackend();
 	const q = useLine();
 	const [sel, setSel] = useState(0);
-	// "No project" on each machine t3tui is connected to, this one first.
-	const scratch = snapshot.machines
-		.filter(m => m.online && fuzzy(q.value, `${copy.project.noProject} ${m.name}`))
-		.sort((a, b) => Number(b.local) - Number(a.local));
-	const projects = snapshot.projects
-		.filter(p => !p.scratch)
-		.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
-		.filter(p => fuzzy(q.value, `${p.name} ${p.machineName} ${p.path}`))
-		.map((p, i) => ({p, i, r: matchRank(q.value, p.name, `${p.machineName} ${p.path}`)}))
-		.sort((a, b) => a.r - b.r || a.i - b.i)
-		.map(x => x.p);
+	// The list looks in ~/git again each time it opens.
+	useEffect(() => backend.findRepos(machine.id), [backend, machine.id]);
+	const scan = snapshot.repos[machine.id];
+	// The T3 projects, most recently used first, then the ~/git repos by name;
+	// what you type ranks them together, the best match first.
+	const listed: Listed[] = [
+		...snapshot.projects
+			.filter(p => p.machineId === machine.id && !p.scratch)
+			.sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+			.map(p => ({kind: 'project' as const, project: p})),
+		...(scan?.state === 'done' ? [...scan.repos].sort((a, b) => a.name.localeCompare(b.name)) : []).map(r => ({kind: 'found' as const, repo: r})),
+	];
 	const choices: Where[] = [
-		...scratch.map(m => ({kind: 'none' as const, machine: m})),
-		...(!q.value ? [{kind: 'create' as const}] : []),
-		...projects.map(p => ({kind: 'project' as const, project: p})),
+		...(fuzzy(q.value, copy.project.noProject) ? [{kind: 'none' as const}] : []),
+		...(!q.value ? [{kind: 'create' as const}, {kind: 'github' as const}] : []),
+		...listed
+			.filter(w => fuzzy(q.value, `${named(w).name} ${named(w).path}`))
+			.map((w, i) => ({w, i, r: matchRank(q.value, named(w).name, named(w).path)}))
+			.sort((a, b) => a.r - b.r || a.i - b.i)
+			.map(e => e.w),
 	];
 	const s = Math.min(sel, Math.max(0, choices.length - 1));
 	useKeys((input, key) => {
@@ -120,27 +139,66 @@ export const ProjectDialog = ({
 		if (key.return && choices[s]) {
 			const ch = choices[s];
 			if (ch.kind === 'create') return onCreateProject();
-			if (ch.kind === 'none') return onScratch(ch.machine.id);
+			if (ch.kind === 'github') return onImport();
+			if (ch.kind === 'none') return onScratch();
+			if (ch.kind === 'found') return onFound(ch.repo);
 			return onPick(ch.project);
 		}
 		const next = moveSel(input, key, s, choices.length);
 		if (next !== s) return setSel(next);
 		if (q.handle(input, key)) setSel(0);
 	}, DIALOG);
-	const entries: Entry[] = choices.map(ch =>
-		ch.kind === 'project'
-			? {key: ch.project.id, group: null, label: ch.project.name, detail: <Text color={c.muted}>{`${ch.project.machineName} ${g.dot} ${shortPath(ch.project.path, size.width - 30)} ${g.dot} ${ago(ch.project.lastUsedAt)}`}</Text>}
-			: ch.kind === 'none'
-				? {key: `none-${ch.machine.id}`, group: null, label: copy.project.noProject, detail: <Text color={c.muted}>{`${ch.machine.name} ${g.dot} ${copy.project.noProjectHint}`}</Text>}
-				: {key: 'create', group: null, label: copy.project.newProject, detail: <Text color={c.muted}>{copy.project.newProjectHint}</Text>},
-	);
+	const entry = (ch: Where): Entry => {
+		switch (ch.kind) {
+			case 'project':
+				return {key: ch.project.id, group: null, label: ch.project.name, detail: <Text color={c.muted}>{`${shortPath(ch.project.path, size.width - 20)} ${g.dot} ${ago(ch.project.lastUsedAt)}`}</Text>};
+			case 'found':
+				return {key: `found-${ch.repo.root}`, group: null, label: ch.repo.name, detail: <Text color={c.muted}>{copy.project.found(ch.repo.path)}</Text>};
+			case 'none':
+				return {key: 'none', group: null, label: copy.project.noProject, detail: <Text color={c.muted}>{copy.project.noProjectHint}</Text>};
+			case 'create':
+				return {key: 'create', group: null, label: copy.project.newProject, detail: <Text color={c.muted}>{copy.project.newProjectHint(machine.name)}</Text>};
+			case 'github':
+				return {key: 'github', group: null, label: copy.project.github, detail: <Text color={c.muted}>{copy.project.githubHint(machine.name)}</Text>};
+		}
+	};
+	// Under the search box while t3tui hasn't heard back from ~/git, or couldn't read it.
+	const status = !scan ? {text: copy.project.looking(machine.name), color: c.muted} : scan.state === 'error' ? {text: copy.project.lookFailed(machine.name, scan.message), color: c.err} : null;
 	const inner = size.width - 4;
-	const rows = size.height - dialogChrome(copy.project.subtitle, size.width) - SEARCH_BOX_ROWS - 1;
+	const subtitle = copy.project.subtitle(machine.name);
+	const rows = size.height - dialogChrome(subtitle, size.width) - SEARCH_BOX_ROWS - 1;
 	return (
-		<Dialog width={size.width} title={copy.project.title} subtitle={copy.project.subtitle} footer={copy.project.footer} gap={false}>
+		<Dialog width={size.width} title={copy.project.title} subtitle={subtitle} footer={copy.project.footer} gap={false}>
 			<SearchBox value={q.value} placeholder={copy.project.search} width={inner} />
-			<Text> </Text>
-			<EntryList entries={entries} sel={s} rows={rows} />
+			<Text color={status?.color} wrap="truncate-end">
+				{status ? `  ${status.text}` : ' '}
+			</Text>
+			<EntryList entries={choices.map(entry)} sel={s} rows={rows} />
+		</Dialog>
+	);
+};
+
+// ---------------------------------------------------------------- machine
+
+// Which machine a new thread is for: any machine t3tui is connected to, this
+// one first. Choosing one goes on to that machine's projects.
+export const MachineDialog = ({size, snapshot, current, onPick, onClose}: {size: Size; snapshot: Snapshot; current: string; onPick: (machine: Machine) => void; onClose: () => void}) => {
+	const machines = snapshot.machines.filter(m => m.online).sort((a, b) => Number(b.local) - Number(a.local));
+	const [sel, setSel] = useState(() => Math.max(0, machines.findIndex(m => m.id === current)));
+	const s = Math.min(sel, Math.max(0, machines.length - 1));
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return && machines[s]) return onPick(machines[s]);
+		setSel(moveSel(input, key, s, machines.length, true));
+	}, DIALOG);
+	const entries: Entry[] = machines.map(m => {
+		const projects = snapshot.projects.filter(p => p.machineId === m.id && !p.scratch).length;
+		return {key: m.id, group: null, label: m.name, detail: <Text color={c.muted}>{copy.machine.detail(m.local, projects)}</Text>};
+	});
+	const rows = size.height - dialogChrome(copy.machine.subtitle, size.width);
+	return (
+		<Dialog width={size.width} title={copy.machine.title} subtitle={copy.machine.subtitle} footer={copy.machine.footer}>
+			{machines.length === 0 ? <Text color={c.err}>{copy.machine.none}</Text> : <EntryList entries={entries} sel={s} rows={rows} />}
 		</Dialog>
 	);
 };
@@ -353,32 +411,21 @@ export const EffortDialog = ({size, levels, current, onPick, onClose}: {size: Si
 
 // ---------------------------------------------------------------- new project
 
-// The project goes in ~/git on the machine chosen here: any machine t3tui is
-// connected to, this one first.
-export const NewProjectDialog = ({size, machines, onCreate, onClose}: {size: Size; machines: Machine[]; onCreate: (machineId: string, name: string, privateRepo: boolean) => void; onClose: () => void}) => {
+// The project goes in ~/git on the machine the project list was for.
+export const NewProjectDialog = ({size, machine, onCreate, onClose}: {size: Size; machine: Machine; onCreate: (name: string, privateRepo: boolean) => void; onClose: () => void}) => {
 	const [field, setField] = useState(0);
-	const [machineId, setMachineId] = useState(machines[0]?.id);
 	const [repo, setRepo] = useState(true);
 	const name = useLine('');
 	const s = slug(name.value);
-	// Followed by id, so a machine coming or going doesn't move the choice.
-	const machine = machines.find(m => m.id === machineId) ?? machines[0];
-	const step = (by: number) => {
-		if (!machine) return;
-		const i = machines.indexOf(machine);
-		setMachineId(machines[(i + by + machines.length) % machines.length]!.id);
-	};
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
-		if (key.return && s && machine) return onCreate(machine.id, s, repo);
-		if (key.tab || key.downArrow) return setField(f => (f + 1) % 3);
-		if (key.upArrow) return setField(f => (f + 2) % 3);
-		if (field === 1 && (key.leftArrow || key.rightArrow)) return step(key.leftArrow ? -1 : 1);
-		if (field === 2 && (key.leftArrow || key.rightArrow)) return setRepo(r => !r);
+		if (key.return && s) return onCreate(s, repo);
+		if (key.tab || key.downArrow || key.upArrow) return setField(f => (f + 1) % 2);
+		if (field === 1 && (key.leftArrow || key.rightArrow)) return setRepo(r => !r);
 		if (field === 0) name.handle(input, key);
 	}, DIALOG);
 	return (
-		<Dialog width={size.width} title={copy.newProject.title} subtitle={machine ? copy.newProject.subtitle(machine.name) : copy.newProject.noMachine} footer={copy.newProject.footer}>
+		<Dialog width={size.width} title={copy.newProject.title} subtitle={copy.newProject.subtitle(machine.name)} footer={copy.newProject.footer}>
 			<Text>
 				<Text color={c.accent}>{field === 0 ? `${g.prompt} ` : '  '}</Text>
 				<Text color={c.muted}>{pad(copy.newProject.fields.name, 9)}</Text>
@@ -387,15 +434,9 @@ export const NewProjectDialog = ({size, machines, onCreate, onClose}: {size: Siz
 			</Text>
 			<Text>
 				<Text color={c.accent}>{field === 1 ? `${g.prompt} ` : '  '}</Text>
-				<Text color={c.muted}>{pad(copy.newProject.fields.machine, 9)}</Text>
-				{machine ? <Text color={field === 1 ? c.accent : undefined}>{machine.name}</Text> : <Text color={c.err}>{copy.newProject.noMachineField}</Text>}
-				{field === 1 && machines.length > 1 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
-			</Text>
-			<Text>
-				<Text color={c.accent}>{field === 2 ? `${g.prompt} ` : '  '}</Text>
 				<Text color={c.muted}>{pad(copy.newProject.fields.repo, 9)}</Text>
-				<Text color={field === 2 ? c.accent : undefined}>{copy.newProject.repoChoices[repo ? 0 : 1]}</Text>
-				{field === 2 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
+				<Text color={field === 1 ? c.accent : undefined}>{copy.newProject.repoChoices[repo ? 0 : 1]}</Text>
+				{field === 1 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
 			</Text>
 			<Text> </Text>
 			<Text color={c.muted}>{copy.newProject.creates}</Text>
@@ -409,88 +450,27 @@ export const NewProjectDialog = ({size, machines, onCreate, onClose}: {size: Siz
 	);
 };
 
-// ---------------------------------------------------------------- ~/git import (preview first)
+// ---------------------------------------------------------------- import from GitHub
 
-export const ImportDialog = ({size, onClose}: {size: Size; onClose: () => void}) => {
-	const backend = useBackend();
-	const tick = useTick(120);
-	const [plan, setPlan] = useState<ImportPlan | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	const [stage, setStage] = useState<'preview' | 'applying' | 'done'>('preview');
-	const [result, setResult] = useState<ImportResult | null>(null);
-	useEffect(() => {
-		backend.planImport().then(setPlan, (e: Error) => setError(e.message));
-	}, [backend]);
-	// Nothing is imported until you press Enter on the preview.
-	const work = (plan ?? []).some(m => m.add.length || m.attach.length);
-	useKeys((_input, key) => {
-		if (stage === 'applying') return;
-		if (key.escape || (key.return && (stage === 'done' || !work || !plan))) return onClose();
-		if (key.return && plan) {
-			setStage('applying');
-			backend.applyImport(plan).then(
-				r => {
-					setResult(r);
-					setStage('done');
-				},
-				(e: Error) => {
-					setError(e.message);
-					setStage('done');
-				},
-			);
-		}
+// The repo to clone into ~/git on the machine the project list was for, typed
+// as T3 takes it: owner/name, the name of one of your own, or its address.
+export const GitHubDialog = ({size, machine, onClone, onClose}: {size: Size; machine: Machine; onClone: (repository: string) => void; onClose: () => void}) => {
+	const repo = useLine('');
+	const typed = repo.value.trim();
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return && typed) return onClone(typed);
+		repo.handle(input, key);
 	}, DIALOG);
-	const footer = stage === 'preview' && work ? copy.importScan.footerApply : stage === 'applying' ? copy.importScan.applying : copy.importScan.footer;
-	if (stage === 'done' && result) {
-		return (
-			<Dialog width={size.width} title={copy.importScan.titleDone} footer={copy.importScan.footer}>
-				<Text color={c.ok}>{copy.importScan.done(result.added, result.attached)}</Text>
-				{result.problems.map(p => (
-					<Text key={p} color={c.err} wrap="truncate-end">
-						{'  ' + p}
-					</Text>
-				))}
-			</Dialog>
-		);
-	}
 	return (
-		<Dialog width={size.width} title={copy.importScan.title} footer={footer}>
-			<Box flexDirection="column" height={Math.max(3, size.height - dialogChrome(undefined, size.width))} overflow="hidden">
-				{error ? <Text color={c.err}>{error}</Text> : null}
-				{!plan && !error ? (
-					<Text>
-						<Text color={c.claude}>{g.star[tick % g.star.length]}</Text>
-						<Text color={c.muted}> {copy.importScan.scanning}</Text>
-					</Text>
-				) : null}
-				{(plan ?? []).map(m => (
-					<Box key={m.machineId} flexDirection="column" flexShrink={0} marginBottom={1}>
-						<Text>
-							<Text bold>{m.machineName}</Text>
-							<Text color={c.muted}>{'  ' + copy.importScan.known(m.known)}</Text>
-						</Text>
-						{m.add.length ? (
-							<Text wrap="wrap">
-								<Text color={c.ok}>{'  + '}</Text>
-								<Text color={c.muted}>{copy.importScan.add}: </Text>
-								<Text>{m.add.map(a => a.name).join(', ')}</Text>
-							</Text>
-						) : null}
-						{m.attach.length ? (
-							<Text wrap="wrap">
-								<Text color={c.accent}>{`  ${g.worktree} `}</Text>
-								<Text color={c.muted}>{copy.importScan.attach}: </Text>
-								<Text>{m.attach.map(a => `${a.path.replace(/^~\/git\//, '')} → ${a.parent.replace(/^~\/git\//, '')}`).join(', ')}</Text>
-							</Text>
-						) : null}
-						{m.skipped.length ? (
-							<Text wrap="wrap" color={c.muted}>
-								{'  - ' + copy.importScan.skipped + ': ' + m.skipped.map(x => `${x.name} (${x.why})`).join(', ')}
-							</Text>
-						) : null}
-					</Box>
-				))}
-			</Box>
+		<Dialog width={size.width} title={copy.github.title} subtitle={copy.github.subtitle(machine.name)} footer={copy.github.footer}>
+			<Text>
+				<Text color={c.accent}>{`${g.prompt} `}</Text>
+				<Text color={c.muted}>{pad(copy.github.field, 9)}</Text>
+				<Text>{repo.value}</Text>
+				<Text inverse> </Text>
+				{repo.value ? null : <Text color={c.muted}>{' ' + copy.github.placeholder}</Text>}
+			</Text>
 		</Dialog>
 	);
 };

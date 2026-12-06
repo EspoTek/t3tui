@@ -10,12 +10,12 @@
 
 import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
-import {join, posix, relative, resolve} from 'node:path';
+import {join, posix, relative} from 'node:path';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
-import {RpcConnection, type ConnectionState} from './rpc.ts';
+import {RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
@@ -24,8 +24,8 @@ import type {
 	Approval,
 	ApprovalDecision,
 	Backend,
-	ImportPlan,
-	ImportResult,
+	CloneProgress,
+	FoundRepo,
 	LinkCandidate,
 	LinkRequest,
 	OutputRef,
@@ -38,6 +38,7 @@ import type {
 	Provider,
 	PullRequest,
 	QueuedMessage,
+	RepoScan,
 	SearchHit,
 	Snapshot,
 	TerminalSession,
@@ -857,6 +858,10 @@ const subagentAwaitsYou = (t: ShellThread): boolean => {
 
 // ---- environments -----------------------------------------------------------
 
+// T3 refusing to list a folder because it isn't there.
+const isMissingFolder = (e: RpcError): boolean =>
+	Array.isArray(e.cause_) && e.cause_.some((c: {_tag?: string; error?: {_tag?: string; pathMissing?: boolean}}) => c._tag === 'Fail' && c.error?._tag === 'FilesystemBrowseError' && c.error.pathMissing === true);
+
 type Env = {
 	id: string;
 	// The id T3 itself knows the machine by, which is what a delegated thread
@@ -873,14 +878,15 @@ type Env = {
 	projects: Map<string, ShellProject>;
 	threads: Map<string, ShellThread>;
 	config: ServerConfig | null;
+	// The git repos in the machine's ~/git, from the last look there that
+	// finished, and the look under way, if any.
+	repos: {state: 'done'; repos: {name: string; root: string}[]} | {state: 'error'; message: string} | null;
+	looking: Promise<void> | null;
 };
 
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
 // (used to test against a separate server that can't touch real threads).
 const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
-// Where the ~/git import looks on this machine. T3TUI_GIT_ROOT overrides it
-// for tests.
-const GIT_ROOT = process.env['T3TUI_GIT_ROOT'] ?? join(homedir(), 'git');
 
 export const runtimeOrigin = (): string => {
 	const file = join(T3_HOME, 'userdata', 'server-runtime.json');
@@ -942,6 +948,47 @@ export const createT3Backend = (): Backend => {
 		listeners.forEach(fn => fn());
 	};
 
+	// The git repos one folder down in a machine's ~/git, read through its T3
+	// so that every machine, this one included, is read the same way. A folder
+	// whose .git is a file is a worktree of a repo kept elsewhere, and is left
+	// out. A machine with no ~/git has no repos there.
+	const reposIn = async (conn: RpcConnection): Promise<{name: string; root: string}[]> => {
+		let listing: {entries: {name: string; fullPath: string}[]};
+		try {
+			listing = await conn.call('filesystem.browse', {partialPath: '~/git/'});
+		} catch (e) {
+			if (e instanceof RpcError && isMissingFolder(e)) return [];
+			throw e;
+		}
+		const {entries} = listing;
+		// T3 reads at most 64 paths a time.
+		const batches = await Promise.all(
+			Array.from({length: Math.ceil(entries.length / 64)}, (_, i) =>
+				conn.call<{entries: ({kind: string} | null)[]}>('filesystem.getMetadata', {paths: entries.slice(i * 64, i * 64 + 64).map(e => `${e.fullPath}/.git`)}),
+			),
+		);
+		const kinds = batches.flatMap(b => b.entries);
+		return entries.filter((_, i) => kinds[i]?.kind === 'directory').map(e => ({name: e.name, root: e.fullPath}));
+	};
+	// Looks in a machine's ~/git, one look at a time: one asked for while
+	// another is under way is left to that one.
+	const lookForRepos = (env: Env) => {
+		if (env.looking) return;
+		if (!env.conn || env.state.state !== 'ready') {
+			env.repos = {state: 'error', message: `${env.label} is not connected`};
+			return changed();
+		}
+		env.looking = reposIn(env.conn)
+			.then(
+				repos => void (env.repos = {state: 'done', repos}),
+				(e: Error) => void (env.repos = {state: 'error', message: e.message}),
+			)
+			.finally(() => {
+				env.looking = null;
+				changed();
+			});
+	};
+
 	// One live connection per machine: its threads and projects stream in,
 	// and its config (providers, usage) is refreshed every minute.
 	const attach = (env: Env, base: () => string, token: string) => {
@@ -958,6 +1005,8 @@ export const createT3Backend = (): Backend => {
 			state => {
 				env.state = state;
 				if (env.local) connection = state;
+				// Each time t3tui connects, it looks in the machine's ~/git again.
+				if (state.state === 'ready') lookForRepos(env);
 				changed();
 			},
 		);
@@ -1011,7 +1060,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const origin = runtimeOrigin();
-	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null};
+	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null};
 	envs.set(local.id, local);
 	attach(local, runtimeOrigin, localToken());
 	const conn = local.conn!;
@@ -1037,6 +1086,8 @@ export const createT3Backend = (): Backend => {
 				projects: new Map(),
 				threads: new Map(),
 				config: null,
+				repos: null,
+				looking: null,
 			};
 			envs.set(env.id, env);
 			const saved = tokens[l.environmentId];
@@ -1377,7 +1428,17 @@ export const createT3Backend = (): Backend => {
 					})),
 				};
 			});
-		return {connection, machines, projects, threads, details, usage, models: models(), outputs: new Map(outputs)};
+		// A repo that is already a T3 project, archived ones included, isn't listed.
+		const repos: Record<string, RepoScan> = {};
+		for (const e of envs.values()) {
+			if (e.repos?.state !== 'done') {
+				if (e.repos) repos[e.id] = e.repos;
+				continue;
+			}
+			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
+			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
+		}
+		return {connection, machines, projects, threads, details, usage, models: models(), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -1498,29 +1559,6 @@ export const createT3Backend = (): Backend => {
 	};
 	setTimeout(() => void refreshChecks(), 4000).unref();
 	setInterval(() => void refreshChecks(), 120_000).unref();
-
-	// The same dry run on another machine, through T3's directory listing. A
-	// worktree's .git is a file, which can't be listed as a folder; its parent
-	// repo can't be read that way, so it is named only when the import is applied.
-	const planRemote = async (env: Env): Promise<ImportPlan[number]> => {
-		const browse = (path: string) => env.conn!.call<{entries: {name: string; fullPath: string}[]}>('filesystem.browse', {partialPath: path});
-		const known = new Set([...env.projects.values()].map(p => p.workspaceRoot));
-		const plan: ImportPlan[number] = {machineId: env.id, machineName: env.label, add: [], attach: [], skipped: [], known: 0};
-		const {entries} = await browse('~/git/');
-		await Promise.all(
-			entries.map(async e => {
-				const inside = await browse(`${e.fullPath}/`).catch(() => null);
-				if (!inside) return plan.skipped.push({name: e.name, why: 'not a folder'});
-				if (!inside.entries.some(x => x.name === '.git')) return plan.skipped.push({name: e.name, why: 'not a git repo'});
-				if (known.has(e.fullPath)) return plan.known++;
-				const gitDir = await browse(`${e.fullPath}/.git/`).catch(() => null);
-				if (gitDir) plan.add.push({name: e.name, path: `~/git/${e.name}`, abs: e.fullPath});
-				else plan.attach.push({path: `~/git/${e.name}`, abs: e.fullPath, parent: '(its repo, not visible from here)', parentAbs: null});
-			}),
-		);
-		plan.add.sort((a, b) => a.name.localeCompare(b.name));
-		return plan;
-	};
 
 	// ---- answering what T3 waits on ----
 
@@ -1962,6 +2000,69 @@ export const createT3Backend = (): Backend => {
 			if (p.privateRepo) await conn.call('sourceControl.publishRepository', {cwd: workspaceRoot, provider: 'github', repository: p.name, visibility: 'private', remoteName: 'origin', protocol: 'https'});
 			return reportedProject(env, projectId, shown);
 		},
+		findRepos: machineId => {
+			const env = envs.get(machineId);
+			if (!env) throw new Error(`No machine ${machineId}`);
+			lookForRepos(env);
+		},
+		addRepo: async (repo: FoundRepo) => {
+			const env = readyEnv(repo.machineId);
+			const projectId = randomUUID();
+			await env.conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: repo.name, workspaceRoot: repo.root});
+			return reportedProject(env, projectId, repo.path);
+		},
+		// The way T3's own client clones: projectClone.start makes the project
+		// and starts the clone, which carries on in the background, and every
+		// clone T3 is making reports through subscribeProjectClones as it moves on.
+		cloneRepo: async (machineId: string, repository: string, onProgress: (p: CloneProgress) => void) => {
+			const env = readyEnv(machineId);
+			const {conn} = env;
+			// T3 names the repo as GitHub does, in whatever form it was typed.
+			const {nameWithOwner} = await conn.call<{nameWithOwner: string}>('sourceControl.lookupRepository', {provider: 'github', repository: repository.trim()});
+			const name = nameWithOwner.split('/').pop()!;
+			const shown = `~/git/${name}`;
+			const {parentPath: home} = await conn.call<{parentPath: string}>('filesystem.browse', {partialPath: '~/'});
+			const destinationPath = posix.join(home, 'git', name);
+			const {entries} = await conn.call<{entries: unknown[]}>('filesystem.getMetadata', {paths: [destinationPath]});
+			if (entries[0] !== null) throw new Error(`${shown} already exists on ${env.label}`);
+			onProgress({repository: nameWithOwner, stage: null, percent: null});
+			type Clone = {projectId: string; phase: 'running' | 'done' | 'failed' | 'cancelled'; stage: string; percent: number | null; error: string | null};
+			// Every report lists all of T3's clones, so the latest one says where
+			// this clone is, even if it finished before T3 had said which it is.
+			let clones: Clone[] = [];
+			let projectId: string | null = null;
+			let settle = (_error: Error | null) => {};
+			const finished = new Promise<void>((resolve, reject) => (settle = error => (error ? reject(error) : resolve())));
+			const check = () => {
+				const clone = clones.find(c => c.projectId === projectId);
+				if (!clone) return;
+				if (clone.phase === 'running') return onProgress({repository: nameWithOwner, stage: clone.stage, percent: clone.percent});
+				stop();
+				settle(clone.phase === 'done' ? null : new Error(`Cloning ${nameWithOwner} on ${env.label} ${clone.phase === 'cancelled' ? 'was cancelled' : `failed: ${clone.error ?? 'T3 gave no reason'}`}`));
+			};
+			const stop = conn.stream(
+				'subscribeProjectClones',
+				{},
+				values => {
+					clones = values.at(-1) as Clone[];
+					check();
+				},
+				// The subscription only ends if T3 stops it, so an end is a failure here.
+				error => settle(error ?? new Error(`T3 on ${env.label} stopped reporting the clone of ${nameWithOwner} before it finished`)),
+			);
+			let started: {projectId: string};
+			try {
+				// HTTPS goes through the machine's gh login, as New project's push does.
+				started = await conn.call<{projectId: string}>('projectClone.start', {projectId: randomUUID(), title: name, createdAt: new Date().toISOString(), provider: 'github', repository: nameWithOwner, destinationPath, protocol: 'https'});
+			} catch (e) {
+				stop();
+				throw e;
+			}
+			projectId = started.projectId;
+			check();
+			await finished;
+			return reportedProject(env, started.projectId, shown);
+		},
 		// Each machine's server searches its own threads, so every connected one is asked.
 		search: async query => {
 			const asked = [...envs.values()].filter(e => e.conn && e.state.state === 'ready');
@@ -1980,81 +2081,6 @@ export const createT3Backend = (): Backend => {
 			// the thread's machine; the same address gives t3tui the file. The path
 			// and the contents are an agent's on another machine: see fetched.ts.
 			return {path: saveFetchedCopy(path, await download(env, {_tag: 'media-file', threadId, path, disposition: 'attachment'}, path)), copiedFrom: env.label};
-		},
-		// Dry run only: lists what an import would do on this machine.
-		planImport: async () => {
-			const root = GIT_ROOT;
-			const known = new Set([...local.projects.values()].map(p => resolve(p.workspaceRoot)));
-			const plan: ImportPlan[number] = {machineId: local.id, machineName: local.label, add: [], attach: [], skipped: [], known: 0};
-			for (const name of readdirSync(root).sort()) {
-				const path = join(root, name);
-				if (!statSync(path).isDirectory()) {
-					plan.skipped.push({name, why: 'not a folder'});
-					continue;
-				}
-				const dotGit = join(path, '.git');
-				if (!existsSync(dotGit)) {
-					plan.skipped.push({name, why: 'not a git repo'});
-					continue;
-				}
-				if (known.has(resolve(path))) {
-					plan.known++;
-					continue;
-				}
-				if (statSync(dotGit).isFile()) {
-					// A worktree: its .git file points into the parent repo's .git/worktrees.
-					const gitdir = /gitdir:\s*(.+)/.exec(readFileSync(dotGit, 'utf8'))?.[1]?.trim();
-					const parent = gitdir ? resolve(gitdir.replace(/\/\.git\/worktrees\/[^/]+$/, '')) : null;
-					plan.attach.push({path: path.replace(homedir(), '~'), abs: path, parent: parent ? parent.replace(homedir(), '~') : '(unknown repo)', parentAbs: parent});
-				} else plan.add.push({name, path: path.replace(homedir(), '~'), abs: path});
-			}
-			const others = await Promise.all([...envs.values()].filter(e => !e.local).map(e => (e.conn && e.state.state === 'ready' ? planRemote(e) : {machineId: e.id, machineName: e.label, add: [], attach: [], skipped: [{name: '~/git', why: 'machine not connected'}], known: 0})));
-			return [plan, ...others];
-		},
-		// Carries out a plan the user has seen: each repo becomes a project, and
-		// each worktree is added to its repo's project as a tracked folder.
-		applyImport: async plan => {
-			const result: ImportResult = {added: 0, attached: 0, problems: []};
-			for (const m of plan) {
-				const env = envs.get(m.machineId);
-				if (!env?.conn || env.state.state !== 'ready') {
-					if (m.add.length || m.attach.length) result.problems.push(`${m.machineName}: not connected`);
-					continue;
-				}
-				const created = new Map<string, string>();
-				for (const a of m.add) {
-					const projectId = randomUUID();
-					try {
-						await env.conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: a.name, workspaceRoot: a.abs});
-						created.set(resolve(a.abs), projectId);
-						result.added++;
-					} catch (e) {
-						result.problems.push(`${m.machineName} ${a.name}: ${(e as Error).message}`);
-					}
-				}
-				for (const w of m.attach) {
-					const name = w.abs.split('/').pop()!;
-					if (!w.parentAbs) {
-						result.problems.push(`${m.machineName} ${name}: its repo couldn't be identified, so it wasn't attached`);
-						continue;
-					}
-					const parent = [...env.projects.values()].find(p => resolve(p.workspaceRoot) === resolve(w.parentAbs!));
-					const parentId = parent?.id ?? created.get(resolve(w.parentAbs));
-					if (!parentId) {
-						result.problems.push(`${m.machineName} ${name}: its repo ${w.parent} isn't a T3 project, so it wasn't attached`);
-						continue;
-					}
-					// trackedFolders replaces the whole list; folders T3 discovered itself are its own to keep.
-					const kept = (parent?.trackedFolders ?? []).filter(f => !f.discovered).map(f => ({path: f.path, name: f.name}));
-					try {
-						await env.conn.call('projects.mutate', {type: 'project.update', commandId: randomUUID(), projectId: parentId, trackedFolders: [...kept, {path: w.abs, name}]});
-						result.attached++;
-					} catch (e) {
-						result.problems.push(`${m.machineName} ${name}: ${(e as Error).message}`);
-					}
-				}
-			}
-			return result;
 		},
 		openTerminal: async (threadId, kind, cols, rows) => {
 			const env = envOfThread(threadId);

@@ -15,7 +15,7 @@ import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx
 import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
 import {ordered, type Cell, type PaneHandle} from './selection.ts';
 import {copyToClipboard} from './clipboard.ts';
-import {EffortDialog, ImportDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
+import {EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
 import {SearchScreen} from './Search.tsx';
 import {linkTarget, openOnThisMac} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
@@ -26,7 +26,7 @@ import {initialState as noUpdate} from '../update/policy.ts';
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'project' | 'newProject' | 'rewind' | 'model' | 'effort' | 'usage' | 'import';
+type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -63,6 +63,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const draft = drafts.find(d => d.id === openDraftId) ?? null;
 	const [starting, setStarting] = useState<Starting | null>(null);
 	const [dialog, setDialog] = useState<Dialog>(null);
+	// The machine the project list, New project and Import from GitHub are for.
+	const [listMachine, setListMachine] = useState<string | null>(null);
 	// ? on an empty input: the shortcuts, under the input, until the next key.
 	const [help, setHelp] = useState(false);
 	// ⌘B shows and hides the thread list; ← on an empty input puts the keys there.
@@ -200,6 +202,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!project) return quiet ? undefined : showToast(copy.newThread.noProject, c.err);
 		startDraft(project, current ? !!current.worktree : true, from);
 	};
+	// The machine a new thread would go to: the new-thread screen's, the open
+	// thread's, or with neither, the one you worked on last.
+	const machineInUse = (): string =>
+		draft?.project.machineId ?? current?.machineId ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0]?.machineId ?? snap.machines.find(m => m.local)!.id;
 	// A project chosen with the picker: the screen keeps the model and mode it
 	// had, and a thread in a git repo gets a worktree unless you had turned that off.
 	const pickProject = (project: Project) => {
@@ -520,8 +526,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				return toggleTerminal();
 			case '/usage':
 				return setDialog('usage');
-			case '/import':
-				return setDialog('import');
 			case '/effort':
 				// A model T3 no longer offers can't have its effort changed.
 				if (!activeModel) return current ? showToast(`${current.model} isn't in T3's model list, so its effort can't be changed here`, c.err) : undefined;
@@ -705,9 +709,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					setDialog(null);
 					openNew();
 					return true;
-				// The project, the worktree and the model of a new thread, in
-				// the order the new-thread screen lists them.
+				// The machine, the project, the worktree and the model of a new
+				// thread, in the order the new-thread screen lists them.
+				case 'e':
+					toggleDialog('machine');
+					return true;
 				case 'p':
+					setListMachine(machineInUse());
 					toggleDialog('project');
 					return true;
 				case 'w':
@@ -1026,31 +1034,69 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	const close = () => setDialog(null);
 	let overlay = null;
-	if (dialog === 'project') {
+	const listFor = snap.machines.find(m => m.id === listMachine);
+	if (dialog === 'machine') {
+		overlay = (
+			<MachineDialog
+				size={dialogSize}
+				snapshot={snap}
+				current={machineInUse()}
+				onPick={m => {
+					setListMachine(m.id);
+					setDialog('project');
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'project' && listFor) {
 		overlay = (
 			<ProjectDialog
 				size={dialogSize}
 				snapshot={snap}
+				machine={listFor}
 				onPick={project => {
 					close();
 					pickProject(project);
 				}}
-				onScratch={machineId => {
+				onFound={repo => {
 					close();
-					act(backend.ensureScratch(machineId).then(pickProject));
+					act(backend.addRepo(repo).then(pickProject));
+				}}
+				onScratch={() => {
+					close();
+					act(backend.ensureScratch(listFor.id).then(pickProject));
 				}}
 				onCreateProject={() => setDialog('newProject')}
+				onImport={() => setDialog('github')}
 				onClose={close}
 			/>
 		);
-	} else if (dialog === 'newProject') {
+	} else if (dialog === 'newProject' && listFor) {
 		overlay = (
 			<NewProjectDialog
 				size={dialogSize}
-				machines={snap.machines.filter(m => m.online).sort((a, b) => Number(b.local) - Number(a.local))}
-				onCreate={(machineId, name, privateRepo) => {
+				machine={listFor}
+				onCreate={(name, privateRepo) => {
 					close();
-					act(backend.createProject({machineId, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), pickProject(p))));
+					act(backend.createProject({machineId: listFor.id, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), pickProject(p))));
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'github' && listFor) {
+		overlay = (
+			<GitHubDialog
+				size={dialogSize}
+				machine={listFor}
+				onClone={repository => {
+					close();
+					// The clone's progress stays on screen until it has finished.
+					setToast({text: copy.github.looking(repository), color: c.accent});
+					act(
+						backend
+							.cloneRepo(listFor.id, repository, p => setToast({text: copy.github.cloning(p.repository, listFor.name, p.stage && (copy.github.stages[p.stage] ?? p.stage), p.percent), color: c.accent}))
+							.then(p => (showToast(copy.github.cloned(p.name, listFor.name)), pickProject(p))),
+					);
 				}}
 				onClose={close}
 			/>
@@ -1076,8 +1122,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (dialog === 'usage') {
 		overlay = <UsageDialog size={dialogSize} snapshot={snap} onClose={close} />;
-	} else if (dialog === 'import') {
-		overlay = <ImportDialog size={dialogSize} onClose={close} />;
 	} else if (dialog === 'model' && (draft || current)) {
 		overlay = (
 			<ModelDialog

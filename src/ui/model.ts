@@ -150,6 +150,10 @@ export type Thread = {
 	// T3's runtime mode (auto, approval-required, auto-accept-edits or
 	// full-access), or 'plan' while T3's plan interaction mode is on.
 	mode: string;
+	// `mode` is one you chose that T3 can't switch the thread to while its
+	// Claude session runs subagents or background tasks; t3tui sends it to T3
+	// once the thread has stopped working.
+	modeWaits: boolean;
 	providerInstanceId: string;
 	// The run in progress, or the last one: names the spinner's verb.
 	runId: string | null;
@@ -274,6 +278,8 @@ export type Backend = {
 	unsettle: (threadId: string) => Promise<void>;
 	rename: (threadId: string, title: string) => Promise<void>;
 	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
+	// A runtime mode T3 can't take yet waits (see Thread.modeWaits), and the
+	// promise settles once it has been sent.
 	setMode: (threadId: string, mode: string) => Promise<void>;
 	// The slash commands the agent on this machine offers in this folder.
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];

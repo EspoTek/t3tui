@@ -54,6 +54,8 @@ export const copy = {
 		'full-access': 'bypass permissions on',
 	} as Record<string, string>,
 	modeHint: '(shift+tab to cycle)',
+	// After a mode T3 can't switch to while subagents run (Thread.modeWaits).
+	modeWaits: '(applies once the thread stops working)',
 	// In place of the mode line after one Ctrl+C or Ctrl+D, as Claude Code has it.
 	exitHint: (key: string) => `Press ${key} again to exit`,
 	// Under a message that is waiting for the running turn to end.

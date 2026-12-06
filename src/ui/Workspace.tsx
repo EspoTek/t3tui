@@ -485,6 +485,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				model: draft.model.name,
 				effort: draft.effort,
 				mode: draft.mode,
+				modeWaits: false,
 				status: 'attention',
 				reason: 'new',
 				shelved: false,
@@ -930,7 +931,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const mode = draft ? draft.mode : (view?.mode ?? null);
 	const style = mode ? modeLook(mode) : null;
 	const modeText = style ? style.text : '';
-	const modeHint = working && current ? ` ${g.dot} ${copy.interrupt}` : style?.hint ? ` ${copy.modeHint}` : '';
+	// A mode that waits for the agent to finish says so, in place of how to cycle.
+	const waits = view?.modeWaits ? ` ${copy.modeWaits}` : '';
+	const modeHint = working && current ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.

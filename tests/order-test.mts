@@ -2,7 +2,7 @@
 import {navOrder} from '../src/ui/Sidebar.tsx';
 import type {Thread} from '../src/ui/model.ts';
 const t = (id: string, status: Thread['status'], updatedAt: number, startedAt: number | null = null): Thread =>
-	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', providerInstanceId: 'c', runId: null, status, reason: null, shelved: false, updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
+	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status, reason: null, shelved: false, updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
 let failures = 0;
 const eq = (name: string, got: string, want: string) => { const ok = got === want; if (!ok) failures++; console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : `got ${got}, want ${want}`); };
 const ids = (ts: Thread[]) => navOrder(ts).map(x => x.id).join(' ');

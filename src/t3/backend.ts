@@ -168,6 +168,9 @@ const WORKING = new Set(['preparing', 'queued', 'starting', 'running', 'waiting'
 // T3's own rule for a thread that is still at work: a run in progress, or work
 // the thread is waiting on (a subagent, a monitor, another thread).
 const busy = (t: ShellThread) => WORKING.has(t.status) || t.activityRunStatus !== null || t.blockedOnThreadWait || t.pendingBackgroundTasks.length > 0;
+// A thread's mode as t3tui names it: plan while T3's plan interaction mode
+// is on, otherwise T3's runtime mode.
+const modeOf = (t: ShellThread) => (t.interactionMode === 'plan' ? 'plan' : t.runtimeMode);
 const providerOf = (driverOrInstance: string): Provider =>
 	driverOrInstance.startsWith('claude') ? 'claude' : driverOrInstance.startsWith('codex') ? 'codex' : driverOrInstance.startsWith('antigravity') ? 'agy' : 'other';
 // Each driver names its reasoning option differently.
@@ -912,6 +915,10 @@ export const createT3Backend = (): Backend => {
 	// what T3 last reported until T3 reports the same thing or the wait runs out.
 	const optimistic = new Map<string, {patch: Partial<Thread>; timer: NodeJS.Timeout}>();
 	const OPTIMISTIC_MS = 8000;
+	// A mode you chose that T3 can't switch the thread to yet (see modeHeld),
+	// by thread, with the promise setMode returned for it. It shows as the
+	// thread's mode until releaseModes sends it.
+	const waitingModes = new Map<string, {mode: string; resolve: () => void; reject: (e: Error) => void}>();
 
 	const changed = () => {
 		cached = null;
@@ -970,6 +977,7 @@ export const createT3Backend = (): Backend => {
 				else if (v.kind === 'project.removed') env.projects.delete(v.projectId);
 			}
 			changed();
+			releaseModes();
 		}, undefined, onStart);
 		const refreshConfig = () =>
 			conn.call<ServerConfig>('server.getConfig', {}).then(
@@ -1050,11 +1058,13 @@ export const createT3Backend = (): Backend => {
 	};
 
 	// The thread as the screen shows it: what T3 reports, with your own
-	// unconfirmed changes on top.
+	// unconfirmed changes on top, and a mode that waits on top of those.
 	const toThread = (env: Env, t: ShellThread): Thread | null => {
 		const reported = reportedThread(env, t);
 		const mine = optimistic.get(t.id);
-		return reported && mine ? {...reported, ...mine.patch} : reported;
+		const shown = reported && mine ? {...reported, ...mine.patch} : reported;
+		const waiting = waitingModes.get(t.id);
+		return shown && waiting ? {...shown, mode: waiting.mode, modeWaits: true} : shown;
 	};
 
 	const forget = (threadId: string) => {
@@ -1148,6 +1158,12 @@ export const createT3Backend = (): Backend => {
 	// finished. Only delegates on connected machines are known about. A thread
 	// that waits on you is never at work.
 	const atWork = (env: Env, t: ShellThread): boolean => !waitsOnYou(env, t) && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
+	// Whether T3 would refuse to change a thread's runtime mode now. A Claude
+	// session can't switch mode in place, so T3 starts a new session to change
+	// it, and refuses while that would end a subagent or a background task the
+	// session still runs ("still running background agents or commands").
+	// Plan is T3's interaction mode, which it changes in place at any time.
+	const modeHeld = (env: Env, t: ShellThread) => providerOf(t.modelSelection.instanceId) === 'claude' && (t.pendingBackgroundTasks.length > 0 || subagentsOf(env, t.id).some(busy));
 
 	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
@@ -1199,7 +1215,8 @@ export const createT3Backend = (): Backend => {
 			provider: providerOf(t.modelSelection.instanceId),
 			model: modelName(env, t.modelSelection),
 			effort: effortOf(t.modelSelection),
-			mode: t.interactionMode === 'plan' ? 'plan' : t.runtimeMode,
+			mode: modeOf(t),
+			modeWaits: false,
 			providerInstanceId: t.modelSelection.instanceId,
 			runId: t.activeRunId ?? t.latestRunId,
 			status,
@@ -1568,6 +1585,28 @@ export const createT3Backend = (): Backend => {
 		return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
 	};
 
+	// Plan is T3's interaction mode, separate from the runtime mode; leaving
+	// plan turns it off before the next runtime mode is set.
+	const applyMode = (threadId: string, mode: string) =>
+		expect(threadId, {mode}, async () => {
+			const env = envOfThread(threadId);
+			if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
+			if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
+			await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
+		});
+	// Sends each waiting mode once its thread has stopped working altogether,
+	// not as soon as the subagents end: the agent usually goes on to read what
+	// they found, and T3 holds the mode while that is still arriving.
+	const releaseModes = () => {
+		for (const [threadId, waiting] of waitingModes) {
+			const env = envWithThreadOrNone(threadId);
+			const t = env?.threads.get(threadId);
+			if (env && t && (busy(t) || modeHeld(env, t))) continue;
+			waitingModes.delete(threadId);
+			applyMode(threadId, waiting.mode).then(waiting.resolve, waiting.reject);
+		}
+	};
+
 	const backend: Backend = {
 		snapshot: () => (cached ??= build()),
 		subscribe: fn => {
@@ -1760,15 +1799,25 @@ export const createT3Backend = (): Backend => {
 		settle: threadId => expect(threadId, {status: 'settled', reason: null}, () => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId})),
 		unsettle: threadId => expect(threadId, {status: 'attention', reason: 'finished'}, () => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'})),
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
-		// Plan is T3's interaction mode, separate from the runtime mode; leaving
-		// plan turns it off before the next runtime mode is set.
-		setMode: (threadId, mode) =>
-			expect(threadId, {mode}, async () => {
-				const env = envOfThread(threadId);
-				if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
-				if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
-				await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
-			}),
+		// A mode T3 would refuse now (see modeHeld) waits instead, shown as the
+		// thread's mode, and the promise settles once releaseModes has sent it.
+		// A later choice replaces a waiting one, whose promise then resolves.
+		setMode: (threadId, mode) => {
+			const before = waitingModes.get(threadId);
+			if (before) {
+				waitingModes.delete(threadId);
+				before.resolve();
+				changed();
+			}
+			const t = shellThread(threadId);
+			if (mode === 'plan' || !modeHeld(envOfThread(threadId), t)) return applyMode(threadId, mode);
+			// Back to the mode T3 has, or is about to have: nothing to wait for.
+			if (mode === (optimistic.get(threadId)?.patch.mode ?? modeOf(t))) return Promise.resolve();
+			return new Promise<void>((resolve, reject) => {
+				waitingModes.set(threadId, {mode, resolve, reject});
+				changed();
+			});
+		},
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);
 			if (!env) throw new Error(`agentCommands: no machine ${machineId}`);

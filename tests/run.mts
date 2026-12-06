@@ -20,8 +20,10 @@ const failed: string[] = [];
 for (const [i, test] of tests.entries()) {
 	const started = Date.now();
 	process.stdout.write(`[${i + 1}/${tests.length}] ${test} … `);
-	// The prompts are drawn through Ink, which writes colours only when told a terminal takes them.
-	const run = spawnSync(tsx, [join(import.meta.dirname, test)], {encoding: 'utf8', env: {...process.env, FORCE_COLOR: '3'}});
+	// The prompts are drawn through Ink, which writes colours only when told a
+	// terminal takes them, and which holds back every frame but the last when
+	// it finds itself in CI; the checks read frames as a terminal shows them.
+	const run = spawnSync(tsx, [join(import.meta.dirname, test)], {encoding: 'utf8', env: {...process.env, FORCE_COLOR: '3', CI: 'false'}});
 	const output = `${run.stdout}${run.stderr}`;
 	const passes = (output.match(/^PASS/gm) ?? []).length;
 	const seconds = ((Date.now() - started) / 1000).toFixed(1);

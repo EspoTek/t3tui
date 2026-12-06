@@ -331,6 +331,17 @@ export const copy = {
 		sent: 'Sent the report to the T3 team',
 		declined: 'The report was not sent',
 	},
+	// A plan the agent proposed in plan mode, as Claude Code asks about it.
+	plan: {
+		title: 'Ready to code?',
+		question: 'Would you like to proceed?',
+		implement: 'Yes, implement it',
+		keepPlanning: 'No, keep planning',
+		more: (n: number) => `… +${n} more lines (the whole plan is in the conversation above)`,
+		footer: 'Enter to select · ↑/↓ to navigate · Esc to keep planning',
+		implementing: 'Left plan mode and asked the agent to carry out the plan',
+		keptPlanning: 'Still in plan mode, so you can tell the agent what to change',
+	},
 	// A message a guest watching the thread suggested.
 	guest: {
 		title: (guest: string | null) => (guest ? `${guest} suggests a message` : 'Your guest suggests a message'),
@@ -372,6 +383,11 @@ export const copy = {
 		open: {page: 'HTML page', image: 'Image', file: 'File', app: 'MCP app; its controls work only in T3 Code', link: 'Link'} as Record<string, string>,
 		openHint: 'click to open',
 		plan: 'Plan',
+		planApproved: 'You approved the plan',
+		// The whole output of a tool, read from T3 in the expanded view.
+		outputLoading: 'Loading the full output…',
+		outputFailed: (why: string) => `Couldn't load the full output (${why}), so you're seeing the shortened output from T3`,
+		outputImage: (n: number) => `Image ${n}`,
 		// Claude Code's word for the agent's reasoning.
 		thinking: 'Thinking…',
 		tasks: (done: number, total: number) => `Tasks: ${done} of ${total} done`,

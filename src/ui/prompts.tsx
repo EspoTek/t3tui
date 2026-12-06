@@ -2,7 +2,8 @@ import {useEffect, useReducer, useRef, useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMessage, LinkAnswer, LinkCandidate, LinkRequest, Question, QuestionItem, SecretRequest} from './model.ts';
+import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMessage, LinkAnswer, LinkCandidate, LinkRequest, PlanReady, Question, QuestionItem, SecretRequest} from './model.ts';
+import {PlanBox} from './Transcript.tsx';
 import {isCtrl, useKeys} from './keys.tsx';
 import {trunc, wrapText} from './ui.tsx';
 
@@ -810,6 +811,60 @@ export const GuestPrompt = ({
 				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
 			))}
 			<Footer text={copy.guest.footer} />
+		</Box>
+	);
+};
+
+// ---------------------------------------------------------------- a plan ready in plan mode
+
+// A plan the agent proposed in plan mode, asked about as Claude Code asks:
+// carry it out, or keep planning. T3 Code has no such question of its own (its
+// agent waits for your reply), so this is Claude Code's. Keeping on planning,
+// with the choice or with Esc, hands you the input to say what to change.
+export const PlanPrompt = ({
+	request,
+	more,
+	width,
+	active,
+	maxRows,
+	onImplement,
+	onKeepPlanning,
+	onOther,
+}: {
+	request: PlanReady;
+	more: number;
+	width: number;
+	active: boolean;
+	// How many rows of the plan fit above the choices.
+	maxRows: number;
+	onImplement: () => void;
+	onKeepPlanning: () => void;
+	onOther: (input: string, key: Key) => boolean;
+}) => {
+	const sel = useLive(() => 0);
+	const choices = [copy.plan.implement, copy.plan.keepPlanning];
+	useKeys(
+		(input, key) => {
+			if (onOther(input, key)) return;
+			if (key.escape) return onKeepPlanning();
+			if (key.upArrow) return sel.set(0);
+			if (key.downArrow) return sel.set(1);
+			if (input === '1') return onImplement();
+			if (input === '2') return onKeepPlanning();
+			if (key.return) return sel.get() === 0 ? onImplement() : onKeepPlanning();
+		},
+		INLINE,
+		active,
+	);
+	return (
+		<Box width={width} flexShrink={0} flexDirection="column">
+			<Head title={copy.plan.title} from={request.from} more={more} width={width} />
+			<PlanBox markdown={request.markdown} width={width} maxRows={maxRows} />
+			<Text>{` ${copy.plan.question}`}</Text>
+			{choices.map((label, i) => (
+				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
+			))}
+			<Footer text={copy.plan.footer} />
 		</Box>
 	);
 };

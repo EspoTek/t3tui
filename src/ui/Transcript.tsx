@@ -4,7 +4,8 @@ import {Box, Text, measureElement, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Msg, Thread} from './model.ts';
+import {outputKey, type Msg, type OutputRef, type Thread, type ToolOutput} from './model.ts';
+import {assetLink} from './links.ts';
 import {useTick} from './keys.tsx';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
 import {markdownRows, wrapMarked} from './markdown.tsx';
@@ -86,7 +87,29 @@ const toolsRows = (tools: Tool[]): Row[] => [[], [{text: '  '}, ...counted(summa
 const FOLDED_LINES = 3;
 const toolColour = (status: Tool['status']) => (status === 'ok' ? c.ok : status === 'err' ? c.err : c.muted);
 
-const toolRows = (m: Tool, width: number, expanded: boolean): Row[] => {
+// A tool's whole output, in the expanded view, when T3 trimmed the one it
+// sent: being read, read (with a line a click opens for each image the tool
+// returned), or why it couldn't be, followed by the trimmed output.
+const EXTENSIONS: Record<string, string> = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp'};
+const fullRows = (m: Tool, full: OutputRef, output: ToolOutput | undefined, color: string | undefined): Row[] => {
+	if (!output || output.state === 'loading') return [[{text: copy.items.outputLoading, color: c.muted}]];
+	if (output.state === 'error') return [[{text: copy.items.outputFailed(output.message), color: c.err}], ...m.out.map(l => [{text: l, color}])];
+	const tool = m.name.replace(/^mcp__/, '').replace(/__/g, '-');
+	return [
+		...output.lines.map(l => [{text: l, color}]),
+		...output.images.map((image, index): Row => [
+			{
+				text: copy.items.outputImage(index + 1),
+				color: c.accent,
+				underline: true,
+				link: assetLink({kind: 'tool-image', threadId: full.threadId, itemId: full.itemId, index, name: `${tool}-image-${index + 1}.${EXTENSIONS[image.mimeType]!}`}),
+			},
+			{text: ` ${g.dot} ${copy.items.openHint}`, color: c.muted},
+		]),
+	];
+};
+
+const toolRows = (m: Tool, width: number, expanded: boolean, output: ToolOutput | undefined): Row[] => {
 	// A running call shows only its grey bullet, as in Claude Code (it may be
 	// waiting for your approval rather than running).
 	const out = m.status === 'run' ? [] : m.out;
@@ -96,7 +119,11 @@ const toolRows = (m: Tool, width: number, expanded: boolean): Row[] => {
 	return [
 		[],
 		...bulleted(toolColour(m.status), [[{text: m.name, bold: true}, {text: `(${trunc(m.arg, Math.max(12, width - m.name.length - 6))})`}]]),
-		...result([...shown.map(l => [{text: l, color}]), ...(more > 0 ? [[{text: copy.tools.more(more), color: c.muted}]] : [])]),
+		...result(
+			expanded && m.full && m.status !== 'run'
+				? fullRows(m, m.full, output, color)
+				: [...shown.map(l => [{text: l, color}]), ...(more > 0 ? [[{text: copy.tools.more(more), color: c.muted}]] : [])],
+		),
 	];
 };
 
@@ -171,7 +198,7 @@ const boxed = (rows: Row[], width: number, color: string): Row[] => {
 const TODO_GLYPH = {completed: '☒', running: '◼', pending: '☐'} as const;
 
 // Every block but an interruption starts with a blank row.
-const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean): Row[] => {
+const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean, output: ToolOutput | undefined): Row[] => {
 	switch (m.kind) {
 		case 'user':
 			return [[], ...bandRows(m.text, width, c.userText, keywords)];
@@ -183,7 +210,7 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 		case 'assistant':
 			return [[], ...bulleted(c.bullet, markdownRows(m.text, width - 2))];
 		case 'tool':
-			return toolRows(m, width, expanded);
+			return toolRows(m, width, expanded, output);
 		case 'diff':
 			return diffRows(m, width, expanded);
 		case 'error':
@@ -245,14 +272,15 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 // with the calls it was built from.
 type Key = {width: number; expanded: boolean; day: string; keywords: boolean};
 const sameKey = (a: Key, b: Key) => a.width === b.width && a.expanded === b.expanded && a.day === b.day && a.keywords === b.keywords;
-const messageCache = new WeakMap<Msg, Key & {rows: Row[]}>();
+const messageCache = new WeakMap<Msg, Key & {output: ToolOutput | undefined; rows: Row[]}>();
 const runCache = new WeakMap<Tool, Key & {tools: Tool[]; rows: Row[]}>();
 
-const cachedMessage = (m: Msg, key: Key): Row[] => {
+// A tool's rows also depend on its whole output, once that has been read.
+const cachedMessage = (m: Msg, key: Key, output: ToolOutput | undefined): Row[] => {
 	const hit = messageCache.get(m);
-	if (hit && sameKey(hit, key)) return hit.rows;
-	const rows = messageRows(m, key.width, key.expanded, key.keywords);
-	messageCache.set(m, {...key, rows});
+	if (hit && sameKey(hit, key) && hit.output === output) return hit.rows;
+	const rows = messageRows(m, key.width, key.expanded, key.keywords, output);
+	messageCache.set(m, {...key, output, rows});
 	return rows;
 };
 
@@ -318,17 +346,25 @@ const headerRows = (h: HeaderFields, width: number): Row[] => {
 
 // The header, then every message. Finished tool calls next to each other fold
 // into one summary line unless tool output is expanded (⌘O); a failed or
-// running call is always shown.
-export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string): Row[] => {
+// running call is always shown. `owners` gives the message each row was
+// drawn for, so the view knows which tools are on screen.
+const layout = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): {rows: Row[]; owners: (Msg | null)[]} => {
 	const out = headerRows(thread, width);
+	const owners: (Msg | null)[] = out.map(() => null);
+	const add = (rows: Row[], owner: Msg | null) => {
+		for (const r of rows) {
+			out.push(r);
+			owners.push(owner);
+		}
+	};
 	if (messages === null) {
-		out.push([], [{text: '  Loading…', color: c.muted}]);
-		return out;
+		add([[], [{text: '  Loading…', color: c.muted}]], null);
+		return {rows: out, owners};
 	}
 	const key = {width, expanded, day, keywords: thread.provider === 'claude'};
 	let run: Tool[] = [];
 	const endRun = () => {
-		if (run.length) for (const r of cachedRun(run, key)) out.push(r);
+		if (run.length) add(cachedRun(run, key), null);
 		run = [];
 	};
 	for (const m of messages) {
@@ -340,11 +376,13 @@ export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, wid
 			continue;
 		}
 		endRun();
-		for (const r of cachedMessage(m, key)) out.push(r);
+		add(cachedMessage(m, key, m.kind === 'tool' && m.full ? outputs.get(outputKey(m.full)) : undefined), m);
 	}
 	endRun();
-	return out;
+	return {rows: out, owners};
 };
+export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): Row[] =>
+	layout(thread, messages, width, expanded, day, outputs).rows;
 
 // ---------------------------------------------------------------- the views
 
@@ -375,6 +413,21 @@ export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}
 				<Text color={c.shimmer}>{` ${copy.working(verbFor(seed)[0])}`}</Text>
 				<Text color={c.muted}>{` (${duration(seconds)})`}</Text>
 			</Text>
+		</Box>
+	);
+};
+
+// A plan in its box, as the conversation draws it, for the prompt that asks
+// about it: at most `maxRows` of it, and a line saying how much more there is.
+export const PlanBox = ({markdown, width, maxRows}: {markdown: string; width: number; maxRows: number}) => {
+	const body = markdownRows(markdown, Math.max(4, width - 6));
+	const shown = body.slice(0, maxRows);
+	return (
+		<Box flexDirection="column" flexShrink={0} width={width}>
+			{boxed(shown, width, c.plan).map((row, i) => (
+				<RowView key={i} row={row} />
+			))}
+			{body.length > shown.length ? <Text color={c.muted}>{`  ${copy.plan.more(body.length - shown.length)}`}</Text> : null}
 		</Box>
 	);
 };
@@ -412,6 +465,8 @@ export const Transcript = ({
 	scroll,
 	onOverflow,
 	expanded,
+	outputs,
+	onReadOutputs,
 	linkAt,
 	pane,
 	selected,
@@ -423,6 +478,9 @@ export const Transcript = ({
 	scroll: number | null;
 	onOverflow: (rows: number) => void;
 	expanded: boolean;
+	// Tools' whole outputs read so far, and how to ask for the ones on screen.
+	outputs: ReadonlyMap<string, ToolOutput>;
+	onReadOutputs: (refs: OutputRef[]) => void;
 	linkAt: {current: LinkAt};
 	// For selecting text with the mouse (see selection.ts): the view fills in
 	// `pane`, and draws `selected`, which counts rows from the conversation's first.
@@ -432,7 +490,7 @@ export const Transcript = ({
 }) => {
 	const day = new Date().toDateString();
 	const {model, effort, machineName, cwd, provider} = thread;
-	const rows = useMemo(() => transcriptRows({model, effort, machineName, cwd, provider}, messages, width, expanded, day), [model, effort, machineName, cwd, provider, messages, width, expanded, day]);
+	const {rows, owners} = useMemo(() => layout({model, effort, machineName, cwd, provider}, messages, width, expanded, day, outputs), [model, effort, machineName, cwd, provider, messages, width, expanded, day, outputs]);
 
 	const view = useRef<DOMElement>(null);
 	const [height, setHeight] = useState<number | null>(null);
@@ -454,6 +512,17 @@ export const Transcript = ({
 
 	const top = overflow === null ? 0 : scroll === null ? overflow : Math.max(0, Math.min(scroll, overflow));
 	const shown = height === null ? [] : rows.slice(top, top + height);
+	// In the expanded view, the finished tools on screen whose whole output T3
+	// left out and that hasn't been asked for yet: those are read now.
+	const wanted = new Map<string, OutputRef>();
+	if (expanded && height !== null)
+		for (const m of owners.slice(top, top + height)) if (m?.kind === 'tool' && m.full && m.status !== 'run' && !outputs.has(outputKey(m.full))) wanted.set(outputKey(m.full), m.full);
+	const wantedKey = [...wanted.keys()].join('\n');
+	const read = useRef(onReadOutputs);
+	read.current = onReadOutputs;
+	useEffect(() => {
+		if (wanted.size) read.current([...wanted.values()]);
+	}, [wantedKey]);
 	usePane(pane, {
 		rect: () => screenRect(view.current!),
 		top: () => top,

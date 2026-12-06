@@ -15,10 +15,12 @@ import {homedir} from 'node:os';
 import {join, posix, relative, resolve} from 'node:path';
 import {promisify} from 'node:util';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
+import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {RpcConnection, type ConnectionState} from './rpc.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
+import {outputKey} from '../ui/model.ts';
 import type {
 	Approval,
 	ApprovalDecision,
@@ -27,6 +29,7 @@ import type {
 	ImportResult,
 	LinkCandidate,
 	LinkRequest,
+	OutputRef,
 	Machine,
 	ModelChoice,
 	Msg,
@@ -41,6 +44,7 @@ import type {
 	TerminalSession,
 	Thread,
 	ThreadDetail,
+	ToolOutput,
 	Usage,
 } from '../ui/model.ts';
 
@@ -103,7 +107,7 @@ type ShellItem =
 	| {kind: 'project.removed'; projectId: string}
 	| {kind: 'thread.updated'; location: 'active' | 'archive'; thread: ShellThread}
 	| {kind: 'thread.removed'; threadId: string};
-export type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; [k: string]: unknown};
+export type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; updatedAt: string; [k: string]: unknown};
 // How full the agent's context window is, as the agent last reported it.
 type TokenUsage = {usedTokens: number; maxTokens?: number | null; updatedAt: string};
 // A run that is waiting behind the active one has status 'queued'.
@@ -132,6 +136,9 @@ export type Projection = {
 	// `visibility` is 'local' for the thread's own items; a fork also shows
 	// the ones it inherited, and their cards are answered where they were asked.
 	visibleTurnItems: {item: TurnItem; visibility: string}[];
+	// The plans the thread's agent made; a proposed plan is `active` until it
+	// is carried out or replaced.
+	plans: {id: string; kind: string; status: string}[];
 	// The agent conversations behind the thread; one handed between agents has
 	// several. For Claude, nativeId is the Claude Code session id.
 	providerThreads: {id: string; driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
@@ -291,6 +298,9 @@ type T3Question = {id: string; header: string; question: string; options: {label
 const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 const answerText = (a: unknown): string => (Array.isArray(a) ? a.map(String).join(', ') : typeof a === 'string' ? a : JSON.stringify(a));
 
+// Where the expanded view reads an item's whole output, when T3 trimmed it.
+const fullRef = (it: TurnItem) => (needsFullOutput(it) ? {threadId: String(it['threadId']), itemId: it.id, revision: outputRevision(it)} : null);
+
 const toolMsg = (it: TurnItem): Msg => ({
 	kind: 'tool',
 	id: it.id,
@@ -298,7 +308,12 @@ const toolMsg = (it: TurnItem): Msg => ({
 	arg: toolArg(it['input'] ?? it['pattern'] ?? (it['patterns'] as string[] | undefined)?.[0] ?? it.title),
 	status: itemStatus(it),
 	out: lines(typeof it['output'] === 'string' ? it['output'] : ''),
+	full: fullRef(it),
 });
+
+// The message T3 Code's client used to send to carry out a plan, which T3
+// still keeps out of the input's history. The plan follows it.
+export const PLAN_IMPLEMENTATION_PREFIX = 'PLEASE IMPLEMENT THIS PLAN:\n';
 
 // Files attached to a message, each a line a click opens.
 const attachmentMsgs = (it: TurnItem): Msg[] =>
@@ -324,6 +339,8 @@ export const buildItemMsgs = (it: TurnItem, cwd: string, request: RuntimeRequest
 	const event = (tone: Extract<Msg, {kind: 'event'}>['tone'], title: string, more: string[] = []): Msg[] => [{kind: 'event', id: it.id, tone, title, lines: more}];
 	switch (it.type) {
 		case 'user_message':
+			// Approving a plan sends the plan back; it is shown as the approval, as Claude Code shows it.
+			if (String(it['text']).startsWith(PLAN_IMPLEMENTATION_PREFIX)) return [{kind: 'event', id: it.id, tone: 'ok', title: copy.items.planApproved, lines: []}];
 			return [{kind: 'user', id: it.id, text: String(it['text'] ?? ''), at: time(it.startedAt)}, ...attachmentMsgs(it)];
 		case 'assistant_message': {
 			const text = String(it['text'] ?? '').replace(/^\n+/, '').trimEnd();
@@ -343,6 +360,7 @@ export const buildItemMsgs = (it: TurnItem, cwd: string, request: RuntimeRequest
 					arg: toolArg(it['input']),
 					status: failed && it.status === 'completed' ? 'err' : itemStatus(it),
 					out: lines(it['output']).length ? lines(it['output']) : typeof it['exitCode'] === 'number' && it['exitCode'] !== 0 ? [`exit ${it['exitCode']}`] : [],
+					full: fullRef(it),
 				},
 			];
 		}
@@ -410,7 +428,7 @@ export const buildItemMsgs = (it: TurnItem, cwd: string, request: RuntimeRequest
 			];
 		}
 		case 'subagent':
-			return [{kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result'])}];
+			return [{kind: 'tool', id: it.id, name: 'Agent', arg: toolArg(it['prompt']), status: itemStatus(it), out: lines(it['result']), full: null}];
 		case 'run_interrupt_request':
 			return event('muted', String(it['message']) || copy.items.stopping);
 		case 'run_interrupt_result':
@@ -748,7 +766,15 @@ export const pendingRequests = (p: Projection, from: string | null): PendingRequ
 	const guests: PendingRequest[] = (p.thread.guestShare?.messages ?? [])
 		.filter(m => m.status === 'pending')
 		.map(m => ({kind: 'guest', threadId, from, messageId: m.id, guest: p.thread.guestShare!.guestName, text: m.text}));
-	return [...[...byRequest.values(), ...cards].sort((a, b) => a.ordinal - b.ordinal).map(x => x.request), ...guests];
+	// A plan proposed in plan mode, once the agent has stopped: the newest
+	// one still active. T3 counts the thread as waiting on you then.
+	const active = new Set(p.plans.filter(x => x.kind === 'proposed_plan' && x.status === 'active').map(x => x.id));
+	const proposed =
+		p.thread.interactionMode === 'plan' && !p.runs.some(r => WORKING.has(r.status))
+			? p.visibleTurnItems.map(v => v.item).findLast(it => it.type === 'proposed_plan' && active.has(String(it['planId'])))
+			: undefined;
+	const plan: PendingRequest[] = proposed ? [{kind: 'plan', threadId, from, planId: String(proposed['planId']), markdown: String(proposed['markdown'])}] : [];
+	return [...[...byRequest.values(), ...cards].sort((a, b) => a.ordinal - b.ordinal).map(x => x.request), ...guests, ...plan];
 };
 
 // The addresses of a machine another machine could use: not this machine's
@@ -788,7 +814,7 @@ const rankForLink = (list: LinkCandidate[], r: LinkRequest): LinkCandidate[] => 
 
 // The id an answer to a request is remembered by until T3 reports it answered.
 const requestKey = (r: PendingRequest): string =>
-	r.kind === 'approval' || r.kind === 'question' ? r.requestId : r.kind === 'guest' ? r.messageId : r.itemId;
+	r.kind === 'approval' || r.kind === 'question' ? r.requestId : r.kind === 'guest' ? r.messageId : r.kind === 'plan' ? r.planId : r.itemId;
 
 // A request the thread waits on that you are the one to answer. T3 deals
 // with the other kinds itself, and doesn't show them.
@@ -1320,7 +1346,7 @@ export const createT3Backend = (): Backend => {
 					})),
 				};
 			});
-		return {connection, machines, projects, threads, details, usage, models: models()};
+		return {connection, machines, projects, threads, details, usage, models: models(), outputs: new Map(outputs)};
 	};
 
 	// ---- helpers ----
@@ -1493,6 +1519,55 @@ export const createT3Backend = (): Backend => {
 		return Buffer.from(await res.arrayBuffer());
 	};
 
+	// Tools' whole outputs, by outputKey, read when the expanded view shows
+	// them, the way T3 Code's item detail view reads an item whole.
+	const outputs = new Map<string, ToolOutput>();
+	const readFullOutput = async (ref: OutputRef): Promise<ToolOutput> => {
+		const env = envOfThread(ref.threadId);
+		if (!env.conn) throw new Error(`${env.label} is not connected`);
+		const {item} = await env.conn.call<{item: TurnItem | null}>('orchestration.getTurnItem', {threadId: ref.threadId, itemId: ref.itemId});
+		if (!item) throw new Error('T3 no longer has this item');
+		const full = fullOutput(item);
+		return {state: 'ok', lines: full.text === null ? [] : full.text.replace(/\n+$/, '').split('\n'), images: full.images};
+	};
+
+	// Sends a message as typed in the thread, with `extra` fields for T3 (such
+	// as the plan it carries out).
+	const sendMessage = (threadId: string, text: string, extra: Record<string, unknown>): Promise<void> => {
+		const t = shellThread(threadId);
+		const env = envOfThread(threadId);
+		const messageId = randomUUID();
+		// Behind the running turn, or behind a message of yours that is about to start one.
+		const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
+		const sent = (async () => {
+			await unshelve(threadId);
+			await dispatch(env, {
+				type: 'message.dispatch',
+				createdBy: 'user',
+				creationSource: 'web',
+				threadId,
+				messageId,
+				text,
+				attachments: [],
+				dispatchMode: queued ? {type: 'queue_after_active'} : {type: 'start_immediately'},
+				...extra,
+			});
+		})();
+		const mine: PendingSend = {threadId, messageId, text, at: Date.now(), queued, sent};
+		pendingSends.push(mine);
+		const refused = (e: Error) => {
+			pendingSends = pendingSends.filter(s => s !== mine);
+			changed();
+			throw e;
+		};
+		// A message that starts a turn shows the thread working from now.
+		if (queued) {
+			changed();
+			return sent.catch(refused);
+		}
+		return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
+	};
+
 	const backend: Backend = {
 		snapshot: () => (cached ??= build()),
 		subscribe: fn => {
@@ -1517,38 +1592,27 @@ export const createT3Backend = (): Backend => {
 				}
 			});
 		},
-		send: (threadId, text) => {
-			const t = shellThread(threadId);
-			const env = envOfThread(threadId);
-			const messageId = randomUUID();
-			// Behind the running turn, or behind a message of yours that is about to start one.
-			const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
-			const sent = (async () => {
-				await unshelve(threadId);
-				await dispatch(env, {
-					type: 'message.dispatch',
-					createdBy: 'user',
-					creationSource: 'web',
-					threadId,
-					messageId,
-					text,
-					attachments: [],
-					dispatchMode: queued ? {type: 'queue_after_active'} : {type: 'start_immediately'},
-				});
-			})();
-			const mine: PendingSend = {threadId, messageId, text, at: Date.now(), queued, sent};
-			pendingSends.push(mine);
-			const refused = (e: Error) => {
-				pendingSends = pendingSends.filter(s => s !== mine);
-				changed();
-				throw e;
-			};
-			// A message that starts a turn shows the thread working from now.
-			if (queued) {
-				changed();
-				return sent.catch(refused);
+		send: (threadId, text) => sendMessage(threadId, text, {}),
+		implementPlan: request =>
+			answering(request, async () => {
+				const env = envOfThread(request.threadId);
+				const t = shellThread(request.threadId);
+				// Out of plan mode, keeping the permission mode the thread had.
+				if (t.interactionMode === 'plan') await expect(request.threadId, {mode: t.runtimeMode}, () => dispatch(env, {type: 'thread.interaction-mode.set', threadId: request.threadId, interactionMode: 'default'}));
+				// The plan goes with the message, which T3 records as carrying it out.
+				await sendMessage(request.threadId, PLAN_IMPLEMENTATION_PREFIX + request.markdown, {sourcePlanRef: {threadId: request.threadId, planId: request.planId}});
+			}),
+		readOutputs: refs => {
+			for (const ref of refs) {
+				const key = outputKey(ref);
+				if (outputs.has(key)) continue;
+				outputs.set(key, {state: 'loading'});
+				readFullOutput(ref).then(
+					o => outputs.set(key, o),
+					(e: Error) => outputs.set(key, {state: 'error', message: e.message}),
+				).finally(changed);
 			}
-			return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
+			changed();
 		},
 		cancelQueued: async threadId => {
 			const env = envOfThread(threadId);
@@ -1667,6 +1731,11 @@ export const createT3Backend = (): Backend => {
 			}),
 		fetchAsset: async (threadId, asset) => {
 			const env = envOfThread(threadId);
+			if (asset.kind === 'tool-image') {
+				// Only raster images are listed (see toolOutput.ts), so nothing here runs.
+				const contents = await download(env, {_tag: 'tool-output-image', threadId: asset.threadId, itemId: asset.itemId, index: asset.index}, asset.name);
+				return {path: saveFetchedCopy(asset.name, contents), copiedFrom: env.local ? null : env.label};
+			}
 			const contents = await download(env, {_tag: 'attachment', attachmentId: asset.attachmentId, fileName: asset.name, mimeType: asset.mimeType, disposition: 'attachment'}, asset.name);
 			// A page an agent made runs in your browser, so it gets the walls
 			// T3 Code's own frame gives it (see lockDownPage).

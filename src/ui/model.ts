@@ -25,7 +25,9 @@ export type Msg =
 	// A message of yours that is waiting for the running turn to end.
 	| {kind: 'queued'; id: string; text: string}
 	| {kind: 'assistant'; id: string; text: string}
-	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]}
+	// `full` names the item whose whole output T3 left out of the
+	// conversation, which the expanded view (ctrl+o) reads (see ToolOutput).
+	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]; full: OutputRef | null}
 	| {kind: 'diff'; id: string; file: string; added: number | null; removed: number | null; created: boolean; lines: {n: number; s: ' ' | '+' | '-'; t: string}[]}
 	| {kind: 'error'; id: string; text: string}
 	// The end of a run: how long the agent took, and when it finished.
@@ -45,9 +47,18 @@ export type Msg =
 	| {kind: 'open'; id: string; what: 'page' | 'image' | 'file' | 'app' | 'link'; title: string; target: string};
 
 // A file T3 keeps for a thread that isn't a file in its folder: something
-// attached to a message, or a page a tool rendered. `name` is the file name
+// attached to a message or a page a tool rendered (`attachment`), or an image
+// a tool returned (`tool-image`, the item's index-th). `name` is the file name
 // to save it under.
-export type Asset = {kind: 'attachment'; attachmentId: string; name: string; mimeType: string}
+export type Asset =
+	| {kind: 'attachment'; attachmentId: string; name: string; mimeType: string}
+	| {kind: 'tool-image'; threadId: string; itemId: string; index: number; name: string};
+
+// A tool's whole output, read from T3 when the expanded view shows the tool:
+// `revision` changes when the item does, so a finished item is read again.
+export type OutputRef = {threadId: string; itemId: string; revision: string};
+export const outputKey = (r: OutputRef) => `${r.threadId}\u0000${r.itemId}\u0000${r.revision}`;
+export type ToolOutput = {state: 'loading'} | {state: 'ok'; lines: string[]; images: {mimeType: string}[]} | {state: 'error'; message: string};
 
 // Who is asked: the thread itself, or a subagent of it that T3 can't ask
 // anywhere else (`from` is then the subagent's title). Answers go to `threadId`.
@@ -107,7 +118,10 @@ export type FeedbackRequest = Asked & {
 // A message a guest watching the thread through T3 Connect suggested; it
 // reaches the agent only if you send it.
 export type GuestMessage = Asked & {kind: 'guest'; messageId: string; guest: string | null; text: string};
-export type PendingRequest = Approval | Question | SecretRequest | LinkRequest | FeedbackRequest | GuestMessage;
+// A plan the agent proposed in plan mode, waiting for you to say whether it
+// should be carried out.
+export type PlanReady = Asked & {kind: 'plan'; planId: string; markdown: string};
+export type PendingRequest = Approval | Question | SecretRequest | LinkRequest | FeedbackRequest | GuestMessage | PlanReady;
 
 export type PullRequest = {
 	number: number;
@@ -214,6 +228,8 @@ export type Snapshot = {
 	details: Record<string, ThreadDetail>;
 	usage: Usage;
 	models: ModelChoice[];
+	// Tools' whole outputs read so far, by outputKey.
+	outputs: ReadonlyMap<string, ToolOutput>;
 };
 
 // Everything the UI can ask for. Actions reject with an Error on failure, and
@@ -241,6 +257,11 @@ export type Backend = {
 	answerLink: (request: LinkRequest, answer: LinkAnswer) => Promise<void>;
 	answerFeedback: (request: FeedbackRequest, send: boolean, includeConversation: boolean) => Promise<void>;
 	answerGuest: (request: GuestMessage, send: boolean) => Promise<void>;
+	// Leaves plan mode and asks the agent to carry the plan out.
+	implementPlan: (request: PlanReady) => Promise<void>;
+	// Starts reading these tools' whole outputs, each once; what is read, or
+	// why it couldn't be, shows in the snapshot's outputs.
+	readOutputs: (refs: OutputRef[]) => void;
 	// Something an `open` line points at, fetched through T3 into a fresh
 	// folder on this Mac (see fetched.ts).
 	fetchAsset: (threadId: string, asset: Asset) => Promise<{path: string; copiedFrom: string | null}>;

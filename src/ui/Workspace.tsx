@@ -10,7 +10,7 @@ import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
 import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
-import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
+import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
 import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
 import {ordered, type Cell, type PaneHandle} from './selection.ts';
@@ -95,6 +95,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const [flashId, setFlashId] = useState<string | null>(null);
 	// Guests' messages you chose to decide on later (Esc), by message id.
 	const [putOff, setPutOff] = useState<Set<string>>(() => new Set());
+	// Plans you chose to keep working on, by plan id: the agent's next plan is
+	// asked about again.
+	const [keptPlanning, setKeptPlanning] = useState<Set<string>>(() => new Set());
 	// The key (Ctrl-C or Ctrl-D) that will quit if it is pressed again in time.
 	const [exitKey, setExitKey] = useState<string | null>(null);
 	const lastExit = useRef(0);
@@ -350,7 +353,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// What T3 waits on you for: the first request that can be answered takes
 	// the place of the input. An approval or a question whose agent session
 	// has gone can't be answered by anyone, so it is only mentioned.
-	const requests = (detail?.requests ?? []).filter(r => r.kind !== 'guest' || !putOff.has(r.messageId));
+	const requests = (detail?.requests ?? []).filter(r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)));
 	const answerable = requests.filter(r => (r.kind !== 'approval' && r.kind !== 'question') || r.live);
 	const request = current ? (answerable[0] ?? null) : null;
 	const stale = requests.find(r => (r.kind === 'approval' || r.kind === 'question') && !r.live) ?? null;
@@ -917,7 +920,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		);
 	} else if (view) {
 		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')}>
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')}>
 				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
@@ -1021,7 +1024,7 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		);
 	} else if (request && current) {
 		const more = answerable.length - 1;
-		const key = `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.itemId}`;
+		const key = `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.kind === 'plan' ? request.planId : request.itemId}`;
 		const common = {more, width: mainW, active: promptActive, onOther: globalChord};
 		if (request.kind === 'approval')
 			overlay = (
@@ -1081,6 +1084,21 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		else if (request.kind === 'feedback')
 			overlay = (
 				<FeedbackPrompt key={key} {...common} request={request} onAnswer={(send, withText) => act(backend.answerFeedback(request, send, withText).then(() => showToast(send ? copy.report.sent : copy.report.declined)))} />
+			);
+		else if (request.kind === 'plan')
+			overlay = (
+				<PlanPrompt
+					key={key}
+					{...common}
+					request={request}
+					// Half the space above the input, less the prompt's own lines.
+					maxRows={Math.max(4, Math.floor(colH / 2) - 8)}
+					onImplement={() => act(backend.implementPlan(request).then(() => showToast(copy.plan.implementing)))}
+					onKeepPlanning={() => {
+						setKeptPlanning(k => new Set(k).add(request.planId));
+						composer.setNotice(copy.plan.keptPlanning);
+					}}
+				/>
 			);
 		else
 			overlay = (

@@ -44,6 +44,16 @@ if failed:
     sys.exit("exchanging %s and %s: %s" % (sys.argv[1], sys.argv[2], os.strerror(ctypes.get_errno())))
 '
 
+# The scratch folder and the half-made copy, removed however this ends. They
+# are not local to main: the trap runs after main has returned.
+work=''
+staging=''
+cleanup() {
+	[ -z "$work" ] || rm -rf "$work"
+	[ -z "$staging" ] || rm -rf "$staging"
+}
+trap cleanup EXIT
+
 # All of it in one function, so a download cut short runs nothing.
 main() {
 	local platform ext target inner launcher bundle
@@ -69,9 +79,7 @@ main() {
 		command -v "$tool" >/dev/null || die "$tool is needed and isn't installed"
 	done
 
-	local work
 	work="$(mktemp -d)"
-	trap 'rm -rf "$work"' EXIT
 
 	say "reading the release manifest"
 	curl -fsSL -o "$work/latest.txt" "$BASE/latest.txt"
@@ -98,10 +106,9 @@ main() {
 
 		say "unpacking beside $target"
 		mkdir -p "$parent"
-		local staging="$parent/.$name.staging-$$"
+		staging="$parent/.$name.staging-$$"
 		rm -rf "$staging"
 		mkdir "$staging"
-		trap 'rm -rf "$work" "$staging"' EXIT
 		if [ "$platform" = macos-arm64 ]; then ditto -x -k "$work/$asset" "$staging"; else tar -xzf "$work/$asset" -C "$staging"; fi
 		local staged="$staging/$inner"
 		[ -d "$staged" ] || die "$asset does not hold $inner"

@@ -8,7 +8,8 @@ import {columnsOf, screenRect, textOf, usePane, type PaneHandle, type Range} fro
 
 // The composer is a thin hook around the pure editing rules in editor.ts. What
 // you type stays in memory only (the undo stack, long pastes, and everything
-// typed and not sent), since prompts can hold secrets.
+// typed and not sent), since prompts can hold secrets. The one exception is
+// the restart of an update, which carries unsent text over (app/resume.ts).
 
 export type {ComposerResult} from './editor.ts';
 

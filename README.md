@@ -6,19 +6,46 @@ t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code 
 
 ## Requirements
 
-- Node 22 or newer.
-- A running T3 Code server on this Mac: the T3 Code desktop app, `t3 serve`, or the background service from `t3 up`.
-- `uv` and Google Chrome only if you want to run the screenshot tool.
+- An Apple Silicon Mac, or x86-64 Linux. A release carries its own Node, and on a Mac its own terminal, so there is nothing else to install for t3tui itself.
+- A running T3 Code server on this machine: the T3 Code desktop app, `t3 serve`, or the background service from `t3 up`.
+- `curl` and `python3` for installing and updating.
+- For working on t3tui from a checkout: Node 22 or newer, and `uv` and Google Chrome if you want to run the screenshot tool.
 
 ## Install and run
 
 ```sh
-./scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/EspoTek/t3tui/master/scripts/install.sh | bash
 ```
 
-The installer runs `npm install`, links `~/.local/bin/t3tui` (make sure `~/.local/bin` is on your `PATH`), and on a Mac builds `~/Applications/t3tui.app`, which you can drag to the Dock.
+The installer downloads the newest build of `master` from the [continuous release](https://github.com/EspoTek/t3tui/releases/tag/continuous), checks it against the SHA-512 in the release's manifest, and installs it: on a Mac as `~/Applications/t3tui.app`, which you can drag to the Dock, and on Linux as the folder `~/.local/share/t3tui`. Either way it links `~/.local/bin/t3tui` to the installed copy (make sure `~/.local/bin` is on your `PATH`). Running it again installs the newest build over the one you have, and `scripts/install.sh` in a checkout does the same thing.
 
-Start it from a terminal with `t3tui`, or double-click `~/Applications/t3tui.app`. The app bundles its own terminal ([Alacritty](https://alacritty.org/) 0.17.0, Apache 2.0, downloaded from the official release and checked against a pinned checksum), so you don't need one installed separately. It starts t3tui through your login shell, so it finds the same `node`, `t3` and `claude` as your own terminal. Shortcuts use `⌘` in the app and `⌥` in Terminal.app (with **Use Option as Meta key** enabled in your profile) and over SSH; t3tui shows the matching symbol automatically.
+Start it from a terminal with `t3tui`, or double-click `~/Applications/t3tui.app`. The app bundles its own terminal ([Alacritty](https://alacritty.org/) 0.17.0, Apache 2.0, downloaded from the official release and checked against a pinned checksum), so you don't need one installed separately. It starts t3tui through your login shell, so it finds the same `t3` and `claude` as your own terminal. Shortcuts use `⌘` in the app and `⌥` in Terminal.app (with **Use Option as Meta key** enabled in your profile) and over SSH; t3tui shows the matching symbol automatically.
+
+`t3tui --version` prints the commit the installed build was made from.
+
+## Updating
+
+t3tui checks for a newer build when it starts, every 30 minutes while it is open, and shortly after the machine wakes from sleep. When there is one, a note at the right of the bottom line says so: `Update available: type /update`. Nothing is downloaded or installed until you do.
+
+`/update` checks again, downloads the new build (the line above the input shows how far it has got), verifies it, installs it in place of the running copy and restarts t3tui at once. The restart reopens the thread you were on, with your New Thread drafts and everything you had typed and not sent, in every thread. In the app the whole window closes and reopens, so a new build's window settings and key bindings take effect; in a terminal t3tui restarts in place. If there is nothing newer, `/update` says so. If anything goes wrong it says why, and the copy you were running stays installed.
+
+A build is only installed when two checks pass. The release's manifest must carry a valid Ed25519 signature from the key whose public half is in t3tui's source (`src/app/build.ts`), and the download must match the SHA-512 that signed manifest gives for it. So the release page is not trusted to run code on your machine: someone who could change the files there could keep an update from you, and no more. On a Mac the new app must also be the same app with a valid signature, and on both systems it must run and report the commit the manifest named, before it replaces the old one. The swap is a single atomic rename, and the previous copy is kept beside the new one until a new build has started.
+
+Other windows of t3tui that were open during an update carry on as they were, and `/update` in one of them restarts it as the build that is already installed. Running the installer again while t3tui is open asks each running copy to restart the same way.
+
+A background check that fails (no network, say) is never shown; it is written to `~/Library/Logs/t3tui.log` on a Mac or `~/.local/state/t3tui/t3tui.log` on Linux, and the next check carries on as usual.
+
+## Trying unpushed changes: the dev app
+
+In a checkout, `npm install` and then `npm start` (or `bin/t3tui`) run the source as it is. On a Mac you can also build a second app for it:
+
+```sh
+dock/build-app.sh dev
+```
+
+That makes `~/Applications/t3tui dev.app`, which runs the checkout's source directly in a window of its own, with the app's `⌘` shortcuts, so an edit shows the next time you open it. It is named "t3tui dev" and has its own bundle id, so it runs beside the installed `t3tui.app` and never replaces it. A build run from source has no commit baked in, so it never updates itself: `/update` there says `Self-update is disabled in dev builds`, and `t3tui --version` prints `dev build`.
+
+`dock/build-app.sh release` builds the release app and its zip into `dist/`, as CI does, and `scripts/build-linux.sh` builds the Linux tarball there.
 
 ## Connecting other machines
 
@@ -76,7 +103,7 @@ If you move to another thread (or press `⌘N` again) after typing on the new-th
 
 Each shortcut works the same way wherever you press it, even while a dialog is open, and pressing a dialog's shortcut again closes it.
 
-What you send is saved to `~/.config/t3tui/history.jsonl` (readable only by you), as Claude Code saves its history, so `↑` recalls it after a restart. History is kept per project, and a thread also recalls its own earlier messages from T3. What you type and don't send is never written to disk, but it is kept in memory until you quit: if `↑`, `Esc Esc` or `Ctrl C` removes it from the input, `↓` or `Ctrl Z` brings it straight back, and later `↑` finds it again as the newest entry.
+What you send is saved to `~/.config/t3tui/history.jsonl` (readable only by you), as Claude Code saves its history, so `↑` recalls it after a restart. History is kept per project, and a thread also recalls its own earlier messages from T3. What you type and don't send is kept in memory until you quit and is written to disk only to carry it across the restart of an update (in a file readable only by you, which the new build reads once and deletes): if `↑`, `Esc Esc` or `Ctrl C` removes it from the input, `↓` or `Ctrl Z` brings it straight back, and later `↑` finds it again as the newest entry.
 
 `/feedback` (in a Claude thread) opens Claude Code's own feedback form in a new terminal on the thread's machine, which sends your report and the real transcript to Anthropic under that machine's Claude login. It runs `claude --resume <session> --fork-session`, so the thread's session stays untouched (Claude Code may ask whether you trust the folder first). Press `Ctrl C` twice when you're done to leave Claude Code and close the terminal.
 
@@ -133,6 +160,10 @@ In a Claude thread the input colours the words that change how Claude Code runs 
 If `~/.claude/statusline.sh` exists, t3tui runs it and displays its first two lines under the conversation, feeding it what Claude Code would: the model and effort, the folder, repo and worktree, the thread's title as the session name, how much of the context window the thread's agent has used (once it has answered at least once), and usage for the current thread's agent only. A usage window T3 doesn't report for that agent, such as the 5-hour one when T3 only has weekly figures, is left out. The statusline stays on screen under dialogs, permission prompts and the new-thread screen. When the second line is too long for the space beside the thread list, t3tui shortens the thread's title so the context and usage figures after it stay visible. When the thread's model (such as Fable) has its own weekly limit, t3tui adds it at the end of the script's second line, as in `7d Fable ▓░░░░░░░░░ 14%`. Press `⌘U` to view usage across every agent.
 
 ## Development and testing
+
+`npx tsc` checks the types and `npm test` runs the checks in `tests/`. None of them needs a T3 server: they drive t3tui's own modules with made-up input (the input's editing rules, the thread list's order, selection, links and keywords, every prompt driven by its keys, fetched files), and the updater with a throwaway signing key and a server on 127.0.0.1, including tampered manifests and artifacts that must be refused. GitHub Actions runs both on every push and pull request, on Linux and macOS, then builds the two releases and checks that each one runs and reports its commit. A push to `master` that passes all of it is published to the continuous release: the artifacts first, then the signed manifest, `latest.txt`.
+
+The manifest is signed in CI with the `UPDATE_SIGNING_KEY` secret. `scripts/setup-update-signing.sh` makes that key if there isn't one (`~/.config/t3tui/update_signing_key.pem`), stops if its public half isn't the one in `src/app/build.ts`, and sets the secret. Keep a copy of the key: installed builds accept updates signed with it and nothing else.
 
 To test against an isolated T3 server without touching your main workspace, start one with its own base directory and point `t3tui` at it:
 

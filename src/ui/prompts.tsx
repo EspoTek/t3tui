@@ -6,6 +6,7 @@ import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMes
 import {PlanBox} from './Transcript.tsx';
 import {isCtrl, isText, useKeys, type Handler, type PasteHandler} from './keys.tsx';
 import {trunc, wrapText} from './ui.tsx';
+import * as ed from './editor.ts';
 
 const INLINE = 5;
 
@@ -116,15 +117,37 @@ export const editLine = (value: string, input: string, key: Key): string | null 
 };
 const oneLine = (text: string) => text.replace(/[\r\n]+/g, ' ');
 
-// The text of a field as drawn: its end in view with the cursor after it
-// when it has focus, or its placeholder.
-const Field = ({value, placeholder, focused, width, mask}: {value: string; placeholder: string; focused: boolean; width: number; mask?: boolean}) => {
+// A line of text edited by the input's own rules (editor.ts), so the cursor
+// moves through it and every editing key does what it does in the input: ←/→,
+// ⌥←/⌥→ by a word, Ctrl+A/E, Ctrl+K/U/W/Y, forward delete, Ctrl+Z. It stays
+// one line: Enter and ↑/↓ belong to the prompt, and a line break in what is
+// typed or pasted becomes a space. A long paste shows as its placeholder, as
+// in the input; lineText is what the line says with it written out.
+export type Line = ed.EditorState;
+export const newLine = (value = ''): Line => ed.createEditor(oneLine(value));
+export const lineText = (line: Line) => ed.text(line);
+export const pasteLine = (line: Line, text: string): Line => ed.paste(line, oneLine(text));
+// The line after a key, or null for a key that isn't editing.
+export const editField = (line: Line, input: string, key: Key): Line | null => {
+	if (key.return || key.upArrow || key.downArrow) return null;
+	const {state, result} = ed.handleKey(line, oneLine(input), key, Infinity, Date.now());
+	return result.type === 'handled' ? state : null;
+};
+
+// The text of a field as drawn, or its placeholder. With a `cursor` (an
+// offset into the value) the cursor is drawn there and kept in view; without
+// one the field's end is in view with the cursor after it.
+const Field = ({value, cursor, placeholder, focused, width, mask}: {value: string; cursor?: number; placeholder: string; focused: boolean; width: number; mask?: boolean}) => {
 	const room = Math.max(4, width);
 	const shown = mask ? '•'.repeat(value.length) : value;
+	const at = cursor ?? value.length;
+	const start = Math.max(0, at >= value.length ? value.length - (room - 1) : at - (room - 2));
+	const next = ed.nextGrapheme(value, at);
 	return value ? (
 		<>
-			<Text>{shown.slice(-(room - 1))}</Text>
-			{focused ? <Text inverse> </Text> : null}
+			<Text>{shown.slice(start, at)}</Text>
+			{focused ? <Text inverse>{at < value.length ? shown.slice(at, next) : ' '}</Text> : <Text>{shown.slice(at, next)}</Text>}
+			<Text>{shown.slice(next, start + room - 1)}</Text>
 		</>
 	) : (
 		<>
@@ -274,18 +297,24 @@ export const QuestionPrompt = ({
 	const tabs = items.length + (review ? 1 : 0);
 	const tab = useLive(() => 0);
 	const drafts = useLive<Record<string, Draft>>(() => Object.fromEntries(items.map(q => [q.id, {selected: [], custom: q.initialAnswer ?? ''}])));
+	// The typed answer of each question as it is edited; drafts hold its text.
+	const lines = useLive<Record<string, Line>>(() => Object.fromEntries(items.map(q => [q.id, newLine(q.initialAnswer ?? '')])));
 	const rows = useLive<number[]>(() => items.map(() => 0));
 	const questionAt = (t: number) => (t < items.length ? items[t]! : null);
 	const answersNow = () => Object.fromEntries(items.map(x => [x.id, resolveAnswer(x, drafts.get()[x.id]!)]));
 	const setRow = (r: number) => rows.set(rs => rs.map((x, i) => (i === tab.get() ? r : x)));
 	// Typed text is the answer on its own, so once it says something it
 	// clears what was chosen (T3's rule; blank text leaves the choices alone).
-	const typeInto = (q: QuestionItem, edit: (custom: string) => string) =>
+	const typeInto = (q: QuestionItem, line: Line) => {
+		lines.set(ls => ({...ls, [q.id]: line}));
+		const custom = lineText(line);
 		drafts.set(ds => {
 			const d = ds[q.id]!;
-			const custom = edit(d.custom);
+			// Moving the cursor changes nothing that was chosen.
+			if (custom === d.custom) return ds;
 			return {...ds, [q.id]: {custom, selected: custom.trim() || q.initialAnswer !== null ? [] : d.selected}};
 		});
+	};
 	const submit = () => {
 		const answers = answersNow();
 		const missing = items.findIndex(x => answers[x.id] === null);
@@ -306,27 +335,33 @@ export const QuestionPrompt = ({
 			const now = ds[q.id]!.selected;
 			return {...ds, [q.id]: {custom: '', selected: !q.multiSelect ? [value] : now.includes(value) ? now.filter(v => v !== value) : [...now, value]}};
 		});
+		lines.set(ls => ({...ls, [q.id]: newLine()}));
 		if (!q.multiSelect) advance(q);
 	};
 	usePromptKeys(
 		(input, key) => {
 			if (key.escape) return onCancel();
-			if (tabs > 1 && (key.tab || key.rightArrow)) return tab.set(t => (t + 1) % tabs);
-			if (tabs > 1 && key.leftArrow) return tab.set(t => (t + tabs - 1) % tabs);
 			// Where the keys before this one left things.
 			const q = questionAt(tab.get());
-			if (!q) {
+			const row = rows.get()[tab.get()] ?? 0;
+			const customRow = q && q.allowCustom ? q.options.length : -1;
+			const line = q ? lines.get()[q.id]! : null;
+			// ← and → move through a typed answer while there is one under the
+			// cursor's row; anywhere else they switch questions, as Tab always does.
+			const inText = row === customRow && !!line?.value;
+			if (tabs > 1 && (key.tab || (key.rightArrow && !inText))) return tab.set(t => (t + 1) % tabs);
+			if (tabs > 1 && key.leftArrow && !inText) return tab.set(t => (t + tabs - 1) % tabs);
+			if (!q || !line) {
 				if (key.return) submit();
 				return;
 			}
-			const row = rows.get()[tab.get()]!;
-			const customRow = q.allowCustom ? q.options.length : -1;
 			const last = Math.max(0, q.options.length - (q.allowCustom ? 0 : 1));
 			if (key.upArrow) return setRow(Math.max(0, row - 1));
 			if (key.downArrow) return setRow(Math.min(last, row + 1));
 			if (row === customRow) {
 				if (key.return) return advance(q);
-				if (editLine('', input, key) !== null) typeInto(q, t => editLine(t, input, key)!);
+				const edited = editField(line, input, key);
+				if (edited) typeInto(q, edited);
 				return;
 			}
 			// A question with nothing to choose and nothing to type has no answer to give.
@@ -336,9 +371,9 @@ export const QuestionPrompt = ({
 				return pick(q, Number(input) - 1);
 			}
 			// Anything else typed goes to the typed answer.
-			if (q.allowCustom && editLine('', input, key) !== null) {
+			if (q.allowCustom && (isText(input, key) || key.backspace)) {
 				setRow(customRow);
-				typeInto(q, t => editLine(t, input, key)!);
+				typeInto(q, editField(line, input, key)!);
 			}
 		},
 		active,
@@ -347,7 +382,7 @@ export const QuestionPrompt = ({
 			const q = questionAt(tab.get());
 			if (!q || !q.allowCustom) return;
 			setRow(q.options.length);
-			typeInto(q, t => t + oneLine(pasted));
+			typeInto(q, pasteLine(lines.get()[q.id]!, pasted));
 		},
 	);
 
@@ -424,7 +459,7 @@ export const QuestionPrompt = ({
 					<Text color={c.accent}>{onCustom ? ` ${g.prompt} ` : '   '}</Text>
 					<Text color={c.muted}>{`${q.options.length + 1}. `}</Text>
 					{onCustom || draft.custom ? (
-						<Field value={draft.custom} placeholder={copy.question.otherPlaceholder} focused={onCustom && active} width={listW - 8} />
+						<Field value={lines.get()[q.id]!.value} cursor={lines.get()[q.id]!.cursor} placeholder={copy.question.otherPlaceholder} focused={onCustom && active} width={listW - 8} />
 					) : (
 						<Text>{copy.question.other}</Text>
 					)}

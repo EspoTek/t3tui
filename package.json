@@ -4,6 +4,7 @@
   "description": "Unofficial keyboard-driven terminal client for T3 Code servers (mockups so far)",
   "scripts": {
     "typecheck": "tsc",
+    "test": "tsx tests/run.mts",
     "start": "tsx src/app/main.tsx"
   },
   "type": "module",
@@ -18,6 +19,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   },

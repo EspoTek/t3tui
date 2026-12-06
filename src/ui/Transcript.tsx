@@ -1,5 +1,5 @@
 import {memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
-import {readFileSync} from 'node:fs';
+import pkg from '../../package.json' with {type: 'json'};
 import {Box, Text, measureElement, type DOMElement} from 'ink';
 import stringWidth from 'string-width';
 import {c, g} from './theme.ts';
@@ -297,7 +297,7 @@ const cachedRun = (tools: Tool[], key: Key): Row[] => {
 // The top of every thread, laid out like Claude Code's: the tapir beside
 // three grey lines (name and version, model and effort with the machine, the
 // working folder). It scrolls away with the conversation.
-const VERSION = (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {version: string}).version;
+const VERSION = pkg.version;
 
 // The tapir as Tapir.tsx draws it: each cell shows two pixels stacked, the
 // upper one as the colour of a ▀ and the lower one as the cell's background,

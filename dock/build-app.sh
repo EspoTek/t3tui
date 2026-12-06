@@ -1,21 +1,52 @@
 #!/bin/bash
-# Build ~/Applications/t3tui.app: double-click it (or click it in the Dock) and
+# Builds t3tui as a Mac app: double-click it (or click it in the Dock) and
 # t3tui opens in a window of its own. The app carries its own terminal,
 # Alacritty, downloaded here from its official release and checked against a
-# pinned checksum, so nothing else needs installing; inside the app it is
-# named t3tui throughout. dock/alacritty.toml holds the window's settings.
+# pinned checksum; inside the app it is named t3tui throughout.
+# dock/alacritty.toml holds the window's settings.
+#
+#   dock/build-app.sh release   dist/t3tui.app and its zip, as CI publishes it
+#   dock/build-app.sh dev       ~/Applications/t3tui dev.app, running this checkout
+#
+# The release app is the one scripts/install.sh installs and /update keeps up
+# to date. It carries its own Node and t3tui bundled into one file
+# (scripts/build-payload.sh), so it needs nothing from this checkout once built.
+#
+# The dev app is for trying work that hasn't been pushed in a real window,
+# with its ⌘ shortcuts. It runs this checkout's source directly, so an edit
+# shows the next time it opens. It has its own name and bundle id, so it runs
+# beside the installed t3tui.app and never replaces it, and it never updates
+# itself.
 set -euo pipefail
+MODE="${1:-}"
 cd "$(dirname "$0")"
 DOCK="$(pwd)"
-T3TUI="$(cd .. && pwd)/bin/t3tui"
-APP="$HOME/Applications/t3tui.app"
+ROOT="$(cd .. && pwd)"
 VERSION="$(node -p 'require("../package.json").version')"
+
+case "$MODE" in
+	release)
+		NAME=t3tui
+		BUNDLE_ID=local.t3tui.dock
+		APP="$ROOT/dist/t3tui.app"
+		;;
+	dev)
+		NAME='t3tui dev'
+		BUNDLE_ID=local.t3tui.dock.dev
+		APP="$HOME/Applications/t3tui dev.app"
+		[ -x "$ROOT/bin/t3tui" ] || { echo "build-app: $ROOT/bin/t3tui is missing" >&2; exit 1; }
+		[ -x "$ROOT/node_modules/.bin/tsx" ] || { echo "build-app: run npm install in $ROOT first" >&2; exit 1; }
+		;;
+	*)
+		echo "usage: dock/build-app.sh release|dev" >&2
+		exit 1
+		;;
+esac
 
 ALACRITTY_VERSION=0.17.0
 ALACRITTY_SHA256=ad8d7de35fb38e43184776cac6dfee05ca325caa0b6639a06a55e54e4b026620
 DMG="$HOME/Library/Caches/t3tui/Alacritty-v$ALACRITTY_VERSION.dmg"
 
-[ -x "$T3TUI" ] || { echo "build-app: $T3TUI is missing" >&2; exit 1; }
 [ -f "$DOCK/t3tui.icns" ] || { echo "build-app: dock/t3tui.icns is missing (run dock/make-icon.sh)" >&2; exit 1; }
 
 if [ ! -f "$DMG" ]; then
@@ -38,7 +69,9 @@ cp "$SRC/MacOS/alacritty" "$APP/Contents/MacOS/alacritty"
 # Alacritty's terminfo entry, which tells programs what the window can draw.
 cp -R "$SRC/Resources/61" "$APP/Contents/Resources/61"
 cp "$DOCK/t3tui.icns" "$APP/Contents/Resources/t3tui.icns"
-cp "$DOCK/alacritty.toml" "$APP/Contents/Resources/t3tui.toml"
+# The window's title is the app's name.
+sed "s/^title = \"t3tui\"\$/title = \"$NAME\"/" "$DOCK/alacritty.toml" > "$APP/Contents/Resources/t3tui.toml"
+grep -q "^title = \"$NAME\"\$" "$APP/Contents/Resources/t3tui.toml" || { echo "build-app: dock/alacritty.toml has no title line to name the window with" >&2; exit 1; }
 
 # Alacritty's own Info.plist keeps the privacy descriptions macOS shows when a
 # program asks for the camera, contacts and so on; they name t3tui instead.
@@ -46,34 +79,61 @@ P="$APP/Contents/Info.plist"
 cp "$SRC/Info.plist" "$P"
 plutil -convert xml1 "$P"
 sed -i '' 's/Alacritty/t3tui/g' "$P"
-plutil -replace CFBundleName -string t3tui "$P"
-plutil -replace CFBundleDisplayName -string t3tui "$P"
-plutil -replace CFBundleIdentifier -string local.t3tui.dock "$P"
+plutil -replace CFBundleName -string "$NAME" "$P"
+plutil -replace CFBundleDisplayName -string "$NAME" "$P"
+plutil -replace CFBundleIdentifier -string "$BUNDLE_ID" "$P"
 plutil -replace CFBundleExecutable -string t3tui "$P"
 plutil -replace CFBundleIconFile -string t3tui.icns "$P"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$P"
 
 # The app's executable opens the window. exec -a names the process t3tui, so
 # the menus read "Hide t3tui" and "Quit t3tui".
-cat > "$APP/Contents/MacOS/t3tui" <<'EOF'
+cat > "$APP/Contents/MacOS/t3tui" <<'SH'
 #!/bin/zsh
 here="${0:A:h}"
 exec -a t3tui "$here/alacritty" --config-file "$here/../Resources/t3tui.toml" --command "$here/../Resources/run"
-EOF
+SH
 
 # What runs inside the window: t3tui, through your login shell started as an
-# interactive shell, as Terminal.app starts it, so t3tui finds node, t3 and
-# claude wherever your shell setup puts them. If t3tui stops with an error, the
+# interactive shell, as Terminal.app starts it, so t3tui finds t3 and claude
+# wherever your shell setup puts them. If t3tui stops with an error, the
 # window stays open to show it.
-cat > "$APP/Contents/Resources/run" <<EOF
+if [ "$MODE" = release ]; then
+	"$ROOT/scripts/build-payload.sh" "$APP/Contents/Resources/payload"
+	# The payload sits straight in Resources: Resources/bin/t3tui is the launcher.
+	mv "$APP/Contents/Resources/payload"/* "$APP/Contents/Resources/"
+	rmdir "$APP/Contents/Resources/payload"
+	# T3TUI_APP_PID is the window's process (this script's parent), which
+	# t3tui waits to see gone before it reopens the app after an update.
+	cat > "$APP/Contents/Resources/run" <<'SH'
 #!/bin/sh
-T3TUI='$T3TUI' "\${SHELL:?}" -lic 'exec "\$T3TUI"' && exit
+here="$(cd "$(dirname "$0")" && pwd)"
+T3TUI="$here/bin/t3tui" T3TUI_APP_PID="$PPID" "${SHELL:?}" -lic 'exec "$T3TUI"' && exit
 printf '\nt3tui stopped with an error (above). Press Enter to close this window.'
 read -r _
-EOF
+SH
+else
+	cat > "$APP/Contents/Resources/run" <<SH
+#!/bin/sh
+T3TUI='$ROOT/bin/t3tui' "\${SHELL:?}" -lic 'exec "\$T3TUI"' && exit
+printf '\nt3tui stopped with an error (above). Press Enter to close this window.'
+read -r _
+SH
+fi
 chmod +x "$APP/Contents/MacOS/t3tui" "$APP/Contents/Resources/run"
 
 echo "build-app: signing ad hoc"
 codesign --force --deep --sign - "$APP"
 codesign --verify --deep --strict "$APP"
-echo "build-app: done. Open it with: open \"$APP\" (and drag it to the Dock to keep it there)"
+
+if [ "$MODE" = release ]; then
+	COMMIT="$("$APP/Contents/Resources/bin/t3tui" --version)"
+	ZIP="$ROOT/dist/t3tui-macos-arm64-$COMMIT.zip"
+	echo "build-app: archiving $ZIP"
+	rm -f "$ZIP"
+	# ditto keeps what the signature covers; plain zip would not.
+	ditto -c -k --keepParent "$APP" "$ZIP"
+	echo "build-app: done. $ZIP holds t3tui.app at $COMMIT"
+else
+	echo "build-app: done. Open it with: open \"$APP\""
+fi

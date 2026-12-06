@@ -1,8 +1,8 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ModelChoice, Msg, Project, Thread} from './model.ts';
+import type {Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -21,14 +21,15 @@ import {linkTarget, openOnThisMac} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
+import type {Draft, Resume, Session} from '../app/resume.ts';
+import {initialState as noUpdate} from '../update/policy.ts';
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
 type Dialog = null | 'search' | 'project' | 'newProject' | 'rewind' | 'model' | 'effort' | 'usage' | 'import';
-// A thread that exists only here until its first message creates it in T3.
-// The new-thread screen shows one, and any you typed in and left without
-// sending wait in Needs attention as New Thread drafts.
-type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
+// A Draft (see resume.ts) is a thread that exists only here until its first
+// message creates it in T3. The new-thread screen shows one, and any you typed
+// in and left without sending wait in Needs attention as New Thread drafts.
 // The panes whose text can be selected with the mouse.
 type PaneName = 'conversation' | 'terminal' | 'composer';
 // The first message of a new thread, drawn from the moment it is sent until
@@ -43,17 +44,22 @@ const HELP_ROWS = Math.max(...copy.help.map(col => col.length));
 const NOWHERE = 'nowhere';
 const NEW_MAX_WIDTH = 100;
 
-export const Workspace = ({width: W, height: H}: {width: number; height: number}) => {
+const neverChanges = () => () => {};
+
+// `session` is what this start carries over from the copy before it (after
+// /update restarted t3tui) and, in a release build, the updater.
+export const Workspace = ({width: W, height: H, session}: {width: number; height: number; session: Session}) => {
 	const backend = useBackend();
 	const snap = useSnapshot();
 	const {exit} = useApp();
+	const {resume, release} = session;
 	const order = navOrder(snap.threads);
-	const [currentId, setCurrentId] = useState<string | null>(null);
+	const [currentId, setCurrentId] = useState<string | null>(resume?.currentId ?? null);
 	// Every new thread not yet sent, newest first: the one on the new-thread
 	// screen (`openDraftId`) and the ones waiting in Needs attention.
-	const [drafts, setDrafts] = useState<Draft[]>([]);
-	const [openDraftId, setOpenDraftId] = useState<string | null>(null);
-	const draftCount = useRef(0);
+	const [drafts, setDrafts] = useState<Draft[]>(resume?.drafts ?? []);
+	const [openDraftId, setOpenDraftId] = useState<string | null>(resume?.openDraftId ?? null);
+	const draftCount = useRef(resume?.draftCount ?? 0);
 	const draft = drafts.find(d => d.id === openDraftId) ?? null;
 	const [starting, setStarting] = useState<Starting | null>(null);
 	const [dialog, setDialog] = useState<Dialog>(null);
@@ -115,10 +121,16 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	// switch away from it meanwhile (or later keys would act on another thread).
 	const awaiting = useRef<string | null>(null);
 	// What you've typed belongs to the thread or the draft you typed it in (memory only).
-	const typed = useRef(new Map<string, string>());
+	// It never touches the disk, except to cross a restart into a new build.
+	const typed = useRef(new Map<string, string>(resume?.typed ?? []));
 	// The drafts that have been kept in Needs attention at least once.
-	const kept = useRef(new Set<string>());
-	const composer = useComposer('', []);
+	const kept = useRef(new Set<string>(resume?.drafts.map(d => d.id) ?? []));
+	// After a restart the input holds what it held before, for the same place.
+	const composer = useComposer(resume ? (typed.current.get(resume.openDraftId ?? resume.currentId ?? NOWHERE) ?? '') : '', []);
+	// What the updater knows: whether a newer build than this one is out.
+	const update = useSyncExternalStore(release?.updater.subscribe ?? neverChanges, release?.updater.snapshot ?? (() => noUpdate));
+	// What /update is doing, shown above the input while it works.
+	const [updating, setUpdating] = useState<string | null>(null);
 
 	const later = (ms: number, fn: () => void) => timers.current.push(setTimeout(fn, ms));
 	useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -195,6 +207,39 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 		leave();
 		setOpenDraftId(null);
 		unstash(current?.id ?? NOWHERE);
+	};
+
+	// Restarts t3tui as the copy that is installed now, carrying over where you
+	// were and everything typed and not sent.
+	const restart = () => {
+		if (!release) throw new Error('only a release build restarts itself');
+		const text = new Map(typed.current).set(place, composer.text);
+		const state: Resume = {version: 1, currentId, openDraftId, drafts, draftCount: draftCount.current, typed: [...text].filter(([, t]) => t !== '')};
+		setUpdating(copy.update.restarting);
+		release.restart(state);
+	};
+	const restartNow = useRef(restart);
+	restartNow.current = restart;
+	useEffect(() => release?.onRestartAsked(() => restartNow.current()), [release]);
+	// /update: checks now and, when there is a newer build, downloads it,
+	// checks it, installs it and restarts. Nothing is installed any other way.
+	const runUpdate = () => {
+		if (!release) return showToast(copy.update.devBuild);
+		if (updating) return;
+		setUpdating(copy.update.checking);
+		release.updater
+			.update(p => setUpdating(p.step === 'downloading' ? copy.update.downloading(p.received, p.total) : copy.update[p.step]))
+			.then(
+				result => {
+					if (result === 'installed') return restartNow.current();
+					setUpdating(null);
+					showToast(copy.update.current);
+				},
+				(e: Error) => {
+					setUpdating(null);
+					showToast(copy.update.failed(e.message), c.err, 15_000);
+				},
+			);
 	};
 
 	// A selection is of what was on screen when it was made. It goes when that
@@ -509,6 +554,8 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				if (!current || !project) return openNew();
 				return startDraft(project, !!current.worktree, current);
 			}
+			case '/update':
+				return runUpdate();
 			case '/help':
 				return setHelp(true);
 			case '/exit':
@@ -858,9 +905,11 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	};
 	const below = scroll === null ? 0 : overflow - Math.min(scroll, overflow);
 
-	const notice = toast
-		? toast
-		: composer.notice
+	const notice = updating
+		? {text: updating, color: c.accent}
+		: toast
+			? toast
+			: composer.notice
 			? {text: composer.notice, color: c.warn}
 			: snap.connection.state !== 'ready' && snap.connection.detail
 				? {text: copy.connection.failed(snap.connection.detail), color: c.err}
@@ -880,6 +929,9 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 	const modeHint = working && current ? ` ${g.dot} ${copy.interrupt}` : style?.hint ? ` ${copy.modeHint}` : '';
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
+	// A newer build is out: said at the right of the bottom line until /update.
+	const updateNote = update.available ? copy.update.note : '';
+	const bottomRight = (updateNote && badge ? 2 : 0) + updateNote.length + badge.length;
 
 	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
@@ -1287,13 +1339,15 @@ export const Workspace = ({width: W, height: H}: {width: number; height: number}
 				<Text wrap="truncate-end">
 					{'  '}
 					{exitKey ? (
-						<Text color={c.muted}>{pad(copy.exitHint(exitKey), mainW - 2 - badge.length - 2)} </Text>
+						<Text color={c.muted}>{pad(copy.exitHint(exitKey), mainW - 2 - bottomRight - 2)} </Text>
 					) : (
 						<>
 							{modeText ? <Text color={style!.color}>{modeText}</Text> : null}
-							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, mainW - 2 - modeText.length - badge.length - 2)} </Text>
+							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, mainW - 2 - modeText.length - bottomRight - 2)} </Text>
 						</>
 					)}
+					<Text color={c.accent}>{updateNote}</Text>
+					{updateNote && badge ? '  ' : null}
 					<Text color={c.attention}>{badge}</Text>
 				</Text>
 			</Box>

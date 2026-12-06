@@ -1,9 +1,8 @@
 // t3tui: a keyboard-driven terminal client for T3 Code servers.
 // Unofficial project, not affiliated with or endorsed by T3 Tools, Inc.
 
-import {appendFileSync, mkdirSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {dirname, join} from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {useMemo} from 'react';
 import {Box, Text, render, useApp, useInput, usePaste, useWindowSize, type Instance} from 'ink';
 import {KeyBusContext, createBus} from '../ui/keys.tsx';
@@ -13,6 +12,11 @@ import {createT3Backend} from '../t3/backend.ts';
 import {c} from '../ui/theme.ts';
 import {DISABLE_MOUSE, ENABLE_MOUSE, mouseStdin} from '../ui/mouse.ts';
 import type {Backend} from '../ui/model.ts';
+import {COMMIT, MANIFEST_URL, RESTART_CODE, UPDATE_PUBLIC_KEY} from './build.ts';
+import {LOG_FILE, log} from './log.ts';
+import {saveResume, takeResume, type Release, type Session} from './resume.ts';
+import {createUpdater} from '../update/updater.ts';
+import {platformOf, removeLeftovers} from '../update/install.ts';
 
 const UNOFFICIAL = 'Unofficial project, not affiliated with or endorsed by T3 Tools, Inc.';
 const MIN_COLS = 80;
@@ -22,15 +26,22 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
 	console.log(`t3tui: a terminal client for T3 Code servers
 ${UNOFFICIAL}
 
-Usage: t3tui          open t3tui
-       t3tui link     give t3tui a login on each linked machine (over ssh)
+Usage: t3tui            open t3tui
+       t3tui link       give t3tui a login on each linked machine (over ssh)
+       t3tui --version  print the commit this build was made from
 
 Needs a running T3 Code server on this machine (the desktop app, \`t3 serve\` or
 the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
 	process.exit(0);
 }
 
-const App = ({backend}: {backend: Backend}) => {
+// The commit and nothing else, so scripts can compare it.
+if (process.argv.includes('--version')) {
+	console.log(COMMIT ?? 'dev build');
+	process.exit(0);
+}
+
+const App = ({backend, session}: {backend: Backend; session: Session}) => {
 	const {columns, rows} = useWindowSize();
 	const {bus, dispatch, paste} = useMemo(createBus, []);
 	const {exit} = useApp();
@@ -50,7 +61,7 @@ const App = ({backend}: {backend: Backend}) => {
 	return (
 		<KeyBusContext.Provider value={bus}>
 			<BackendContext.Provider value={backend}>
-				<Workspace width={columns} height={rows} />
+				<Workspace width={columns} height={rows} session={session} />
 			</BackendContext.Provider>
 		</KeyBusContext.Provider>
 	);
@@ -62,22 +73,17 @@ if (process.argv[2] === 'link') {
 	process.exit();
 }
 
-// Where a crash is written down, so it can still be read after the window
-// that showed it has closed.
-const CRASH_LOG = process.platform === 'darwin' ? join(homedir(), 'Library/Logs/t3tui.log') : join(homedir(), '.local/state/t3tui/t3tui.log');
-
 // A crash must never just make the window vanish. t3tui draws on the
 // alternate screen, and anything printed there is wiped when the terminal
 // leaves it. So a crash first unmounts Ink, which puts the terminal back and
 // leaves the alternate screen; only then is the error printed on the normal
-// screen and appended to CRASH_LOG.
+// screen and appended to LOG_FILE.
 let app: Instance | undefined;
 let crashed: Error | undefined;
 const report = (error: unknown) => {
 	const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
-	process.stderr.write(`\nt3tui crashed: ${text}\n(also written to ${CRASH_LOG})\n`);
-	mkdirSync(dirname(CRASH_LOG), {recursive: true});
-	appendFileSync(CRASH_LOG, `${new Date().toISOString()} t3tui crashed: ${text}\n\n`);
+	process.stderr.write(`\nt3tui crashed: ${text}\n(also written to ${LOG_FILE})\n`);
+	log(`t3tui crashed: ${text}\n`);
 	process.exit(1);
 };
 const crash = (error: unknown) => {
@@ -107,12 +113,57 @@ try {
 	process.exit(1);
 }
 
+// The file a restart leaves its state in for the next copy. A release's
+// launcher (scripts/launcher.sh) names it; a checkout run with tsx has none.
+const resumeFile = process.env['T3TUI_RESUME'];
+// What t3tui exits with once Ink has unmounted.
+let exitCode = 0;
+
+// The t3tui app restarts whole, so a new build's window settings and key
+// bindings take effect: once this window's process has gone, the app that is
+// installed by then is opened and told where the state to restore is.
+const reopenApp = (target: string, resume: string) => {
+	const windowPid = process.env['T3TUI_APP_PID'];
+	if (!windowPid || !/^[0-9]+$/.test(windowPid)) throw new Error("the t3tui app didn't say which process its window is (T3TUI_APP_PID), so it can't be restarted from here");
+	spawn('/bin/sh', ['-c', 'while kill -0 "$1" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open --env "T3TUI_RESUME=$2" "$3"', 'sh', windowPid, resume, target], {detached: true, stdio: 'ignore'}).unref();
+};
+
+let release: Release | null = null;
+if (COMMIT !== null) {
+	if (!resumeFile) throw new Error('this build of t3tui has to be started by its launcher (T3TUI_RESUME is not set)');
+	const platform = platformOf(process.platform, process.arch);
+	const target = platform.targetOf(fileURLToPath(import.meta.url));
+	// This build has started, so the copy it replaced can go.
+	removeLeftovers(target);
+	const updater = createUpdater({manifestUrl: MANIFEST_URL, publicKey: UPDATE_PUBLIC_KEY, commit: COMMIT, platform, target, log});
+	updater.start();
+	let asked: (() => void) | null = null;
+	process.on('SIGUSR2', () => asked?.());
+	release = {
+		updater,
+		restart: resume => {
+			saveResume(resumeFile, resume);
+			// In a plain terminal the launcher starts t3tui again in place.
+			if (process.env['T3TUI_DOCK'] === '1') reopenApp(target, resumeFile);
+			else exitCode = RESTART_CODE;
+			app!.unmount();
+		},
+		onRestartAsked: fn => {
+			asked = fn;
+			return () => {
+				if (asked === fn) asked = null;
+			};
+		},
+	};
+}
+const session: Session = {resume: resumeFile ? takeResume(resumeFile) : null, release};
+
 // Mouse reporting stays on only while t3tui runs; the exit handler also runs
 // after a crash, so the shell never gets wheel reports as junk text.
 process.stdout.write(ENABLE_MOUSE);
 process.on('exit', () => process.stdout.write(DISABLE_MOUSE));
 
-app = render(<App backend={backend} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin)});
+app = render(<App backend={backend} session={session} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin)});
 // An error thrown while drawing ends the app through Ink, which has left the
 // alternate screen by the time this runs.
-app.waitUntilExit().then(() => (crashed ? report(crashed) : process.exit(0)), report);
+app.waitUntilExit().then(() => (crashed ? report(crashed) : process.exit(exitCode)), report);

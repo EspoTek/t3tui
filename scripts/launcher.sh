@@ -1,0 +1,22 @@
+#!/bin/sh
+# t3tui's launcher in a release (bin/t3tui inside the installed copy): runs
+# the bundle with the Node that came with it.
+#
+# t3tui exits with 75 to be started again, which it does after /update has
+# installed a newer build. This file's own folder is looked up afresh each
+# time round, so the restart runs whatever is installed by then. T3TUI_RESUME
+# names the file a restart leaves its state in (the open thread and unsent
+# text) for the next start to pick up; the t3tui app passes one on when it
+# reopens itself, and otherwise each launcher has its own, cleared of
+# anything an earlier process with the same id left behind.
+if [ -z "${T3TUI_RESUME:-}" ]; then
+	T3TUI_RESUME="$HOME/.config/t3tui/resume/$$.json"
+	rm -f "$T3TUI_RESUME"
+fi
+export T3TUI_RESUME
+while :; do
+	here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 1
+	"$here/node" "$here/t3tui.mjs" "$@"
+	code=$?
+	[ "$code" -eq 75 ] || exit "$code"
+done

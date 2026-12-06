@@ -1,0 +1,74 @@
+#!/bin/bash
+# Builds what every release of t3tui carries into the folder given: a pinned
+# Node, t3tui bundled into one file with the commit it was built from, the
+# launcher that runs the two (bin/t3tui), and scripts/ptybridge.py. With it,
+# nothing needs installing to run t3tui beyond t3 and claude.
+#
+#   scripts/build-payload.sh <folder>
+#
+# dock/build-app.sh puts it inside t3tui.app and scripts/build-linux.sh in a
+# tarball. Node comes from nodejs.org and is checked against the checksum
+# pinned here; to move to a newer Node, change the version and both checksums
+# (from https://nodejs.org/dist/v<version>/SHASUMS256.txt).
+set -euo pipefail
+OUT="${1:?usage: build-payload.sh <folder>}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+NODE_VERSION=26.14.0
+case "$(uname -s)-$(uname -m)" in
+	Darwin-arm64)
+		NODE_NAME="node-v$NODE_VERSION-darwin-arm64" NODE_EXT=tar.gz
+		NODE_SHA256=1c65aaa7d4f1a86e3448f09c536ea45f6e23e2ef472390eee080e9a8deb9a1fe
+		CACHE="$HOME/Library/Caches/t3tui"
+		;;
+	Linux-x86_64)
+		NODE_NAME="node-v$NODE_VERSION-linux-x64" NODE_EXT=tar.xz
+		NODE_SHA256=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
+		CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/t3tui"
+		;;
+	*)
+		echo "build-payload: t3tui releases are built on Apple Silicon macOS and x86-64 Linux, not $(uname -s) $(uname -m)" >&2
+		exit 1
+		;;
+esac
+
+# The commit is what a build calls itself (t3tui --version) and what the
+# updater compares with the newest release.
+COMMIT="$(git -C "$ROOT" rev-parse HEAD)"
+[[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "build-payload: git gave no commit SHA for $ROOT" >&2; exit 1; }
+
+ARCHIVE="$CACHE/$NODE_NAME.$NODE_EXT"
+if [ ! -f "$ARCHIVE" ]; then
+	echo "build-payload: downloading Node $NODE_VERSION"
+	mkdir -p "$CACHE"
+	curl -fsSL -o "$ARCHIVE.part" "https://nodejs.org/dist/v$NODE_VERSION/$NODE_NAME.$NODE_EXT"
+	mv "$ARCHIVE.part" "$ARCHIVE"
+fi
+echo "$NODE_SHA256  $ARCHIVE" | shasum -a 256 -c --status || { echo "build-payload: $ARCHIVE doesn't match Node $NODE_VERSION's checksum; delete it and run this again" >&2; exit 1; }
+
+echo "build-payload: assembling $OUT at $COMMIT"
+rm -rf "$OUT"
+mkdir -p "$OUT/bin"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+tar -xf "$ARCHIVE" -C "$TMP" "$NODE_NAME/bin/node" "$NODE_NAME/LICENSE"
+cp "$TMP/$NODE_NAME/bin/node" "$OUT/node"
+cp "$TMP/$NODE_NAME/LICENSE" "$OUT/NODE-LICENSE"
+
+echo "build-payload: bundling t3tui"
+# ESM, because Ink's layout engine awaits at the top level; the banner gives
+# the CommonJS packages inside the bundle the require() they expect. Ink
+# loads React's devtools only when DEV is set, which a release never is, so
+# scripts/no-devtools.js stands in for that package (which isn't installed).
+"$ROOT/node_modules/.bin/esbuild" "$ROOT/src/app/main.tsx" --bundle --platform=node --format=esm --target=node26 \
+	--outfile="$OUT/t3tui.mjs" --log-level=warning \
+	--define:__T3TUI_COMMIT__="\"$COMMIT\"" \
+	--define:process.env.DEV='"false"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
+	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
+cp "$ROOT/scripts/ptybridge.py" "$OUT/ptybridge.py"
+cp "$ROOT/scripts/launcher.sh" "$OUT/bin/t3tui"
+chmod +x "$OUT/bin/t3tui" "$OUT/node"
+
+echo "build-payload: checking it runs"
+[ "$("$OUT/bin/t3tui" --version)" = "$COMMIT" ] || { echo "build-payload: $OUT/bin/t3tui --version did not print $COMMIT" >&2; exit 1; }
+echo "build-payload: done"

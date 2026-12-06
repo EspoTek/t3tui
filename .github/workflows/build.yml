@@ -1,0 +1,180 @@
+# Checks every push and pull request, builds the two releases of t3tui, and on
+# master publishes them to the "continuous" release, where scripts/install.sh
+# and t3tui's own updater (src/update) get them.
+name: build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: typecheck and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npx tsc
+      - run: npm test
+
+  macos:
+    name: t3tui.app (Apple Silicon)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Build the app
+        run: dock/build-app.sh release
+      # The archive as a user gets it: unpacked somewhere else, its signature
+      # must still verify and it must run and name this commit.
+      - name: Smoke-test the archive
+        run: |
+          set -euo pipefail
+          mkdir smoke
+          ditto -x -k "dist/t3tui-macos-arm64-$GITHUB_SHA.zip" smoke
+          codesign --verify --deep --strict smoke/t3tui.app
+          reports="$(smoke/t3tui.app/Contents/Resources/bin/t3tui --version)"
+          echo "t3tui --version: $reports"
+          [ "$reports" = "$GITHUB_SHA" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/t3tui-macos-arm64-${{ github.sha }}.zip
+          if-no-files-found: error
+
+  linux:
+    name: tarball (x86-64 Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - name: Build the tarball
+        run: scripts/build-linux.sh
+      - name: Smoke-test the archive
+        run: |
+          set -euo pipefail
+          mkdir smoke
+          tar -xzf "dist/t3tui-linux-x64-$GITHUB_SHA.tar.gz" -C smoke
+          reports="$(smoke/t3tui/bin/t3tui --version)"
+          echo "t3tui --version: $reports"
+          [ "$reports" = "$GITHUB_SHA" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/t3tui-linux-x64-${{ github.sha }}.tar.gz
+          if-no-files-found: error
+
+  # Only for master, and only once everything above has passed. Pull requests
+  # get no signing key and publish nothing.
+  publish:
+    name: publish the continuous release
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: [test, macos, linux]
+    runs-on: ubuntu-latest
+    # One at a time, so two pushes can't interleave their uploads.
+    concurrency:
+      group: publish-continuous
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      # latest.txt is the signed manifest src/update/manifest.ts describes:
+      # the commit, the SHA-512 of each artifact, and an Ed25519 signature
+      # over every byte before the signature line. Clients trust the
+      # signature, not the release page.
+      - name: Sign the manifest
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          ls -l artifacts
+          [ "$(ls artifacts | wc -l)" -eq 2 ]
+          echo "$GITHUB_SHA" > body.txt
+          (cd artifacts && sha512sum "t3tui-macos-arm64-$GITHUB_SHA.zip" "t3tui-linux-x64-$GITHUB_SHA.tar.gz") >> body.txt
+          umask 077
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > signing_key.pem
+          sig="$(openssl pkeyutl -sign -rawin -inkey signing_key.pem -in body.txt | xxd -p -c 128)"
+          rm signing_key.pem
+          [ ${#sig} -eq 128 ]
+          { cat body.txt; echo "signature $sig"; } > latest.txt
+          cat latest.txt
+          # The manifest must verify against the key the clients carry.
+          public="$(sed -n "s/^export const UPDATE_PUBLIC_KEY = '\([0-9a-f]\{64\}\)';\$/\1/p" src/app/build.ts)"
+          [ ${#public} -eq 64 ]
+          printf '302a300506032b6570032100%s' "$public" | xxd -r -p > public.der
+          echo "$sig" | xxd -r -p > latest.sig
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey public.der -in body.txt -sigfile latest.sig
+
+      # The artifacts go up first and the manifest last, so a client never
+      # reads a manifest whose files aren't there yet. Their names carry the
+      # commit, so the manifest still up names the previous build's files
+      # until the new one replaces it.
+      - name: Upload the artifacts
+        run: |
+          set -euo pipefail
+          if ! gh release view continuous >/dev/null 2>&1; then
+            gh release create continuous --target "$GITHUB_SHA" --title "Continuous build" --notes "Being published."
+          fi
+          for f in artifacts/*; do
+            echo "uploading $(basename "$f") ($(du -h "$f" | cut -f1))"
+            gh release upload continuous "$f" --clobber
+          done
+
+      - name: Upload the manifest
+        run: |
+          set -euo pipefail
+          gh release upload continuous latest.txt --clobber
+          echo "published $GITHUB_SHA"
+
+      # With the new manifest up, nothing names the older builds' files.
+      - name: Remove older builds and point the release at this commit
+        run: |
+          set -euo pipefail
+          gh release view continuous --json assets --jq '.assets[].name' | while read -r name; do
+            case "$name" in
+              latest.txt | "t3tui-macos-arm64-$GITHUB_SHA.zip" | "t3tui-linux-x64-$GITHUB_SHA.tar.gz") ;;
+              *)
+                echo "removing $name"
+                gh release delete-asset continuous "$name" --yes
+                ;;
+            esac
+          done
+          git tag -f continuous "$GITHUB_SHA"
+          git push -f origin refs/tags/continuous
+          gh release edit continuous --title "Continuous build" --latest --notes "The newest build of master, at ${GITHUB_SHA}.
+
+          Install it with \`curl -fsSL https://raw.githubusercontent.com/EspoTek/t3tui/master/scripts/install.sh | bash\`. An installed t3tui updates itself from here with \`/update\`.
+
+          - **macOS (Apple Silicon)**: t3tui-macos-arm64-${GITHUB_SHA}.zip, holding t3tui.app
+          - **Linux (x86-64)**: t3tui-linux-x64-${GITHUB_SHA}.tar.gz
+          - **latest.txt**: the signed manifest of the two"

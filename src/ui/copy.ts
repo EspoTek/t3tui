@@ -203,9 +203,23 @@ export const copy = {
 			{name: '/stop', description: 'Stop the agent and every task it delegated'},
 			{name: '/terminal', description: `Show, focus or hide the terminal (${M}+t)`},
 			{name: '/unkick', description: `Bring this thread back from Kicked (${M}+k)`},
+			{name: '/update', description: 'Update t3tui and restart'},
 			{name: '/unsettle', description: `Bring a settled thread back to Needs attention (${M}+s)`},
 			{name: '/usage', description: `Show usage for every agent (${M}+u)`},
 		],
+	},
+	// The self-updater (src/update): the note that stays at the bottom of the
+	// screen while a newer build exists, and what /update says as it works.
+	update: {
+		note: 'Update available: type /update',
+		current: 't3tui is up to date',
+		devBuild: 'Self-update is disabled in dev builds',
+		checking: 'Checking for updates…',
+		downloading: (received: number, total: number | null) => `Downloading update… ${total ? `${Math.floor((received / total) * 100)}%` : `${Math.round(received / 1e6)} MB`}`,
+		verifying: 'Verifying signature…',
+		installing: 'Installing update…',
+		restarting: 'Restarting t3tui…',
+		failed: (reason: string) => `Update failed: ${reason}`,
 	},
 	// /feedback opens Claude Code's own feedback form on a copy of the thread's
 	// Claude session, in the terminal on the thread's machine.

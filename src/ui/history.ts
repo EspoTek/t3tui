@@ -5,7 +5,7 @@ import {dirname, join} from 'node:path';
 // What you send is saved, as Claude Code saves its history, so ↑ still finds it
 // after a restart: one JSON line per message in a file only you can read, kept
 // by project as Claude Code keeps its history by folder. Only what was sent is
-// written. What you type and don't send never touches the disk.
+// written here; what you type and don't send never is.
 //
 // T3TUI_HISTORY names a different file (the tests use a scratch one).
 

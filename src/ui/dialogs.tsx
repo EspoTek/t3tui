@@ -342,20 +342,32 @@ export const EffortDialog = ({size, levels, current, onPick, onClose}: {size: Si
 
 // ---------------------------------------------------------------- new project
 
-export const NewProjectDialog = ({size, machineName, onCreate, onClose}: {size: Size; machineName: string; onCreate: (name: string, privateRepo: boolean) => void; onClose: () => void}) => {
+// The project goes in ~/git on the machine chosen here: any machine t3tui is
+// connected to, this one first.
+export const NewProjectDialog = ({size, machines, onCreate, onClose}: {size: Size; machines: Machine[]; onCreate: (machineId: string, name: string, privateRepo: boolean) => void; onClose: () => void}) => {
 	const [field, setField] = useState(0);
+	const [machineId, setMachineId] = useState(machines[0]?.id);
 	const [repo, setRepo] = useState(true);
 	const name = useLine('');
 	const s = slug(name.value);
+	// Followed by id, so a machine coming or going doesn't move the choice.
+	const machine = machines.find(m => m.id === machineId) ?? machines[0];
+	const step = (by: number) => {
+		if (!machine) return;
+		const i = machines.indexOf(machine);
+		setMachineId(machines[(i + by + machines.length) % machines.length]!.id);
+	};
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
-		if (key.return && s) return onCreate(s, repo);
-		if (key.tab || key.downArrow || key.upArrow) return setField(f => (f + 1) % 2);
-		if (field === 1 && (key.leftArrow || key.rightArrow)) return setRepo(r => !r);
+		if (key.return && s && machine) return onCreate(machine.id, s, repo);
+		if (key.tab || key.downArrow) return setField(f => (f + 1) % 3);
+		if (key.upArrow) return setField(f => (f + 2) % 3);
+		if (field === 1 && (key.leftArrow || key.rightArrow)) return step(key.leftArrow ? -1 : 1);
+		if (field === 2 && (key.leftArrow || key.rightArrow)) return setRepo(r => !r);
 		if (field === 0) name.handle(input, key);
 	}, DIALOG);
 	return (
-		<Dialog width={size.width} title={copy.newProject.title} subtitle={copy.newProject.subtitle(machineName)} footer={copy.newProject.footer}>
+		<Dialog width={size.width} title={copy.newProject.title} subtitle={machine ? copy.newProject.subtitle(machine.name) : copy.newProject.noMachine} footer={copy.newProject.footer}>
 			<Text>
 				<Text color={c.accent}>{field === 0 ? `${g.prompt} ` : '  '}</Text>
 				<Text color={c.muted}>{pad(copy.newProject.fields.name, 9)}</Text>
@@ -364,9 +376,15 @@ export const NewProjectDialog = ({size, machineName, onCreate, onClose}: {size: 
 			</Text>
 			<Text>
 				<Text color={c.accent}>{field === 1 ? `${g.prompt} ` : '  '}</Text>
+				<Text color={c.muted}>{pad(copy.newProject.fields.machine, 9)}</Text>
+				{machine ? <Text color={field === 1 ? c.accent : undefined}>{machine.name}</Text> : <Text color={c.err}>{copy.newProject.noMachineField}</Text>}
+				{field === 1 && machines.length > 1 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
+			</Text>
+			<Text>
+				<Text color={c.accent}>{field === 2 ? `${g.prompt} ` : '  '}</Text>
 				<Text color={c.muted}>{pad(copy.newProject.fields.repo, 9)}</Text>
-				<Text color={field === 1 ? c.accent : undefined}>{copy.newProject.repoChoices[repo ? 0 : 1]}</Text>
-				{field === 1 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
+				<Text color={field === 2 ? c.accent : undefined}>{copy.newProject.repoChoices[repo ? 0 : 1]}</Text>
+				{field === 2 ? <Text color={c.muted}>{'  ←/→ to change'}</Text> : null}
 			</Text>
 			<Text> </Text>
 			<Text color={c.muted}>{copy.newProject.creates}</Text>

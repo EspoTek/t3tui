@@ -1044,12 +1044,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		overlay = (
 			<NewProjectDialog
 				size={dialogSize}
-				machineName={snap.machines.find(m => m.local)?.name ?? 'this machine'}
-				onCreate={(name, privateRepo) => {
-					const machine = snap.machines.find(m => m.local);
-					if (!machine) return showToast('This machine is not connected to T3', c.err);
+				machines={snap.machines.filter(m => m.online).sort((a, b) => Number(b.local) - Number(a.local))}
+				onCreate={(machineId, name, privateRepo) => {
 					close();
-					act(backend.createProject({machineId: machine.id, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), pickProject(p))));
+					act(backend.createProject({machineId, name, privateRepo}).then(p => (showToast(copy.newProject.created(p.name)), pickProject(p))));
 				}}
 				onClose={close}
 			/>

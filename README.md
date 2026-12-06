@@ -101,7 +101,7 @@ Pressing `Ctrl C` clears any text in the input and asks for a second press; pres
 
 In Terminal.app and over SSH, `⌥←` sends the same key sequence as `⌥B` and `⌥→` sends the same sequence as `⌥F`, so while there is text in the input they move by a word instead of running app shortcuts. When the input is empty, `⌥B` toggles the thread list and `⌥F` opens Search.
 
-t3tui opens on the new-thread screen, and `⌘N` or `/new` opens a new one: a question above the input, and under the input the project, working folder, model, effort and permission mode the thread will use. `⌘P` picks the project (a repo, **No project** for T3's scratch folder on any connected machine, or **New project…**, which is made on this Mac), `⌘W` switches between a new worktree and the project folder (unavailable for **No project**, since the scratch folder is not a git repository), `⌘M` changes the model and effort, and `Shift Tab` changes the permission mode, which is named and coloured as it is on the mode line. A new thread starts with the model, effort and mode of the thread you were in, or of the one you worked in last, and nothing is created in T3 until you send the first message.
+t3tui opens on the new-thread screen, and `⌘N` or `/new` opens a new one: a question above the input, and under the input the project, working folder, model, effort and permission mode the thread will use. `⌘P` picks the project (a repo, **No project** for T3's scratch folder on any connected machine, or **New project…**, which makes a folder and git repo in `~/git` on whichever connected machine you pick in it, with a first commit holding a README so that a worktree has something to start from, and a private GitHub repo if you ask for one, made with that machine's `gh` login and given the first commit), `⌘W` switches between a new worktree and the project folder (unavailable for **No project**, since the scratch folder is not a git repository), `⌘M` changes the model and effort, and `Shift Tab` changes the permission mode, which is named and coloured as it is on the mode line. A new thread starts with the model, effort and mode of the thread you were in, or of the one you worked in last, and nothing is created in T3 until you send the first message.
 
 If you move to another thread (or press `⌘N` again) after typing on the new-thread screen, what you typed is kept as a draft called **New Thread** at the top of **Needs attention**, along with the project, folder, model, effort and mode you had chosen. Selecting it brings the screen back as you left it, sending it creates the thread and removes the draft, and you can keep several. A new-thread screen you typed nothing in is not kept. Drafts live in memory like everything else you type and don't send, so they are gone when you quit t3tui. In the app's window, `⌘W` and `⌘M` no longer close or minimise it, though `⌘Q` still quits.
 
@@ -178,7 +178,7 @@ t3 serve --base-dir /tmp/t3-test --port 3999 --no-browser
 T3CODE_HOME=/tmp/t3-test t3tui
 ```
 
-New projects and the `~/git` import still use your real `~/git` unless you also set `T3TUI_GIT_ROOT` to a scratch folder.
+The `~/git` import still uses your real `~/git` unless you also set `T3TUI_GIT_ROOT` to a scratch folder. **New project…** always makes its folder in the real `~/git` of the machine you pick, because the T3 server there creates it.
 
 To capture scripted terminal screenshots as text, HTML and PNG, run `scripts/shoot.ts` (requires `uv` and Google Chrome):
 
@@ -194,7 +194,6 @@ Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile
 
 - Other machines must be set up with `t3tui link` before t3tui can connect to them.
 - The `~/git` import (`/import`) shows what it would add and imports only when you press Enter. Worktrees on other machines can't be attached automatically, because their parent repo can't be read through T3.
-- New projects can only be created on this Mac.
 
 ## Licence
 

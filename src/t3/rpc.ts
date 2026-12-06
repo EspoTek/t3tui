@@ -145,12 +145,15 @@ export class RpcConnection {
 		this.raw({_tag: 'Request', id, tag: s.method, payload: s.payload, headers: []});
 	}
 
-	async call<T>(method: string, payload: unknown): Promise<T> {
+	// For a method that streams its progress and then ends (a git action, say),
+	// onChunk sees what it streams. Unlike stream(), a dropped connection fails
+	// the call and never sends the request again.
+	async call<T>(method: string, payload: unknown, onChunk?: (values: unknown[]) => void): Promise<T> {
 		await this.start();
 		if (!this.ws) throw new Error(`${this.label} is not connected`);
 		const id = String(this.nextId++);
 		return new Promise<T>((resolve, reject) => {
-			this.pending.set(id, {method, resolve: v => resolve(v as T), reject});
+			this.pending.set(id, {method, resolve: v => resolve(v as T), reject, ...(onChunk ? {onChunk} : {})});
 			this.raw({_tag: 'Request', id, tag: method, payload, headers: []});
 		});
 	}

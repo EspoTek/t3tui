@@ -183,7 +183,7 @@ export const copy = {
 		noProject: 'No project',
 		noProjectHint: 'T3’s scratch folder, outside any git repo',
 		newProject: 'New project…',
-		newProjectHint: 'a new folder and git repo in ~/git on this machine',
+		newProjectHint: 'a new folder and git repo in ~/git on any connected machine',
 		footer: 'Type to filter · Enter to select · Esc to cancel',
 	},
 	slash: {
@@ -421,10 +421,13 @@ export const copy = {
 	newProject: {
 		title: 'New project',
 		subtitle: (machine: string) => `A new folder in ~/git on ${machine}, with a git repo and a T3 project.`,
-		fields: {name: 'Name', repo: 'GitHub'},
+		// When t3tui has lost every machine, this one included.
+		noMachine: 'No machine is connected to T3 right now.',
+		noMachineField: 'none connected',
+		fields: {name: 'Name', machine: 'Machine', repo: 'GitHub'},
 		repoChoices: ['a private repo with the same name', 'no repo yet'],
 		creates: 'This will create:',
-		steps: (folder: string, repo: boolean) => [folder, 'a git repo on master', 'a T3 project', ...(repo ? ['a private GitHub repo with that name'] : [])],
+		steps: (folder: string, repo: boolean) => [folder, 'a git repo on master', 'a first commit holding a README.md', 'a T3 project', ...(repo ? ['a private GitHub repo with that name, with the first commit pushed to it'] : [])],
 		footer: 'Tab to switch field · ←/→ to change · Enter to create · Esc to cancel',
 		created: (name: string) => `Created ${name}`,
 	},

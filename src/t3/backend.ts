@@ -8,12 +8,11 @@
 // thread is applied as it arrives, and what you do yourself (send, shelve,
 // switch mode, rename) shows at once and is confirmed or undone when T3 replies.
 
-import {execFile, execFileSync} from 'node:child_process';
+import {execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, posix, relative, resolve} from 'node:path';
-import {promisify} from 'node:util';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {RpcConnection, type ConnectionState} from './rpc.ts';
@@ -48,7 +47,6 @@ import type {
 	Usage,
 } from '../ui/model.ts';
 
-const run = promisify(execFile);
 const SHELVED_TAG = 'shelved';
 
 // ---- T3 shapes we read (only the fields used) ----------------------------
@@ -863,8 +861,8 @@ type Env = {
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
 // (used to test against a separate server that can't touch real threads).
 const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
-// Where projects live on this machine: new ones are made here and the import
-// looks here. T3TUI_GIT_ROOT overrides it for tests.
+// Where the ~/git import looks on this machine. T3TUI_GIT_ROOT overrides it
+// for tests.
 const GIT_ROOT = process.env['T3TUI_GIT_ROOT'] ?? join(homedir(), 'git');
 
 export const runtimeOrigin = (): string => {
@@ -1371,6 +1369,32 @@ export const createT3Backend = (): Backend => {
 	const envOfThread = (threadId: string): Env => {
 		for (const e of envs.values()) if (e.threads.has(threadId)) return e;
 		throw new Error(`No thread ${threadId} on any connected machine`);
+	};
+	// A machine whose T3 t3tui is connected to right now.
+	const readyEnv = (machineId: string): Env & {conn: RpcConnection} => {
+		const env = envs.get(machineId);
+		if (!env) throw new Error(`No machine ${machineId}`);
+		if (!env.conn || env.state.state !== 'ready') throw new Error(`${env.label} is not connected`);
+		return env as Env & {conn: RpcConnection};
+	};
+	// A project made just now reaches t3tui through its machine's project
+	// stream, and a thread can only be started in a project t3tui has heard of.
+	const reportedProject = async (env: Env, projectId: string, what: string): Promise<Project> => {
+		await new Promise<void>((resolve, reject) => {
+			if (env.projects.has(projectId)) return resolve();
+			const timer = setTimeout(() => {
+				listeners.delete(check);
+				reject(new Error(`T3 on ${env.label} made ${what} but has not reported it yet; try again`));
+			}, 10_000);
+			const check = () => {
+				if (!env.projects.has(projectId)) return;
+				clearTimeout(timer);
+				listeners.delete(check);
+				resolve();
+			};
+			listeners.add(check);
+		});
+		return toProject(env, env.projects.get(projectId)!);
 	};
 	const shellThread = (threadId: string): ShellThread => {
 		const t = envOfThread(threadId).threads.get(threadId);
@@ -1888,40 +1912,39 @@ export const createT3Backend = (): Backend => {
 			return result.threadId;
 		},
 		ensureScratch: async machineId => {
-			const env = envs.get(machineId);
-			if (!env) throw new Error(`No machine ${machineId}`);
-			if (!env.conn || env.state.state !== 'ready') throw new Error(`${env.label} is not connected`);
-			const conn = env.conn;
-			const {projectId} = await conn.call<{projectId: string}>('projects.ensureScratch', {});
-			// A folder made just now reaches t3tui through the project stream,
-			// and a thread can only be started in a project t3tui has heard of.
-			await new Promise<void>((resolve, reject) => {
-				if (env.projects.has(projectId)) return resolve();
-				const timer = setTimeout(() => {
-					listeners.delete(check);
-					reject(new Error(`T3 on ${env.label} made its No project folder but has not reported it yet; try again`));
-				}, 10_000);
-				const check = () => {
-					if (!env.projects.has(projectId)) return;
-					clearTimeout(timer);
-					listeners.delete(check);
-					resolve();
-				};
-				listeners.add(check);
-			});
-			return toProject(env, env.projects.get(projectId)!);
+			const env = readyEnv(machineId);
+			const {projectId} = await env.conn.call<{projectId: string}>('projects.ensureScratch', {});
+			return reportedProject(env, projectId, 'its No project folder');
 		},
+		// Every step runs through the chosen machine's T3, this machine's
+		// included, so a project is made the same way wherever it goes. T3's own
+		// projects.createNew would put it in ~/.t3/projects; yours live in ~/git.
 		createProject: async (p: NewProject) => {
-			if (p.machineId !== local.id) throw new Error('New projects can only be created on this machine until the other machines are connected');
-			// T3's own projects.createNew puts projects in ~/.t3/projects; yours live in ~/git.
-			const workspaceRoot = join(GIT_ROOT, p.name);
-			if (existsSync(workspaceRoot)) throw new Error(`${workspaceRoot.replace(homedir(), '~')} already exists`);
-			mkdirSync(workspaceRoot, {recursive: true});
-			await run('git', ['init', '-q', '-b', 'master', workspaceRoot]);
+			const env = readyEnv(p.machineId);
+			const {conn} = env;
+			const shown = `~/git/${p.name}`;
+			const {parentPath: home} = await conn.call<{parentPath: string}>('filesystem.browse', {partialPath: '~/'});
+			const workspaceRoot = posix.join(home, 'git', p.name);
+			const {entries} = await conn.call<{entries: unknown[]}>('filesystem.getMetadata', {paths: [workspaceRoot]});
+			if (entries[0] !== null) throw new Error(`${shown} already exists on ${env.label}`);
 			const projectId = randomUUID();
-			await conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: p.name, workspaceRoot});
-			if (p.privateRepo) await run('gh', ['repo', 'create', p.name, '--private', '--source', workspaceRoot, '--remote', 'origin']);
-			return {id: projectId, machineId: local.id, machineName: local.label, name: p.name, path: workspaceRoot.replace(homedir(), '~'), root: workspaceRoot, repo: null, lastUsedAt: Date.now(), scratch: false};
+			await conn.call('projects.mutate', {type: 'project.create', commandId: randomUUID(), projectId, title: p.name, workspaceRoot, createWorkspaceRootIfMissing: true});
+			// T3's git init starts on the machine's default branch, and projects are on master.
+			await conn.call('vcs.init', {cwd: workspaceRoot});
+			const {refName} = await conn.call<{refName: string | null}>('vcs.refreshStatus', {cwd: workspaceRoot});
+			if (refName !== 'master') throw new Error(`git on ${env.label} started ${shown} on ${refName ?? 'no branch'} instead of master; run \`git config --global init.defaultBranch master\` there and rename the branch with \`git branch -m master\``);
+			// A worktree needs a commit to start from, and T3 won't make an empty one,
+			// so the first commit holds a README with the project's name.
+			await conn.call('projects.writeFile', {cwd: workspaceRoot, relativePath: 'README.md', contents: `# ${p.name}\n`});
+			const progress: {kind: string; result?: {commit: {status: string}}; message?: string}[] = [];
+			await conn.call('git.runStackedAction', {actionId: randomUUID(), cwd: workspaceRoot, action: 'commit', commitMessage: 'Initial commit', filePaths: ['README.md'], projectId}, values => progress.push(...(values as typeof progress)));
+			const finished = progress.find(e => e.kind === 'action_finished');
+			if (finished?.result?.commit.status !== 'created') throw new Error(`T3 on ${env.label} did not make the first commit in ${shown}: ${JSON.stringify(progress.at(-1) ?? 'no progress reported').slice(0, 300)}`);
+			// T3 makes the repo with that machine's GitHub login (from gh), adds it as
+			// origin and pushes master. It would pick the SSH address, which needs a key
+			// GitHub knows; HTTPS goes through gh's login, as `gh repo create` did.
+			if (p.privateRepo) await conn.call('sourceControl.publishRepository', {cwd: workspaceRoot, provider: 'github', repository: p.name, visibility: 'private', remoteName: 'origin', protocol: 'https'});
+			return reportedProject(env, projectId, shown);
 		},
 		// Each machine's server searches its own threads, so every connected one is asked.
 		search: async query => {

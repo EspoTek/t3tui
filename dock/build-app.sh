@@ -29,11 +29,14 @@ case "$MODE" in
 	release)
 		NAME=t3tui
 		BUNDLE_ID=local.t3tui.dock
+		ICON=t3tui.icns
 		APP="$ROOT/dist/t3tui.app"
 		;;
 	dev)
 		NAME='t3tui dev'
 		BUNDLE_ID=local.t3tui.dock.dev
+		# Amber with a DEV band, so it is told apart from t3tui.app in the Dock.
+		ICON=t3tui-dev.icns
 		APP="$HOME/Applications/t3tui dev.app"
 		[ -x "$ROOT/bin/t3tui" ] || { echo "build-app: $ROOT/bin/t3tui is missing" >&2; exit 1; }
 		[ -x "$ROOT/node_modules/.bin/tsx" ] || { echo "build-app: run npm install in $ROOT first" >&2; exit 1; }
@@ -48,7 +51,7 @@ ALACRITTY_VERSION=0.17.0
 ALACRITTY_SHA256=ad8d7de35fb38e43184776cac6dfee05ca325caa0b6639a06a55e54e4b026620
 DMG="$HOME/Library/Caches/t3tui/Alacritty-v$ALACRITTY_VERSION.dmg"
 
-[ -f "$DOCK/t3tui.icns" ] || { echo "build-app: dock/t3tui.icns is missing (run dock/make-icon.sh)" >&2; exit 1; }
+[ -f "$DOCK/$ICON" ] || { echo "build-app: dock/$ICON is missing (run dock/make-icon.sh $MODE)" >&2; exit 1; }
 
 if [ ! -f "$DMG" ]; then
 	echo "build-app: downloading Alacritty $ALACRITTY_VERSION"
@@ -69,7 +72,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SRC/MacOS/alacritty" "$APP/Contents/MacOS/alacritty"
 # Alacritty's terminfo entry, which tells programs what the window can draw.
 cp -R "$SRC/Resources/61" "$APP/Contents/Resources/61"
-cp "$DOCK/t3tui.icns" "$APP/Contents/Resources/t3tui.icns"
+cp "$DOCK/$ICON" "$APP/Contents/Resources/t3tui.icns"
 # The window's title is the app's name.
 sed "s/^title = \"t3tui\"\$/title = \"$NAME\"/" "$DOCK/alacritty.toml" > "$APP/Contents/Resources/t3tui.toml"
 grep -q "^title = \"$NAME\"\$" "$APP/Contents/Resources/t3tui.toml" || { echo "build-app: dock/alacritty.toml has no title line to name the window with" >&2; exit 1; }

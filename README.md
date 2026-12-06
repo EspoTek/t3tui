@@ -47,7 +47,7 @@ In a checkout, `npm install` and then `npm start` (or `bin/t3tui`) run the sourc
 dock/build-app.sh dev
 ```
 
-That makes `~/Applications/t3tui dev.app`, which runs the checkout's source directly in a window of its own, with the app's `⌘` shortcuts, so an edit shows the next time you open it. It is named "t3tui dev" and has its own bundle id, so it runs beside the installed `t3tui.app` and never replaces it. A build run from source has no commit baked in, so it never updates itself: `/update` there says `Self-update is disabled in dev builds`, and `t3tui --version` prints `dev build`.
+That makes `~/Applications/t3tui dev.app`, which runs the checkout's source directly in a window of its own, with the app's `⌘` shortcuts, so an edit shows the next time you open it. It is named "t3tui dev", has its own bundle id and its own icon (the tapir on amber with a DEV band), so it runs beside the installed `t3tui.app`, never replaces it, and is easy to tell apart in the Dock. A build run from source has no commit baked in, so it never updates itself: `/update` there says `Self-update is disabled in dev builds`, and `t3tui --version` prints `dev build`.
 
 `dock/build-app.sh release` builds the release app and its zip into `dist/`, as CI does, and `scripts/build-linux.sh` builds the Linux tarball there.
 

@@ -206,7 +206,11 @@ export type RepoScan = {state: 'done'; repos: FoundRepo[]} | {state: 'error'; me
 export type CloneProgress = {repository: string; stage: string | null; percent: number | null};
 
 // A new thread is created by its first message, so nothing empty is left behind.
-export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string};
+export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string; images: PastedImage[]};
+
+// An image pasted into the input with Ctrl+V. Its label stands in for it in
+// the text (see editor.ts), and the image goes with the message as an attachment.
+export type PastedImage = {label: string; name: string; mimeType: string; data: Buffer};
 
 // A slash command the thread's agent offers itself (its built-ins and skills),
 // as T3 reports them. t3tui sends these to the agent as the message text.
@@ -246,8 +250,9 @@ export type Backend = {
 	subscribe: (onChange: () => void) => () => void;
 	openThread: (threadId: string) => void;
 	// Shows at once: in the conversation, or in the thread's queue while a turn
-	// is running. Rejects if T3 refuses it, and the message is taken back out.
-	send: (threadId: string, text: string) => Promise<void>;
+	// is running, with the images pasted into it attached. Rejects if T3
+	// refuses it, and the message is taken back out.
+	send: (threadId: string, text: string, images: PastedImage[]) => Promise<void>;
 	// Takes every queued message back out of T3's queue, so none of them is sent.
 	cancelQueued: (threadId: string) => Promise<void>;
 	// Each request is answered the way T3's own client answers it. `feedback`

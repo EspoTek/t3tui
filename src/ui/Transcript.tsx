@@ -8,11 +8,11 @@ import {outputKey, type Msg, type OutputRef, type Thread, type ToolOutput} from 
 import {assetLink} from './links.ts';
 import {useTick} from './keys.tsx';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
-import {markdownRows, wrapMarked} from './markdown.tsx';
-import {columnsOf, highlighted, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
+import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
+import {columnsOf, highlighted, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {keywordColours} from './keywords.ts';
 import {expandRowTabs, expandTabs, type Row, type Span} from './rows.ts';
-import {shortPath, trunc, wrapText} from './ui.tsx';
+import {shortPath, trunc} from './ui.tsx';
 
 // The conversation, drawn the way Claude Code 2.1 draws it. The whole thread
 // is laid out as a flat list of one-line rows (see rows.ts), and only the rows
@@ -60,6 +60,11 @@ const bulleted = (color: string | undefined, rows: Row[]): Row[] =>
 
 // "  ⎿  first line", then the rest indented under it.
 const result = (lines: Row[]): Row[] => lines.map((l, i) => [{text: i === 0 ? `  ${g.result}  ` : '     ', color: c.muted, chrome: true}, ...l]);
+
+// Plain text wrapped to a width in one look, each row marked with how it was
+// broken, so a selection copies the rows as the one line they were and a
+// triple-click takes all of them (see selection.ts).
+const plainRows = (text: string, width: number, style: Omit<Span, 'text'> = {}): Row[] => wrapMarked(text, [], width).map(l => wrapping([{...style, text: l.text}], l.wrap));
 
 // ---------------------------------------------------------------- tools
 
@@ -214,24 +219,24 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 		case 'diff':
 			return diffRows(m, width, expanded);
 		case 'error':
-			return [[], ...bulleted(c.err, wrapText(m.text, width - 2).map(l => [{text: l, color: c.err}]))];
+			return [[], ...bulleted(c.err, plainRows(m.text, width - 2, {color: c.err}))];
 		case 'interrupted':
 			// Straight under the call it stopped.
 			return result([[{text: copy.interrupted, color: c.err}]]);
 		case 'turn':
-			return [[], ...wrapText(`${g.done} ${copy.turn(verbFor(m.id.replace(/^turn-/, ''))[1], duration(m.seconds), doneAt(m.at))}`, width).map(l => [{text: l, color: c.muted}])];
+			return [[], ...plainRows(`${g.done} ${copy.turn(verbFor(m.id.replace(/^turn-/, ''))[1], duration(m.seconds), doneAt(m.at))}`, width, {color: c.muted})];
 		case 'event':
 			return [
 				[],
 				...bulleted(
 					TONE[m.tone],
-					wrapText(m.title, width - 2).map(l => [{text: l, color: m.tone === 'muted' ? c.muted : undefined}]),
+					plainRows(m.title, width - 2, {color: m.tone === 'muted' ? c.muted : undefined}),
 				),
-				...result(m.lines.flatMap(l => wrapText(l, width - 5)).map(l => [{text: l, color: c.muted}])),
+				...result(m.lines.flatMap(l => plainRows(l, width - 5, {color: c.muted}))),
 			];
 		case 'thinking':
 			// Only drawn with tool output expanded (see transcriptRows).
-			return [[], [{text: `∴ ${copy.items.thinking}`, color: c.muted, italic: true}], ...wrapText(m.text, width - 2).map(l => [{text: `  ${l}`, color: c.muted, italic: true}])];
+			return [[], [{text: `∴ ${copy.items.thinking}`, color: c.muted, italic: true}], ...plainRows(m.text, width - 2, {color: c.muted, italic: true}).map((r): Row => [{text: '  ', chrome: true}, ...r])];
 		case 'plan':
 			return [[], ...bulleted(c.plan, [[{text: copy.items.plan, bold: true}]]), ...boxed(markdownRows(m.markdown, Math.max(4, width - 6)), width, c.plan)];
 		case 'todo': {
@@ -241,12 +246,12 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 				...bulleted(c.bullet, [[{text: copy.items.tasks(done, m.steps.length), bold: true}]]),
 				...result([
 					...m.steps.flatMap(s =>
-						wrapText(s.text, width - 7).map((l, i): Row => [
+						plainRows(s.text, width - 7, {color: s.status === 'completed' ? c.muted : undefined, bold: s.status === 'running'}).map((r, i): Row => [
 							{text: i === 0 ? `${TODO_GLYPH[s.status]} ` : '  ', color: s.status === 'completed' ? c.ok : s.status === 'running' ? c.accent : c.muted, chrome: true},
-							{text: l, color: s.status === 'completed' ? c.muted : undefined, bold: s.status === 'running'},
+							...r,
 						]),
 					),
-					...(m.explanation.trim() ? wrapText(m.explanation, width - 5).map((l): Row => [{text: l, color: c.muted}]) : []),
+					...(m.explanation.trim() ? plainRows(m.explanation, width - 5, {color: c.muted}) : []),
 				]),
 			];
 		}
@@ -470,6 +475,7 @@ export const Transcript = ({
 	linkAt,
 	pane,
 	selected,
+	scrollBy,
 	children,
 }: {
 	thread: Thread;
@@ -483,9 +489,11 @@ export const Transcript = ({
 	onReadOutputs: (refs: OutputRef[]) => void;
 	linkAt: {current: LinkAt};
 	// For selecting text with the mouse (see selection.ts): the view fills in
-	// `pane`, and draws `selected`, which counts rows from the conversation's first.
+	// `pane`, and draws `selected`, which counts rows from the conversation's
+	// first. `scrollBy` moves the conversation, for a drag held past its edge.
 	pane: {current: PaneHandle | null};
 	selected: Range | null;
+	scrollBy: (rows: number) => void;
 	children?: ReactNode;
 }) => {
 	const day = new Date().toDateString();
@@ -526,11 +534,11 @@ export const Transcript = ({
 	usePane(pane, {
 		rect: () => screenRect(view.current!),
 		top: () => top,
-		text: range =>
-			textOf(range, r => {
-				const row = rows[r];
-				return row && {parts: row.map(s => ({text: s.text, chrome: s.chrome})), join: row.at(-1)?.wrap ?? null};
-			}),
+		line: r => {
+			const row = rows[r];
+			return row && {parts: row.map(s => ({text: s.text, chrome: s.chrome})), join: row.at(-1)?.wrap ?? null};
+		},
+		scroll: scrollBy,
 	});
 	linkAt.current = (column, row) => {
 		let at = 0;
@@ -545,7 +553,7 @@ export const Transcript = ({
 			<Box ref={view} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
 				{shown.map((row, i) => {
 					const columns = columnsOf(selected, top + i);
-					return <RowView key={top + i} row={columns ? highlighted(row, columns) : row} />;
+					return <RowView key={top + i} row={columns ? highlighted(row, columns, width) : row} />;
 				})}
 			</Box>
 			{children ? (

@@ -397,6 +397,39 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	eq('paste with CR and CRLF counts lines after normalising', crlf.s.value, '[Pasted text #1 +2 lines]');
 }
 
+// --- Pasted images -------------------------------------------------------------
+{
+	ed.pastedImages.clear();
+	const png = {mimeType: 'image/png', data: Buffer.from('png')};
+	const one = ed.keepImage(png);
+	eq('an image is kept under its label, with a file name', [one.label, one.name], ['[Image #1]', 'image-1.png']);
+	eq('a JPEG is named .jpg', ed.keepImage({mimeType: 'image/jpeg', data: Buffer.from('jpg')}).name, 'image-2.jpg');
+	const e = new Ed('look ‸here');
+	e.s = ed.attachImage(e.s, one);
+	eq('the label goes in at the cursor, with a space after it', e.marked, 'look [Image #1] ‸here');
+	const w = new Ed('in‸');
+	w.s = ed.attachImage(w.s, one);
+	eq('and a space before it when it would run into a word', w.marked, 'in [Image #1] ‸');
+	eq('the label is drawn as a placeholder', ed.pasteRanges(e.s.value, e.s.pastes), [[5, 15]]);
+	eq('it is sent as written', ed.text(e.s), 'look [Image #1] here');
+	e.key(K.bs);
+	e.key(K.bs);
+	eq('backspace after the label removes all of it', e.marked, 'look ‸here');
+	e.key(K.ctrl('z'));
+	eq('undo brings the label back whole', e.s.value, 'look [Image #1]here');
+	const three = ed.keepImage(png);
+	eq('labels never repeat', three.label, '[Image #3]');
+	eq('a text carries the images whose labels are in it, in order', ed.imagesIn(`${three.label} then ${one.label} and ${one.label}`).map(i => i.label), ['[Image #3]', '[Image #1]']);
+	eq('a label that was never pasted carries nothing', ed.imagesIn('[Image #9]'), []);
+	eq('[Image #1] is not found inside [Image #10]', ed.imagesIn('[Image #10]').length, 0);
+	const sub = new Ed('');
+	sub.s = ed.attachImage(sub.s, one);
+	sub.type('what is this?');
+	eq('submit sends the label in the text', sub.key(K.enter), {type: 'submit', text: '[Image #1] what is this?'});
+	eq('a label set into the input by hand is drawn too', ed.pasteRanges(ed.setValue(sub.s, 'x [Image #3]').value, new Map()), [[2, 12]]);
+	ed.pastedImages.clear();
+}
+
 // --- Undo --------------------------------------------------------------------
 {
 	const e = new Ed('');

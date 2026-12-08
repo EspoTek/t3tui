@@ -40,6 +40,40 @@ export const c = {
 	highlight: '#ffc107',
 } as const;
 
+// Terminal.app's 16 colours, by the names Ink knows them by. The t3tui app's
+// Alacritty carries the same palette (dock/alacritty.toml).
+const PALETTE: Record<string, string> = {
+	black: '#000000',
+	red: '#c23621',
+	green: '#25bc24',
+	yellow: '#adad27',
+	blue: '#492ee1',
+	magenta: '#d338d3',
+	cyan: '#33bbc8',
+	white: '#cbcccd',
+	gray: '#818383',
+	redBright: '#fc391f',
+	greenBright: '#31e722',
+	yellowBright: '#eaec23',
+	blueBright: '#5833ff',
+	magentaBright: '#f935f8',
+	cyanBright: '#14f0f0',
+	whiteBright: '#e9ebeb',
+};
+
+// Selected text is drawn as Terminal.app draws it: the text keeps its colour,
+// and the selection colour of the Homebrew profile (read from Terminal's
+// preferences: this blue at 65% opacity) is laid over whatever is behind it,
+// the window's black where nothing else is.
+const SELECTION = {rgb: [12, 46, 238], alpha: 0.65};
+const hexRgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+export const selectionOver = (background: string | undefined): string => {
+	const hex = background === undefined ? '#000000' : background.startsWith('#') ? background : PALETTE[background];
+	if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) throw new Error(`selectionOver: no colour for background ${background}`);
+	const under = hexRgb(hex);
+	return '#' + SELECTION.rgb.map((v, i) => Math.round(v * SELECTION.alpha + under[i]! * (1 - SELECTION.alpha)).toString(16).padStart(2, '0')).join('');
+};
+
 // The statusline script's hash palette: a stable colour per session/worktree.
 export const hashPalette = [
 	39, 45, 51, 75, 81, 111, 117, 141, 147, 183, 203, 209, 215, 220, 226, 154, 120, 84, 48, 213, 207, 171,

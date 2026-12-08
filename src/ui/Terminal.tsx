@@ -6,10 +6,10 @@ import {copy} from './copy.ts';
 import {useBackend} from './backend.tsx';
 import type {Backend, TerminalKind, TerminalSession} from './model.ts';
 import {useKeys} from './keys.tsx';
-import {xterm256} from './theme.ts';
+import {selectionOver, xterm256} from './theme.ts';
 import {MOD, trunc} from './ui.tsx';
 import {WHEEL_LINES} from './mouse.ts';
-import {columnsOf, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
+import {columnsOf, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 
 // A T3 terminal session for a thread, drawn through a headless terminal
 // emulator so full-screen programs and colours work. Sessions and their
@@ -96,7 +96,8 @@ const colourOf = (palette: boolean, rgb: boolean, value: number): string | undef
 type Run = {text: string; fg?: string; bg?: string; bold: boolean; dim: boolean; italic: boolean; underline: boolean; inverse: boolean};
 
 // `selected` is the columns of the row that are selected, if any; they are
-// drawn inverse, as the cursor is.
+// drawn in the selection colour (see selectionOver), but for a cell drawn in
+// reverse (the cursor), which stays as it is.
 const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null, selected: [number, number] | null): Run[] => {
 	const buf = emulator.buffer.active;
 	const line = buf.getLine(buf.viewportY + y);
@@ -106,15 +107,17 @@ const rowRuns = (emulator: xterm.Terminal, y: number, cursorX: number | null, se
 	for (let x = 0; x < emulator.cols; x++) {
 		line.getCell(x, cell);
 		if (cell.getWidth() === 0) continue;
+		const inverse = !!cell.isInverse() !== (x === cursorX);
+		const bg = colourOf(cell.isBgPalette(), cell.isBgRGB(), cell.getBgColor());
 		const run: Run = {
 			text: cell.getChars() || ' ',
 			fg: colourOf(cell.isFgPalette(), cell.isFgRGB(), cell.getFgColor()),
-			bg: colourOf(cell.isBgPalette(), cell.isBgRGB(), cell.getBgColor()),
+			bg: selected && x >= selected[0] && x < selected[1] && !inverse ? selectionOver(bg) : bg,
 			bold: !!cell.isBold(),
 			dim: !!cell.isDim(),
 			italic: !!cell.isItalic(),
 			underline: !!cell.isUnderline(),
-			inverse: (!!cell.isInverse() !== (x === cursorX)) !== (!!selected && x >= selected[0] && x < selected[1]),
+			inverse,
 		};
 		const last = runs.at(-1);
 		if (last && last.fg === run.fg && last.bg === run.bg && last.bold === run.bold && last.dim === run.dim && last.italic === run.italic && last.underline === run.underline && last.inverse === run.inverse) {
@@ -170,9 +173,10 @@ export const TerminalPane = ({
 	// anything it doesn't use is passed to the shell.
 	onGlobal: (input: string, key: Key) => boolean;
 	// For selecting text with the mouse (see selection.ts): the pane fills in
-	// `pane`, and draws `selected`, which counts the rows on screen from the
-	// top one. `onChanged` runs when what is on screen changes (output, or the
-	// scrollback moving), after which a selection would be on other text.
+	// `pane`, and draws `selected`, which counts rows from the first line of
+	// the scrollback. `onChanged` runs when what is on screen changes (output,
+	// or the scrollback moving), after which the text a selection was on may
+	// have changed.
 	pane: {current: PaneHandle | null};
 	selected: Range | null;
 	onChanged: () => void;
@@ -198,16 +202,23 @@ export const TerminalPane = ({
 	}, [entry]);
 
 	const shell = useRef<DOMElement>(null);
+	// Rows are counted from the first line of the scrollback, so a selection
+	// stays on its text when the pane scrolls.
 	usePane(pane, {
 		rect: () => screenRect(shell.current!),
-		top: () => 0,
-		text: range =>
-			textOf(range, y => {
-				const buf = entry.emulator.buffer.active;
-				const line = buf.getLine(buf.viewportY + y);
-				// A line the shell wrapped carries on in the next one with nothing between.
-				return line && {parts: [{text: line.translateToString(false)}], join: buf.getLine(buf.viewportY + y + 1)?.isWrapped ? '' : null};
-			}),
+		top: () => entry.emulator.buffer.active.viewportY,
+		line: y => {
+			const buf = entry.emulator.buffer.active;
+			const line = y < 0 ? undefined : buf.getLine(y);
+			// A line the shell wrapped carries on in the next one with nothing between.
+			return line && {parts: [{text: line.translateToString(false)}], join: buf.getLine(y + 1)?.isWrapped ? '' : null};
+		},
+		// Only a screen with scrollback scrolls; a full-screen program's has none.
+		scroll: rows => {
+			if (entry.emulator.buffer.active.type === 'alternate') return;
+			entry.emulator.scrollLines(rows);
+			redraw();
+		},
 	});
 
 	useEffect(() => {
@@ -259,7 +270,7 @@ export const TerminalPane = ({
 				<Box ref={shell} flexDirection="column" flexShrink={0}>
 					{Array.from({length: rows}, (_, y) => (
 						<Text key={y} wrap="truncate-end">
-							{rowRuns(entry.emulator, y, y === cursorRow ? buf.cursorX : null, columnsOf(selected, y)).map((r, i) => (
+							{rowRuns(entry.emulator, y, y === cursorRow ? buf.cursorX : null, columnsOf(selected, buf.viewportY + y)).map((r, i) => (
 								<Text key={i} color={r.fg} backgroundColor={r.bg} bold={r.bold} dimColor={r.dim} italic={r.italic} underline={r.underline} inverse={r.inverse}>
 									{r.text}
 								</Text>

@@ -9,9 +9,13 @@
 //        paste:<text, _ for space, | for a new line>  (a bracketed paste)
 //        exited:<ms>  (fail unless the program has quit within ms)
 //        wheel:<up|down>@<col>,<row>[*<count>]  (SGR mouse wheel reports, cells from 1)
-//        click:<col>,<row>  (a left-button press and release, cells from 1)
+//        click:<col>,<row>[*<count>]  (a left-button press and release, cells from 1;
+//                                      a count of 2 or 3 is a double or triple click)
 //        drag:<col>,<row>-<col>,<row>  (press on the first cell, move to the second with
 //                                      the button held, release there)
+//        press:<col>,<row>  move:<col>,<row>  release:<col>,<row>  (the three parts of a
+//                                      drag on their own, so one can be held while waiting)
+//        Any mouse step may start with shift+ or alt+ (the modifier held throughout).
 // Options: --profile homebrew|basic  Terminal.app profile colours (default homebrew)
 // Keys:  ctrl+<letter> meta+<letter> cmd+<letter> cmd+shift+<letter> (cmd is the
 //        "super" modifier the t3tui app sends) esc enter tab backspace delete
@@ -254,23 +258,36 @@ try {
 				await sleep(15);
 			}
 			await sleep(150);
-		} else if (kind === 'click') {
-			const m = /^(\d+),(\d+)$/.exec(arg);
-			if (!m) throw new Error(`shoot: bad click step "${step}" (want click:col,row)`);
-			send(`\x1b[<0;${m[1]};${m[2]}M`);
-			send(`\x1b[<0;${m[1]};${m[2]}m`);
-			await sleep(150);
-		} else if (kind === 'drag') {
-			const m = /^(\d+),(\d+)-(\d+),(\d+)$/.exec(arg);
-			if (!m) throw new Error(`shoot: bad drag step "${step}" (want drag:col,row-col,row)`);
-			const [x0, y0, x1, y1] = m.slice(1).map(Number) as [number, number, number, number];
-			send(`\x1b[<0;${x0};${y0}M`);
-			// Movement with the button held is reported as button 32, a few cells at a time.
-			for (let i = 1; i <= 4; i++) {
-				send(`\x1b[<32;${Math.round(x0 + ((x1 - x0) * i) / 4)};${Math.round(y0 + ((y1 - y0) * i) / 4)}M`);
-				await sleep(30);
+		} else if (kind === 'click' || kind === 'drag' || kind === 'press' || kind === 'move' || kind === 'release') {
+			// Shift and Meta (⌥) add 4 and 8 to the button number.
+			const mods = /^((?:shift\+|alt\+)*)(.*)$/.exec(arg)!;
+			const b = (mods[1]!.includes('shift+') ? 4 : 0) + (mods[1]!.includes('alt+') ? 8 : 0);
+			const cells = mods[2]!;
+			if (kind === 'drag') {
+				const m = /^(\d+),(\d+)-(\d+),(\d+)$/.exec(cells);
+				if (!m) throw new Error(`shoot: bad drag step "${step}" (want drag:col,row-col,row)`);
+				const [x0, y0, x1, y1] = m.slice(1).map(Number) as [number, number, number, number];
+				send(`\x1b[<${b};${x0};${y0}M`);
+				// Movement with the button held is reported as button 32, a few cells at a time.
+				for (let i = 1; i <= 4; i++) {
+					send(`\x1b[<${32 + b};${Math.round(x0 + ((x1 - x0) * i) / 4)};${Math.round(y0 + ((y1 - y0) * i) / 4)}M`);
+					await sleep(30);
+				}
+				send(`\x1b[<${b};${x1};${y1}m`);
+			} else {
+				const m = /^(\d+),(\d+)(?:\*(\d+))?$/.exec(cells);
+				if (!m || (m[3] && kind !== 'click')) throw new Error(`shoot: bad ${kind} step "${step}" (want ${kind}:col,row${kind === 'click' ? '[*count]' : ''})`);
+				const [x, y] = [m[1], m[2]];
+				if (kind === 'press') send(`\x1b[<${b};${x};${y}M`);
+				else if (kind === 'move') send(`\x1b[<${32 + b};${x};${y}M`);
+				else if (kind === 'release') send(`\x1b[<${b};${x};${y}m`);
+				else
+					for (let i = 0; i < Number(m[3] ?? 1); i++) {
+						send(`\x1b[<${b};${x};${y}M`);
+						send(`\x1b[<${b};${x};${y}m`);
+						await sleep(60);
+					}
 			}
-			send(`\x1b[<0;${x1};${y1}m`);
 			await sleep(150);
 		} else if (kind === 'snap') await snap(arg);
 		else throw new Error(`shoot: unknown step "${step}"`);

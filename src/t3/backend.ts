@@ -33,6 +33,7 @@ import type {
 	ModelChoice,
 	Msg,
 	NewProject,
+	PastedImage,
 	PendingRequest,
 	Project,
 	Provider,
@@ -1626,9 +1627,24 @@ export const createT3Backend = (): Backend => {
 		return {state: 'ok', lines: full.text === null ? [] : full.text.replace(/\n+$/, '').split('\n'), images: full.images};
 	};
 
-	// Sends a message as typed in the thread, with `extra` fields for T3 (such
-	// as the plan it carries out).
-	const sendMessage = (threadId: string, text: string, extra: Record<string, unknown>): Promise<void> => {
+	// Pasted images go up before the message that carries them, the way T3's
+	// own client sends them: T3 gives each one an address to post it to, and
+	// the message names the attachment T3 made of it.
+	const uploadImages = (env: Env, images: PastedImage[]) =>
+		Promise.all(
+			images.map(async image => {
+				if (!env.conn || !env.origin) throw new Error(`${env.label} is not connected, so ${image.label} can't be sent to it`);
+				const sizeBytes = image.data.length;
+				const {attachmentId, relativeUrl} = await env.conn.call<{attachmentId: string; relativeUrl: string}>('attachments.createUploadUrl', {type: 'image', name: image.name, mimeType: image.mimeType, sizeBytes});
+				const res = await fetch(`${env.origin()}${relativeUrl}`, {method: 'POST', headers: {'content-type': image.mimeType}, body: new Uint8Array(image.data)});
+				if (!res.ok) throw new Error(`${env.label} refused ${image.label} (HTTP ${res.status}: ${(await res.text()).trim().slice(0, 200)})`);
+				return {type: 'image', id: attachmentId, name: image.name, mimeType: image.mimeType, sizeBytes};
+			}),
+		);
+
+	// Sends a message as typed in the thread, with its pasted images and
+	// `extra` fields for T3 (such as the plan it carries out).
+	const sendMessage = (threadId: string, text: string, images: PastedImage[], extra: Record<string, unknown>): Promise<void> => {
 		const t = shellThread(threadId);
 		const env = envOfThread(threadId);
 		const messageId = randomUUID();
@@ -1636,6 +1652,7 @@ export const createT3Backend = (): Backend => {
 		const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
 		const sent = (async () => {
 			await unshelve(threadId);
+			const attachments = await uploadImages(env, images);
 			await dispatch(env, {
 				type: 'message.dispatch',
 				createdBy: 'user',
@@ -1643,7 +1660,7 @@ export const createT3Backend = (): Backend => {
 				threadId,
 				messageId,
 				text,
-				attachments: [],
+				attachments,
 				dispatchMode: queued ? {type: 'queue_after_active'} : {type: 'start_immediately'},
 				...extra,
 			});
@@ -1709,7 +1726,7 @@ export const createT3Backend = (): Backend => {
 				}
 			});
 		},
-		send: (threadId, text) => sendMessage(threadId, text, {}),
+		send: (threadId, text, images) => sendMessage(threadId, text, images, {}),
 		implementPlan: request =>
 			answering(request, async () => {
 				const env = envOfThread(request.threadId);
@@ -1717,7 +1734,7 @@ export const createT3Backend = (): Backend => {
 				// Out of plan mode, keeping the permission mode the thread had.
 				if (t.interactionMode === 'plan') await expect(request.threadId, {mode: t.runtimeMode}, () => dispatch(env, {type: 'thread.interaction-mode.set', threadId: request.threadId, interactionMode: 'default'}));
 				// The plan goes with the message, which T3 records as carrying it out.
-				await sendMessage(request.threadId, PLAN_IMPLEMENTATION_PREFIX + request.markdown, {sourcePlanRef: {threadId: request.threadId, planId: request.planId}});
+				await sendMessage(request.threadId, PLAN_IMPLEMENTATION_PREFIX + request.markdown, [], {sourcePlanRef: {threadId: request.threadId, planId: request.planId}});
 			}),
 		readOutputs: refs => {
 			for (const ref of refs) {
@@ -1951,9 +1968,13 @@ export const createT3Backend = (): Backend => {
 			if (!env?.conn) throw new Error('That project is on a machine that is not connected');
 			const project = env.projects.get(t.projectId)!;
 			const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
+			const attachments = await uploadImages(env, t.images);
 			const result = await env.conn.call<{threadId: string}>('orchestration.launchThread', {
 				commandId: randomUUID(),
 				creationSource: 'web',
+				// t3tui names the thread, as T3's own client does: T3 gives the
+				// uploaded images to the thread named at launch, and takes none without one.
+				threadId: randomUUID(),
 				projectId: t.projectId,
 				title: t.text.split('\n')[0]!.slice(0, 80),
 				generateTitle: true,
@@ -1961,7 +1982,7 @@ export const createT3Backend = (): Backend => {
 				runtimeMode: t.mode === 'plan' ? 'auto' : t.mode,
 				interactionMode: t.mode === 'plan' ? 'plan' : 'default',
 				workspaceStrategy: t.worktree && !scratch ? {type: 'worktree', baseRef: 'HEAD'} : {type: 'root'},
-				initialMessage: {messageId: randomUUID(), text: t.text, attachments: []},
+				initialMessage: {messageId: randomUUID(), text: t.text, attachments},
 			});
 			return result.threadId;
 		},

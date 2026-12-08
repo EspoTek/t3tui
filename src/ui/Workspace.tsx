@@ -13,8 +13,9 @@ import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
 import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
-import {ordered, type Cell, type PaneHandle} from './selection.ts';
-import {copyToClipboard} from './clipboard.ts';
+import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
+import {copyToClipboard, readClipboardImage} from './clipboard.ts';
+import {imagesIn, keepImage} from './editor.ts';
 import {EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, UsageDialog} from './dialogs.tsx';
 import {SearchScreen} from './Search.tsx';
 import {linkTarget, openOnThisMac} from './links.ts';
@@ -32,6 +33,12 @@ type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' 
 // in and left without sending wait in Needs attention as New Thread drafts.
 // The panes whose text can be selected with the mouse.
 type PaneName = 'conversation' | 'terminal' | 'composer';
+type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
+// The longest gap between the clicks of a double or triple click, the Mac's own default.
+const CLICK_MS = 500;
+// How often a drag held past a pane's edge scrolls it, a row each time for
+// every row the pointer is past the edge.
+const DRAG_SCROLL_MS = 50;
 // The first message of a new thread, drawn from the moment it is sent until
 // T3's own copy of the thread and its conversation has arrived.
 type Starting = {thread: Thread; messages: Msg[]};
@@ -88,14 +95,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => onWheel(w => wheel.current(w)), []);
 	const button = useRef<(b: Button) => void>(() => {});
 	useEffect(() => onButton(b => button.current(b)), []);
-	// Text selected with the mouse (see selection.ts): the pane the drag began
-	// in, the cell it began on and the cell it has reached. The panes fill in
-	// their handles as they draw.
-	const [selection, setSelection] = useState<{pane: PaneName; anchor: Cell; head: Cell} | null>(null);
+	// Text selected with the mouse (see selection.ts): the pane it is in, the
+	// cell it began on and the cell it has reached, what it goes by (characters,
+	// words or lines), whether it is a rectangle, and the text it covered when
+	// last set, so a change to that text can drop it. The panes fill in their
+	// handles as they draw.
+	const [selection, setSelection] = useState<Selected | null>(null);
 	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null)};
-	// The left button while it is down: where it went down, the pane and cell
-	// under it there, and whether it has moved since (a drag) or not (a click).
-	const held = useRef<{x: number; y: number; at: {pane: PaneName; cell: Cell} | null; dragged: boolean} | null>(null);
+	// The left button while it is down: where it went down, the selection it
+	// is making there (none for a press outside every pane), whether it has
+	// moved since (a drag) or not (a click), and where the pointer is now.
+	const held = useRef<{x: number; y: number; making: Omit<Selected, 'head' | 'text'> | null; dragged: boolean; pointer: {x: number; y: number}} | null>(null);
+	// The last press, for counting a double or triple click.
+	const lastPress = useRef({x: -1, y: -1, at: 0, count: 0});
+	// Scrolls a pane while a drag is held past its top or bottom.
+	const dragScroll = useRef<NodeJS.Timeout | null>(null);
 	// Finds the link under a cell of the conversation (see Transcript).
 	const linkAt = useRef<LinkAt>(() => null);
 	const [slashSel, setSlashSel] = useState(0);
@@ -609,7 +623,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			setCurrentId(null);
 			act(
 				backend
-					.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text})
+					.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text, images: imagesIn(text)})
 					.then(id => {
 						awaiting.current = id;
 						setCurrentId(id);
@@ -637,7 +651,26 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return showToast(copy.connection.starting);
 		}
 		setScroll(null);
-		act(backend.send(current.id, text).catch(refused(current.id, text)));
+		act(sendTo(current.id, text));
+	};
+	// A message goes with the images whose labels are in it. If T3 refuses it,
+	// the text goes back, and its labels still have their images.
+	const sendTo = (threadId: string, text: string) => backend.send(threadId, text, imagesIn(text)).catch(refused(threadId, text));
+
+	// Ctrl+V, as in Claude Code: the image on the clipboard goes in at the
+	// cursor as its label. Reading it takes a moment; if you have gone to
+	// another thread by then, it goes at the end of what you typed there.
+	const pasteImage = () => {
+		const into = place;
+		act(
+			readClipboardImage().then(found => {
+				if (!found) return composer.setNotice(copy.composer.noImage);
+				const image = keepImage(found);
+				if (placeNow.current === into) return composer.attachImage(image);
+				const there = typed.current.get(into) ?? '';
+				typed.current.set(into, `${there}${there && !/\s$/.test(there) ? ' ' : ''}${image.label} `);
+			}),
+		);
 	};
 
 	// ↑ on a queued message, as in Claude Code: every queued message comes out
@@ -765,11 +798,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				if (key.escape) escClosed.current = Date.now();
 				if (key.escape || input === '?') return;
 			}
-			// Esc with text selected only drops the selection.
-			if (key.escape && selection) {
-				escClosed.current = Date.now();
-				return setSelection(null);
-			}
 			// Claude Code's key for showing tool output in full.
 			if (isCtrl(input, key, 'o')) return toggleExpanded();
 			if (globalChord(input, key, !sidebarFocused && !!composer.value)) return;
@@ -802,6 +830,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					return composer.clear(false);
 				}
 				if (working && current) {
+					// So does an Esc that interrupts: T3 starts your queued message the
+					// moment the turn stops, and a second Esc in the same reach would
+					// stop that message's turn before the agent answered it (or, a
+					// moment earlier, pull the message back out of the queue).
+					escClosed.current = now;
 					showToast(copy.toasts.interrupted);
 					act(backend.interrupt(current.id));
 					return;
@@ -838,6 +871,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			// ↑ from the first line reaches for the queue before the history.
 			const up = (key.upArrow && !key.shift) || isCtrl(input, key, 'p');
 			if (up && queued.length && !composer.value.slice(0, composer.cursor).includes('\n')) return pullQueue();
+			if (isCtrl(input, key, 'v')) return pasteImage();
 			const r = composer.handle(input, key);
 			if (r.type === 'handled') setSlashSel(0);
 			if (r.type === 'submit') {
@@ -972,42 +1006,97 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		return null;
 	};
-	// Copies what a selection says, and says so. A selection of nothing but
-	// blank space copies nothing.
-	const copySelection = (s: {pane: PaneName; anchor: Cell; head: Cell}): boolean => {
-		const text = panes[s.pane].current?.text(ordered(s.anchor, s.head)) ?? '';
-		if (!text.trim()) return false;
-		act(copyToClipboard(text).then(() => showToast(copy.selection.copied(text.split('\n').length, text.length))));
-		return true;
+	// What a selection covers as its pane's rows are now, and the text there.
+	const rangeIn = (s: Omit<Selected, 'text'>) => {
+		const handle = panes[s.pane].current;
+		return handle && rangeOf(s.anchor, s.head, s.unit, s.block, handle.line);
 	};
-	// A press and release on one cell is a click, which opens a link. Moving
-	// with the button held is a drag, which selects text in the pane it began
-	// in and copies it when the button comes up.
+	const textIn = (s: Omit<Selected, 'text'>) => {
+		const handle = panes[s.pane].current;
+		const range = rangeIn(s);
+		return handle && range ? textOf(range, handle.line) : '';
+	};
+	const selectText = (s: Omit<Selected, 'text'>) => setSelection({...s, text: textIn(s)});
+	// ⌘C, as in Terminal.app: the selection is copied and stays. A selection of
+	// nothing but blank space copies nothing.
+	const copySelection = (s: Selected) => {
+		const text = textIn(s);
+		if (text.trim()) act(copyToClipboard(text));
+	};
+
+	// How many rows the pointer is past a pane's top (negative) or bottom. A
+	// terminal reports no pointer beyond its own window, so where a pane
+	// reaches the window's edge, its outermost row stands for beyond it.
+	const pastEdge = (handle: PaneHandle, y: number) => {
+		const r = handle.rect();
+		const first = r.y === 0 ? 1 : r.y;
+		const last = r.y + r.height === H ? r.y + r.height - 2 : r.y + r.height - 1;
+		return y < first ? y - first : y > last ? y - last : 0;
+	};
+	const stopDragScroll = () => {
+		if (dragScroll.current) clearInterval(dragScroll.current);
+		dragScroll.current = null;
+	};
+	useEffect(() => stopDragScroll, []);
+	// A drag held past the top or bottom of its pane scrolls it, faster the
+	// further past it is, and the selection follows, as in Terminal.app.
+	const dragScrollTick = () => {
+		const h = held.current;
+		const handle = h?.making && panes[h.making.pane].current;
+		const past = handle?.scroll ? pastEdge(handle, h!.pointer.y) : 0;
+		if (!h?.making || !h.dragged || !handle?.scroll || !past) return stopDragScroll();
+		handle.scroll(past);
+		selectText({...h.making, head: cellAt(h.pointer.x, h.pointer.y, h.making.pane)!.cell});
+	};
+	// A press drops the selection there was, and a double or triple click
+	// selects the word or line it is on at once; Shift-click carries the
+	// selection on to where it lands. Moving with the button held selects in
+	// the pane the press was in, by what the press selected: characters (or a
+	// rectangle with ⌥), words or lines. What is selected stays when the button
+	// comes up, for ⌘C. A press and release on one cell is a click, which opens
+	// the link there.
 	button.current = b => {
 		if (b.type === 'press') {
-			held.current = {x: b.x, y: b.y, at: cellAt(b.x, b.y), dragged: false};
-			return;
+			stopDragScroll();
+			const at = cellAt(b.x, b.y);
+			if (b.shift && selection && at?.pane === selection.pane) {
+				const making = {pane: selection.pane, anchor: selection.anchor, unit: selection.unit, block: selection.block};
+				held.current = {x: b.x, y: b.y, making, dragged: true, pointer: {x: b.x, y: b.y}};
+				return selectText({...making, head: at.cell});
+			}
+			const now = Date.now();
+			const last = lastPress.current;
+			const count = b.x === last.x && b.y === last.y && now - last.at <= CLICK_MS ? Math.min(3, last.count + 1) : 1;
+			lastPress.current = {x: b.x, y: b.y, at: now, count};
+			const unit: Unit = count === 1 ? 'char' : count === 2 ? 'word' : 'line';
+			const making = at && {pane: at.pane, anchor: at.cell, unit, block: b.alt && count === 1};
+			held.current = {x: b.x, y: b.y, making, dragged: count > 1, pointer: {x: b.x, y: b.y}};
+			return making && count > 1 ? selectText({...making, head: making.anchor}) : setSelection(null);
 		}
 		const h = held.current;
 		if (!h) return;
+		h.pointer = {x: b.x, y: b.y};
 		const moved = b.x !== h.x || b.y !== h.y;
 		if (b.type === 'drag') {
-			if (!h.at || (!moved && !h.dragged)) return;
+			if (!h.making || (!moved && !h.dragged)) return;
 			h.dragged = true;
-			setSelection({pane: h.at.pane, anchor: h.at.cell, head: cellAt(b.x, b.y, h.at.pane)!.cell});
+			selectText({...h.making, head: cellAt(b.x, b.y, h.making.pane)!.cell});
+			const handle = panes[h.making.pane].current;
+			if (!dragScroll.current && handle?.scroll && pastEdge(handle, b.y)) dragScroll.current = setInterval(dragScrollTick, DRAG_SCROLL_MS);
 			return;
 		}
 		held.current = null;
-		if (h.at && (h.dragged || moved)) {
-			const dragged = {pane: h.at.pane, anchor: h.at.cell, head: cellAt(b.x, b.y, h.at.pane)!.cell};
-			return setSelection(copySelection(dragged) ? dragged : null);
-		}
-		setSelection(null);
+		stopDragScroll();
+		if (h.making && (h.dragged || moved)) return selectText({...h.making, head: cellAt(b.x, b.y, h.making.pane)!.cell});
 		const column = b.x - (W - mainW);
 		const target = reading && column >= 0 ? linkAt.current(column, b.y) : null;
 		if (target && view) openLink(view, target);
 	};
-	const selectedIn = (pane: PaneName) => (selection?.pane === pane ? ordered(selection.anchor, selection.head) : null);
+	const selectedIn = (pane: PaneName) => (selection?.pane === pane ? rangeIn(selection) : null);
+	// Terminal.app drops a selection once the text under it changes: new
+	// output in the conversation or the terminal that lands where it was.
+	const selectionGone = (pane: PaneName) => setSelection(s => (s?.pane === pane && textIn(s) !== s.text ? null : s));
+	useEffect(() => selectionGone('conversation'), [messages]);
 
 	let body;
 	if (pseudo) {
@@ -1018,7 +1107,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (view) {
 		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')}>
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy}>
 				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
@@ -1171,7 +1260,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					}}
 					// T3 takes no feedback with this request: decline it, then send what you typed.
 					// The text goes to the thread on screen, as in T3, and back into the input if T3 refuses it.
-					onRedirect={text => act(backend.answerApproval(request, 'decline', null).then(() => backend.send(current.id, text).catch(refused(current.id, text))))}
+					onRedirect={text => act(backend.answerApproval(request, 'decline', null).then(() => sendTo(current.id, text)))}
 				/>
 			);
 		else if (request.kind === 'question')
@@ -1375,7 +1464,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						onGlobal={(input, key) => globalChord(input, key, true)}
 						pane={panes.terminal}
 						selected={selectedIn('terminal')}
-						onChanged={() => setSelection(s => (s?.pane === 'terminal' ? null : s))}
+						onChanged={() => selectionGone('terminal')}
 					/>
 				) : null}
 				{help ? (

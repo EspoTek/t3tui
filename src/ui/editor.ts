@@ -1,13 +1,14 @@
 import type {Key} from 'ink';
 import stringWidth from 'string-width';
 import {copy} from './copy.ts';
+import type {PastedImage} from './model.ts';
 
 // The composer's editing logic as pure functions: a state goes in and a new
 // state comes out, so every rule can be tested without React or a terminal.
-// The one piece of shared state is the kill ring, which all composers in the
-// process use, as in a shell. Nothing here touches the disk: what you type and
-// don't send stays in memory (prompts can hold secrets), and what you send is
-// saved by history.ts.
+// The shared state is the kill ring, which all composers in the process use,
+// as in a shell, and the pasted images (see pastedImages). Nothing here
+// touches the disk: what you type and don't send stays in memory (prompts can
+// hold secrets), and what you send is saved by history.ts.
 
 export type ComposerResult = {type: 'submit'; text: string} | {type: 'handled'} | {type: 'unhandled'};
 
@@ -205,10 +206,37 @@ export const expand = (value: string, pastes: Pastes) => {
 
 export const text = (s: EditorState) => expand(s.value, s.pastes);
 
-// [start, end) of every paste placeholder in the value, for drawing.
+// Images pasted with Ctrl+V, by the label that stands in for each one in the
+// text. Unlike a long paste, a label is not swapped back for anything: it is
+// sent as typed, so the message can refer to its images by number, and each
+// image goes with it as an attachment. One store serves every composer in the
+// process, so a label keeps its image wherever the text goes: into another
+// thread's draft and back, into the history, or out of T3's queue and into
+// the input again. Numbers never repeat, so no two images share a label.
+// Exported so tests can inspect and reset it.
+export const pastedImages = new Map<string, PastedImage>();
+
+// Keeps an image and gives it its label.
+export const keepImage = (image: {mimeType: string; data: Buffer}): PastedImage => {
+	const n = pastedImages.size + 1;
+	const label = copy.composer.image(n);
+	const kept = {label, name: `image-${n}.${image.mimeType === 'image/jpeg' ? 'jpg' : image.mimeType.slice('image/'.length)}`, mimeType: image.mimeType, data: image.data};
+	pastedImages.set(label, kept);
+	return kept;
+};
+
+// The images a text carries: one for each label in it, in the order they
+// first appear.
+export const imagesIn = (t: string): PastedImage[] =>
+	[...pastedImages.values()].filter(image => t.includes(image.label)).sort((a, b) => t.indexOf(a.label) - t.indexOf(b.label));
+
+// Every label that stands in for something: the long pastes and the images.
+const labels = (pastes: Pastes) => [...pastes.keys(), ...pastedImages.keys()];
+
+// [start, end) of every placeholder in the value, for drawing.
 export const pasteRanges = (value: string, pastes: Pastes) => {
 	const ranges: [number, number][] = [];
-	for (const label of pastes.keys()) {
+	for (const label of labels(pastes)) {
 		for (let i = value.indexOf(label); i !== -1; i = value.indexOf(label, i + label.length)) ranges.push([i, i + label.length]);
 	}
 	return ranges.sort((a, b) => a[0] - b[0]);
@@ -259,9 +287,11 @@ const kill = (s: EditorState, from: number, to: number, append: boolean) => {
 	return remove(s, from, to);
 };
 
+// A placeholder goes in one press. An image stays in the store, so undo can
+// bring its label back with it.
 const backspace = (s: EditorState) => {
 	const before = s.value.slice(0, s.cursor);
-	for (const label of s.pastes.keys()) {
+	for (const label of labels(s.pastes)) {
 		if (!before.endsWith(label)) continue;
 		const value = before.slice(0, -label.length) + s.value.slice(s.cursor);
 		const pastes = new Map(s.pastes);
@@ -302,6 +332,15 @@ export const paste = (s: EditorState, raw: string): EditorState => {
 	const n = s.pasteCount + 1;
 	const label = copy.composer.pasted(n, lines);
 	return {...insert(base, label, {pastes: new Map(s.pastes).set(label, t)}), pasteCount: n};
+};
+
+// Puts a kept image's label in at the cursor, with a space after it, as
+// Claude Code does, so you can type straight on, and one before it when it
+// would otherwise run into a word.
+export const attachImage = (s: EditorState, image: PastedImage): EditorState => {
+	const before = s.value[s.cursor - 1];
+	const gap = before === undefined || /\s/.test(before) ? '' : ' ';
+	return insert({...s, typedAt: null, killRun: false, yank: null}, `${gap}${image.label} `);
 };
 
 // Puts a text in the input in place of what is there. `keepCurrent` is for

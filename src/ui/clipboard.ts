@@ -1,4 +1,7 @@
 import {execFile} from 'node:child_process';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 // Puts text on the clipboard of the machine you are sitting at. Run on this
 // Mac, that is pbcopy. Over SSH t3tui runs on another machine, whose clipboard
@@ -19,4 +22,76 @@ export const copyToClipboard = (text: string): Promise<void> => {
 		const child = execFile(COPY, [], (err, _stdout, stderr) => (err ? reject(new Error(`Couldn't copy: ${(stderr || err.message).trim().split('\n')[0]}`)) : resolve()));
 		child.stdin!.end(text);
 	});
+};
+
+// Runs a program and resolves to what it printed, or rejects with the first
+// line of what it said went wrong.
+const run = (program: string, args: string[]): Promise<string> =>
+	new Promise((resolve, reject) =>
+		execFile(program, args, (err, stdout, stderr) => (err ? reject(new Error(`${program} failed: ${(stderr || err.message).trim().split('\n')[0]}`)) : resolve(stdout))),
+	);
+
+// Writes the image on a Mac pasteboard to a file and prints its MIME type, or
+// prints nothing when there is no image T3 takes. A file copied in Finder
+// counts as its contents when it is a PNG, JPEG, GIF or WebP; Finder also puts
+// the file's icon on the clipboard, which is never what you meant. Other
+// images (a screenshot, an image copied in a browser or Preview) come as PNG,
+// or as TIFF, which is turned into PNG.
+const READ_IMAGE = `
+ObjC.import('AppKit');
+function run(argv) {
+	const out = argv[0];
+	const pb = argv[1] ? $.NSPasteboard.pasteboardWithName(argv[1]) : $.NSPasteboard.generalPasteboard;
+	const types = {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp'};
+	const url = pb.stringForType($.NSPasteboardTypeFileURL);
+	if (!url.isNil()) {
+		const path = $.NSURL.URLWithString(url).path.js;
+		const type = types[path.split('.').pop().toLowerCase()];
+		if (!type) return '';
+		if (!$.NSData.dataWithContentsOfFile(path).writeToFileAtomically(out, true)) throw new Error('could not copy ' + path);
+		return type;
+	}
+	let data = pb.dataForType($.NSPasteboardTypePNG);
+	if (data.isNil()) {
+		const tiff = pb.dataForType($.NSPasteboardTypeTIFF);
+		if (tiff.isNil()) return '';
+		data = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
+	}
+	if (!data.writeToFileAtomically(out, true)) throw new Error('could not write ' + out);
+	return 'image/png';
+}`;
+
+// T3's own client sends no image longer than this on its longest side, and
+// shrinks any that is; T3 takes no image file over MAX_BYTES.
+const MAX_SIDE = 2000;
+const MAX_BYTES = 10 * 1024 * 1024;
+
+// T3TUI_PASTEBOARD names a private pasteboard for the tests to read from,
+// which leaves your clipboard alone.
+const PASTEBOARD = process.env['T3TUI_PASTEBOARD'] ?? '';
+
+// The image on the clipboard of this Mac, for Ctrl+V, or null when there is
+// none. It passes through a private folder that is removed straight after.
+export const readClipboardImage = async (): Promise<{mimeType: string; data: Buffer} | null> => {
+	if (process.env['SSH_TTY']) throw new Error('Over SSH t3tui runs on another machine, so it can’t read an image from the clipboard of the Mac you’re at');
+	if (process.platform !== 'darwin') throw new Error('Pasting an image needs a Mac’s clipboard; this machine has none t3tui can read');
+	const dir = await mkdtemp(join(tmpdir(), 't3tui-paste-'));
+	try {
+		const file = join(dir, 'image');
+		const mimeType = (await run('osascript', ['-l', 'JavaScript', '-e', READ_IMAGE, file, PASTEBOARD])).trim();
+		if (!mimeType) return null;
+		const size = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file]);
+		const side = (name: string) => {
+			const m = new RegExp(`${name}: (\\d+)`).exec(size);
+			if (!m) throw new Error(`sips gave no ${name} for the pasted image: ${size.trim()}`);
+			return Number(m[1]);
+		};
+		// sips -Z enlarges a smaller image too, so it is only run on a larger one.
+		if (Math.max(side('pixelWidth'), side('pixelHeight')) > MAX_SIDE) await run('sips', ['-Z', String(MAX_SIDE), file]);
+		const data = await readFile(file);
+		if (data.length > MAX_BYTES) throw new Error(`That image is ${(data.length / 1024 / 1024).toFixed(1)} MB, and T3 takes images up to 10 MB`);
+		return {mimeType, data};
+	} finally {
+		await rm(dir, {recursive: true});
+	}
 };

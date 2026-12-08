@@ -26,7 +26,8 @@ multiplier = 1
 
 [selection]
 # Alacritty's own selection (Shift+drag) copies as soon as the button comes up,
-# as t3tui's does: ⌘C goes to t3tui, so it can't copy this one.
+# since ⌘C goes to t3tui (which copies its own selection with it) and so can't
+# copy this one.
 save_to_clipboard = true
 
 [window]
@@ -47,6 +48,13 @@ bright_foreground = "#00ff00"
 
 [colors.cursor]
 cursor = "#38fe27"
+
+# Alacritty's own selection (Shift+drag) looks like Terminal.app's and like
+# t3tui's: the Homebrew profile's selection blue, which Terminal lays over the
+# black at 65% opacity, with the text keeping its colour.
+[colors.selection]
+text = "CellForeground"
+background = "#081e9b"
 
 [colors.normal]
 black = "#000000"

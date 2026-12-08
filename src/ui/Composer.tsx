@@ -1,10 +1,11 @@
 import {useReducer, useRef, type ReactNode} from 'react';
 import {Box, Text, type DOMElement, type Key} from 'ink';
 import {c} from './theme.ts';
-import stringWidth from 'string-width';
 import * as ed from './editor.ts';
 import {keywordColours} from './keywords.ts';
-import {columnsOf, screenRect, textOf, usePane, type PaneHandle, type Range} from './selection.ts';
+import {columnsOf, highlighted, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import type {PastedImage} from './model.ts';
+import type {Span} from './rows.ts';
 
 // The composer is a thin hook around the pure editing rules in editor.ts. What
 // you type stays in memory only (the undo stack, long pastes, and everything
@@ -51,6 +52,7 @@ export const useComposer = (initial = '', history: string[] = []) => {
 			return result;
 		},
 		paste: (text: string) => commit(ed.paste(state(), text)),
+		attachImage: (image: PastedImage) => commit(ed.attachImage(state(), image)),
 		clear: (withNotice: boolean) => commit(ed.clear(state(), withNotice)),
 		set: (value: string) => commit(ed.setValue(state(), value)),
 		// Like set, for when the text already there would otherwise be lost: ↑ can still reach it.
@@ -65,34 +67,21 @@ export const useComposer = (initial = '', history: string[] = []) => {
 
 export type Composer = ReturnType<typeof useComposer>;
 
-type Span = {text: string; color: string | undefined; inverse: boolean};
-
-// A selection counts columns from the left of the input, where the prompt
-// takes the first two; the text's own columns start after it.
-const PROMPT = 2;
-const shifted = (columns: [number, number] | null): [number, number] | null => columns && [columns[0] - PROMPT, columns[1] - PROMPT];
-
-// One drawn row as runs of text that share a look: paste placeholders muted,
-// keywords in their own colours (see keywords.ts), the cursor cell inverse (a
-// space when the cursor is at the end of the row).
-// `selected` is the columns of the row's text that are selected, if any; they
-// are drawn inverse, as the cursor is.
-const spans = (value: string, row: ed.Row, cursor: number | null, ranges: [number, number][], colours: (string | undefined)[], selected: [number, number] | null) => {
+// One drawn row of text as runs that share a look: placeholders (long pastes
+// and images) muted, keywords in their own colours (see keywords.ts), the
+// cursor cell inverse (a space when the cursor is at the end of the row).
+const spans = (value: string, row: ed.Row, cursor: number | null, ranges: [number, number][], colours: (string | undefined)[]): Span[] => {
 	const out: Span[] = [];
 	const add = (text: string, color: string | undefined, inverse: boolean) => {
 		const last = out.at(-1);
-		if (last && last.color === color && last.inverse === inverse) last.text += text;
+		if (last && last.color === color && !!last.inverse === inverse) last.text += text;
 		else out.push({text, color, inverse});
 	};
 	let at = row.start;
-	let col = 0;
 	while (at < row.end) {
 		const next = ed.nextGrapheme(value, at);
 		const from = at;
-		const text = value.slice(from, next);
-		const isSelected = !!selected && col >= selected[0] && col < selected[1];
-		add(text, ranges.some(([a, b]) => from >= a && from < b) ? c.muted : colours[from], (from === cursor) !== isSelected);
-		col += stringWidth(text);
+		add(value.slice(from, next), ranges.some(([a, b]) => from >= a && from < b) ? c.muted : colours[from], from === cursor);
 		at = next;
 	}
 	if (cursor === row.end) add(' ', undefined, true);
@@ -135,16 +124,17 @@ export const ComposerView = ({
 	usePane(pane, {
 		rect: () => screenRect(rowsBox.current!),
 		top: () => top.current,
-		text: range => {
+		line: r => {
 			const rows = ed.layout(value, ed.textColumns(width));
-			return textOf(range, r => {
-				const row = rows[r];
-				return row && {parts: [{text: '  ', chrome: true}, {text: value.slice(row.start, row.end)}], join: row.nl || r === rows.length - 1 ? null : ''};
-			});
+			const row = rows[r];
+			return row && {parts: [{text: '  ', chrome: true}, {text: value.slice(row.start, row.end)}], join: row.nl || r === rows.length - 1 ? null : ''};
 		},
+		// The input's window follows the cursor, so a drag can't move it.
+		scroll: null,
 	});
 	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
-	const prompt = (first: boolean) => <Text color={focused && !dim ? c.text : c.muted}>{first ? '❯ ' : '  '}</Text>;
+	const promptColour = focused && !dim ? c.text : c.muted;
+	const prompt = (first: boolean) => <Text color={promptColour}>{first ? '❯ ' : '  '}</Text>;
 
 	let body: ReactNode;
 	if (value === '') {
@@ -172,11 +162,13 @@ export const ComposerView = ({
 		const colours = keywords ? keywordColours(value) : [];
 		body = rows.slice(first, first + maxRows).map((row, k) => {
 			const i = first + k;
+			// A selection counts columns from the input's left edge, the prompt's included.
+			const drawn: Span[] = [{text: i === 0 ? '❯ ' : '  ', color: promptColour}, ...spans(value, row, focused && i === cursorRow ? cursor : null, ranges, colours)];
+			const columns = columnsOf(selected, i);
 			return (
 				<Text key={i}>
-					{prompt(i === 0)}
-					{spans(value, row, focused && i === cursorRow ? cursor : null, ranges, colours, shifted(columnsOf(selected, i))).map((s, j) => (
-						<Text key={j} inverse={s.inverse} color={s.color}>
+					{(columns ? highlighted(drawn, columns, width) : drawn).map((s, j) => (
+						<Text key={j} inverse={s.inverse} color={s.color} backgroundColor={s.backgroundColor}>
 							{s.text}
 						</Text>
 					))}

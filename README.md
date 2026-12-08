@@ -79,22 +79,25 @@ In the app's window, t3tui's own shortcuts are `⌘` keys. In Terminal.app (with
 | `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |
 | `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
 | `?` on empty input | Show shortcuts under the input |
-| `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)). An `Esc` pressed within a moment of one that closed a dialog, a prompt, the command menu or the shortcut list does nothing, so pressing it once too many doesn't interrupt the agent |
+| `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)). An `Esc` pressed within a moment of one that closed a dialog, a prompt, the command menu or the shortcut list does nothing, so pressing it once too many doesn't interrupt the agent. The same goes for an `Esc` right after one that interrupted it, so a quick second press never stops the queued message that T3 starts as the turn ends |
 | `Esc Esc` | Clear what you typed (the first Esc says so), or on an empty input rewind to an earlier message |
 | `↑` on the first line | Take queued messages back into the input, otherwise recall an earlier message (`↓` returns to what you were typing) |
 | `Ctrl Z` or `Ctrl _` | Undo |
 | `Shift Enter` | Insert a new line (`⌥ Enter` in Terminal.app; `\` then `Enter` works everywhere) |
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | Click a link | Open a file or web link in the conversation (see [Links](#links)) |
-| Drag | Select text in the conversation, the terminal or the input, and copy it when you let go (see [Selecting and copying](#selecting-and-copying)) |
-| `⌘C` | Copy the selection again |
+| Drag, double-click, triple-click | Select text in the conversation, the terminal or the input, as in Terminal.app (see [Selecting and copying](#selecting-and-copying)) |
+| `⌘C` | Copy the selection (`⌥C` in Terminal.app) |
+| `Ctrl V` | Paste the image on the clipboard |
 | `PgUp` / `PgDn` | Scroll the conversation |
 
-Dragging the mouse selects and copies text; see [Selecting and copying](#selecting-and-copying).
+Selecting text with the mouse works as it does in Terminal.app; see [Selecting and copying](#selecting-and-copying).
 
 Typing in the input works like Claude Code and a standard macOS text field: `⌥←` and `⌥→` move by a word, `⌥⌫` deletes a word, `Ctrl A` and `Ctrl E` jump to the start and end of the line, `Ctrl K` and `Ctrl U` delete to the end or start of the line, `Ctrl W` deletes the previous word, and `Ctrl Y` puts back whatever was last deleted with those keys. When a message spans several lines, `↑` and `↓` move between lines first and recall earlier messages only after the cursor reaches the top or bottom. In the app's own window, `⌘←` and `⌘→` move to the ends of the line, `⌘⌫` deletes to the start of the line, `⌘Z` undoes, and `Shift Enter` inserts a new line; in Terminal.app and over SSH, press `⌥ Enter` or type a backslash (`\`) before Enter to start a new line.
 
 Pasting inserts the text as one block and never sends the message on its own. If a paste is longer than 800 characters or spans more than 2 lines, the input collapses it to a placeholder such as `[Pasted text #1 +12 lines]` while still sending the full text when you submit.
+
+`Ctrl V` pastes the image on the clipboard, as in Claude Code: a screenshot, an image copied from a browser or Preview, or a PNG, JPEG, GIF or WebP file copied in Finder. It goes into the input as a label such as `[Image #1]`, and the image is attached to the message when you send it, with the label left in the text so the message can refer to it. One `Backspace` removes the label and the image with it. An image larger than 2000 pixels on its longest side is scaled down to that, as T3 Code's own client does. This reads the clipboard of the Mac t3tui runs on, so it does not work over SSH.
 
 A message sent while the agent is still working waits in T3's queue and appears in grey after the conversation, marked `Queued`. T3 sends it once the current turn finishes, or you can press `↑` to bring queued messages back into the input to edit them.
 
@@ -132,13 +135,15 @@ The conversation shows the other things T3 records as well: a proposed plan in a
 
 ## Selecting and copying
 
-Drag the mouse over text to select it. The selection stays inside the pane the drag started in (the conversation, the terminal pane or the input), runs from where you pressed to where you let go and takes whole rows in between, as in any text view. Letting go copies it to the clipboard and says so under the conversation; `⌘C` copies it again, and `Esc` or a click anywhere clears it. A press and release without moving is a click, so links still open.
+Selecting text works as it does in Terminal.app, except that a selection stays inside the pane it started in (the conversation, the terminal pane or the input), so the thread list beside the conversation is never taken along. Drag over text to select it, from where you pressed to where you let go, with whole rows in between. Double-click to select a word and triple-click to select a line, including every row it wrapped onto; dragging on from a double or triple click goes word by word or line by line. Hold `⌥` while dragging to select a rectangle. In Terminal.app, `Shift`-click carries the selection on to where you click; the app keeps `Shift` with the mouse for its own selection (below). Dragging past the top or bottom of the conversation or the terminal pane scrolls it, faster the further past you go, so a selection can be longer than the screen. The selection is drawn in Terminal.app's selection blue, and the text keeps its own colour.
 
-What is copied is the text itself. The thread list beside it, the bullets and gutters at the left, and the padding at the ends of lines are left out, and a paragraph that was wrapped to fit the pane is copied as one line. A selection in the conversation stays on its text when the conversation scrolls. Dragging past the edge of the pane does not scroll it, so to copy more than a screenful, do it in parts.
+The selection stays until you click somewhere, and `⌘C` copies it (`⌥C` in Terminal.app, where `⌘C` never reaches t3tui). Letting go of the mouse copies nothing. A press and release without moving is a click, so links still open.
+
+What is copied is the text itself. The thread list beside it, the bullets and gutters at the left, and the padding at the ends of lines are left out, and a paragraph that was wrapped to fit the pane is copied as one line. A selection that runs past the end of a line takes its line break too, as Terminal.app's does. A selection stays on its text when its pane scrolls, and it goes away once that text changes.
 
 On this Mac the text goes to the clipboard through `pbcopy`. When t3tui runs on another machine over SSH, it is sent to your terminal as an OSC 52 sequence, which puts it on the clipboard of the machine you are sitting at; Alacritty (and so the t3tui app) accepts that, and Terminal.app does not.
 
-The terminal's own selection is still there with a modifier: `Shift`-drag in the app and `Fn`-drag in Terminal.app. It knows nothing about t3tui's panes, so it takes whole screen rows with the thread list in them, and it disappears as soon as t3tui redraws one of those rows (a spinner is enough). In the app it is copied when you let go, because `⌘C` there belongs to t3tui.
+The terminal's own selection is still there with a modifier: `Shift`-drag in the app and `Fn`-drag in Terminal.app. It knows nothing about t3tui's panes, so it takes whole screen rows with the thread list in them, and it disappears as soon as t3tui redraws one of those rows (a spinner is enough). In the app it is drawn in the same blue and copied when you let go, because `⌘C` there belongs to t3tui.
 
 ## Sidebar, kicking and settling
 

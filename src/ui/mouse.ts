@@ -33,8 +33,11 @@ export const ENABLE_MOUSE = '\u001b[?1002h\u001b[?1006h';
 export const DISABLE_MOUSE = '\u001b[?1002l\u001b[?1006l';
 
 // What the left button did, on the cell it happened over (counted as Wheel's
-// are): went down, moved to another cell while held, or came up.
-export type Button = {type: 'press' | 'drag' | 'release'; x: number; y: number};
+// are): went down, moved to another cell while held, or came up, and whether
+// Shift or ⌥ was held (Shift-click carries a selection on, ⌥-drag selects a
+// rectangle). The t3tui app's Alacritty keeps Shift+mouse for its own
+// selection and never reports it; Terminal.app reports it.
+export type Button = {type: 'press' | 'drag' | 'release'; x: number; y: number; shift: boolean; alt: boolean};
 
 const events = new EventEmitter<{wheel: [Wheel]; button: [Button]}>();
 
@@ -56,8 +59,11 @@ export const onButton = (fn: (button: Button) => void) => {
 const REPORT = /\u001b\[<(\d+);(\d+);(\d+)([Mm])/g;
 // The start of a report cut off at the end of a read; the rest is in the next one.
 const PARTIAL = /\u001b\[<[\d;]*$/;
-// Shift, Meta and Ctrl add 4, 8 and 16 to the button number.
-const MODIFIERS = 4 | 8 | 16;
+// Shift, Meta (⌥) and Ctrl add 4, 8 and 16 to the button number.
+const SHIFT = 4;
+const META = 8;
+const CTRL = 16;
+const MODIFIERS = SHIFT | META | CTRL;
 const WHEEL_UP = 64;
 const WHEEL_DOWN = 65;
 
@@ -67,11 +73,12 @@ const MOVED = 32;
 
 const report = (button: number, column: number, row: number, pressed: boolean) => {
 	const b = button & ~MODIFIERS;
-	if (b === WHEEL_UP || b === WHEEL_DOWN) events.emit('wheel', {delta: b === WHEEL_UP ? -1 : 1, x: column - 1, y: row - 1});
-	// Only without a modifier: Shift+click and Shift+drag are the terminal's
-	// own, for its selection.
-	else if (button === LEFT_BUTTON) events.emit('button', {type: pressed ? 'press' : 'release', x: column - 1, y: row - 1});
-	else if (button === LEFT_BUTTON + MOVED) events.emit('button', {type: 'drag', x: column - 1, y: row - 1});
+	if (b === WHEEL_UP || b === WHEEL_DOWN) return void events.emit('wheel', {delta: b === WHEEL_UP ? -1 : 1, x: column - 1, y: row - 1});
+	// Ctrl+click is the Mac's right click, which t3tui has no use for.
+	if (button & CTRL) return;
+	const held = {x: column - 1, y: row - 1, shift: !!(button & SHIFT), alt: !!(button & META)};
+	if (b === LEFT_BUTTON) events.emit('button', {type: pressed ? 'press' : 'release', ...held});
+	else if (b === LEFT_BUTTON + MOVED) events.emit('button', {type: 'drag', ...held});
 };
 
 // A stand-in for process.stdin that Ink reads instead: the same keys, minus

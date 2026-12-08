@@ -384,7 +384,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setScroll(s => (s !== null && s >= rows ? null : s));
 	};
 	// Kicked is called "shelved" in the code and in the tag T3 keeps for it.
+	// A settled thread stays in Settled whatever its tag says (see kicked in
+	// backend.ts), so kicking one would do nothing.
 	const toggleShelve = (t: Thread) => {
+		if (t.status === 'settled') return showToast(copy.toasts.kickSettled(t.title));
 		showToast(t.shelved ? copy.toasts.unshelved(t.title) : copy.toasts.shelved(t.title));
 		act(backend.setShelved(t.id, !t.shelved));
 	};
@@ -514,8 +517,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		draft
 			? ['/new', '/clear', '/feedback', '/fork', '/rename', '/rewind', '/settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
-					current?.shelved ? '/kick' : '/unkick',
-					current?.status === 'settled' ? '/settle' : '/unsettle',
+					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
 					...(current?.provider !== 'claude' ? ['/feedback'] : []),
 				],

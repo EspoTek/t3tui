@@ -121,6 +121,7 @@ export const copy = {
 	toasts: {
 		shelved: (title: string) => `Kicked "${title}" until you send something`,
 		unshelved: (title: string) => `Brought "${title}" back from Kicked`,
+		kickSettled: (title: string) => `"${title}" is settled, so unsettle it before kicking it`,
 		settled: (title: string) => `Settled "${title}"`,
 		interrupted: 'Interrupted the agent',
 		stopped: 'Stopped the agent and the tasks it delegated',

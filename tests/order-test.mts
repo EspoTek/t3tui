@@ -1,5 +1,6 @@
 // The thread list keeps its order: a thread moves only when it changes section.
 import {navOrder} from '../src/ui/Sidebar.tsx';
+import {kicked} from '../src/t3/backend.ts';
 import type {Thread} from '../src/ui/model.ts';
 const t = (id: string, status: Thread['status'], updatedAt: number, startedAt: number | null = null): Thread =>
 	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status, reason: null, shelved: false, updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
@@ -19,4 +20,10 @@ eq('a thread that changes section goes to the top of its new one; the rest stay'
 await new Promise(r => setTimeout(r, 5));
 threads = [t('a', 'working', 9500, 100), t('b', 'working', 9900, 9900), t('c', 'working', 9700, 300), t('w', 'attention', 9999)];
 eq('back to working: top of Working', ids(threads), 'w b c a');
+// Kicked holds a thread only while it isn't settled: one kicked and then
+// settled, here or anywhere else, keeps T3's tag but is in Settled.
+eq('a kicked thread that needs attention is in Kicked', String(kicked('attention', ['shelved'])), 'true');
+eq('a kicked thread that is working stays in Kicked', String(kicked('working', ['shelved'])), 'true');
+eq('a kicked thread that was settled is not in Kicked', String(kicked('settled', ['shelved'])), 'false');
+eq('nor is a settled thread without the tag', String(kicked('settled', [])), 'false');
 process.exit(failures ? 1 : 0);

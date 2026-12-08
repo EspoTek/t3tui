@@ -109,6 +109,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck | Error>, ms = 100) => {
 	const settled: string[] = [];
 	const checked: string[] = [];
+	const kicks: string[] = [];
 	const snap: Snapshot = {
 		connection: {state: 'ready', detail: null},
 		machines: [{id: 'm', name: 'Mac', local: true, online: true}],
@@ -137,17 +138,20 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		settle: async id => {
 			settled.push(id);
 		},
+		setShelved: async (id, shelved) => {
+			kicks.push(`${id} ${shelved}`);
+		},
 	};
 	const backend = new Proxy(known, {
 		get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`))),
 	}) as Backend;
-	return {backend, settled, checked};
+	return {backend, settled, checked, kicks};
 };
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
 // t3tui's shortcuts are ⌥ keys outside the Dock app (meta, as Ink reads them).
-const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], 'opt+s': ['s', K({meta: true})], 'opt+f': ['f', K({meta: true})], 'opt+1': ['1', K({meta: true})]};
+const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], 'opt+s': ['s', K({meta: true})], 'opt+k': ['k', K({meta: true})], 'opt+f': ['f', K({meta: true})], 'opt+1': ['1', K({meta: true})]};
 const W = 110;
 const H = 40;
 // The question takes no key until none has come for a second (ARM_MS).
@@ -262,6 +266,18 @@ const bottom = (screen: string) => screen.split('\n').slice(-14).join('\n');
 	same('search: each is answered on its own', settled, ['b']);
 	screen = await ws.screen();
 	check('search: and Search stays open throughout', !bottom(screen).includes(ASKED) && screen.includes('Search'));
+	ws.stop();
+}
+{
+	// A settled thread is in Settled whatever its Kicked tag says, so kicking
+	// one would change nothing on screen; it says what to do instead.
+	const {backend, kicks} = fakeBackend([{...thread('t4', 'Done thread', 1), status: 'settled', reason: null}], {});
+	const ws = await start(backend);
+	// Search covers the line toasts are drawn on, so it is closed to read it.
+	await ws.press('opt+f', 'opt+k', 'esc');
+	await sleep(100);
+	same('kick: a settled thread is not kicked', kicks, []);
+	check('kick: and it says to unsettle it first', (await ws.screen()).includes('"Done thread" is settled, so unsettle it before kicking it'));
 	ws.stop();
 }
 

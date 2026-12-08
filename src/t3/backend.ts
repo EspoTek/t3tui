@@ -51,6 +51,11 @@ import type {
 } from '../ui/model.ts';
 
 const SHELVED_TAG = 'shelved';
+// Whether a thread is in Kicked: it carries T3's tag for it and isn't
+// settled. A settled thread is in Settled however it was settled (here, in
+// T3's own app, or by an agent), even while it still carries the tag from
+// having been kicked; t3tui's unsettle takes the tag off with it.
+export const kicked = (status: Thread['status'], tags: string[] | undefined): boolean => status !== 'settled' && (tags ?? []).includes(SHELVED_TAG);
 
 // ---- T3 shapes we read (only the fields used) ----------------------------
 
@@ -1288,7 +1293,7 @@ export const createT3Backend = (): Backend => {
 			runId: t.activeRunId ?? t.latestRunId,
 			status,
 			reason,
-			shelved: (t.tags ?? []).includes(SHELVED_TAG),
+			shelved: kicked(status, t.tags),
 			updatedAt: time(t.updatedAt),
 			startedAt: working ? time(t.latestRunStartedAt) || time(t.updatedAt) : null,
 			branch: t.branch,
@@ -1893,7 +1898,13 @@ export const createT3Backend = (): Backend => {
 				}),
 			),
 		settle: threadId => expect(threadId, {status: 'settled', reason: null}, () => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId})),
-		unsettle: threadId => expect(threadId, {status: 'attention', reason: 'finished'}, () => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'})),
+		// Back to Needs attention, as it says, and not to Kicked if the
+		// thread was kicked before it was settled.
+		unsettle: threadId =>
+			expect(threadId, {status: 'attention', reason: 'finished', shelved: false}, async () => {
+				await dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'});
+				await unshelve(threadId);
+			}),
 		// The conversation as the transcript shows it, yours and the agent's
 		// messages only. A thread whose agent hasn't written anything has
 		// nothing to say it is finished.

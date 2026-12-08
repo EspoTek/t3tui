@@ -302,6 +302,10 @@ export type Backend = {
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.
 	stop: (threadId: string) => Promise<void>;
+	// Carries on a turn that was stopped, from where it was cut off, as T3
+	// Code's "Resume thread" does. Rejects, saying why, when there is nothing
+	// to carry on.
+	continueThread: (threadId: string) => Promise<void>;
 	// The Claude Code session behind a Claude thread, and the folder it runs in.
 	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.

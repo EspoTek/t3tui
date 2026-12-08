@@ -131,8 +131,24 @@ type ShellItem =
 export type TurnItem = {id: string; type: string; status: string; ordinal: number; title: string | null; startedAt: string | null; updatedAt: string; [k: string]: unknown};
 // How full the agent's context window is, as the agent last reported it.
 type TokenUsage = {usedTokens: number; maxTokens?: number | null; updatedAt: string};
-// A run that is waiting behind the active one has status 'queued'.
-type Run = {id: string; ordinal: number; userMessageId: string | null; status: string; startedAt: string | null; completedAt: string | null; queuePosition?: number | null};
+// A run that is waiting behind the active one has status 'queued'; T3 holds
+// queued runs back (`queueHeld`) in some cases where a thread was stopped.
+// A run that carries on a stopped one names it in `manualContinuationOfRunId`.
+type Run = {
+	id: string;
+	ordinal: number;
+	userMessageId: string | null;
+	status: string;
+	startedAt: string | null;
+	completedAt: string | null;
+	queuePosition?: number | null;
+	queueHeld?: boolean;
+	providerInstanceId: string;
+	providerThreadId: string | null;
+	manualContinuationOfRunId?: string;
+};
+// Each time T3 started a run on the agent; a steer can restart one.
+type RunAttempt = {id: string; runId: string; attemptOrdinal: number; reason: string};
 // T3's own follow-ups (a delegated task finishing, a notification) are
 // messages too, and are marked as such.
 type ThreadMessage = {id: string; text?: string; context?: {guest?: {text?: string}}; delegatedCompletion?: unknown; notification?: unknown};
@@ -162,9 +178,14 @@ export type Projection = {
 	plans: {id: string; kind: string; status: string}[];
 	// The agent conversations behind the thread; one handed between agents has
 	// several. For Claude, nativeId is the Claude Code session id.
-	providerThreads: {id: string; driver: string; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
-	// One per turn the agent took; a turn reports its token use once the agent has answered.
-	providerTurns: {providerThreadId: string; ordinal: number; tokenUsage?: TokenUsage | null}[];
+	providerThreads: {id: string; driver: string; providerSessionId: string | null; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
+	// One per turn the agent took; a turn reports its token use once the agent
+	// has answered. `promptDropped`: the message never reached the agent.
+	providerTurns: {providerThreadId: string; runAttemptId: string | null; promptDropped?: boolean; ordinal: number; tokenUsage?: TokenUsage | null}[];
+	attempts: RunAttempt[];
+	// The agent sessions behind the thread. A session that doesn't say whether
+	// it can pick up a stopped turn can, as T3 reads it.
+	providerSessions: {id: string; providerInstanceId: string; capabilities: {turns: {supportsNativeResume?: boolean}}}[];
 };
 type ServerProvider = {
 	instanceId: string;
@@ -678,6 +699,69 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 			const m = own.get(r.userMessageId!)!;
 			return {id: m.id, text: m.context?.guest?.text ?? m.text ?? ''};
 		});
+};
+
+// ---- /continue ---------------------------------------------------------------
+
+// The message T3 Code's client sends with a stopped run it carries on. T3
+// records the turn as "Resumed thread", and the agent picks the turn up in
+// its own session or, when it can't, is sent these words.
+export const CONTINUE_TEXT = 'Continue where you left off.';
+
+// What /continue carries on, by T3 Code 0.1.12's own rule for its "Resume
+// thread" button (its web client's, which its server checks again): `stopped`
+// is the run that ran last, when it was stopped (Esc and /stop both interrupt
+// it); `resumable` says whether T3 can carry it on; `heldQueue` whether T3 is
+// holding back queued messages, which T3's button releases as well.
+export type Continuation = {stopped: string | null; resumable: boolean; heldQueue: boolean};
+export const toContinue = (p: Pick<Projection, 'runs' | 'attempts' | 'providerThreads' | 'providerSessions' | 'providerTurns'>): Continuation => {
+	const last = lastRun(p.runs);
+	const stopped = last?.status === 'interrupted' ? last : null;
+	return {
+		stopped: stopped?.id ?? null,
+		resumable: stopped !== null && (resumesNatively(p, stopped) || neverReachedAgent(p, stopped.id)),
+		heldQueue: p.runs.some(r => r.status === 'queued' && r.queueHeld === true),
+	};
+};
+// The run that ran last: the one still going, or else the one that finished
+// last (the later one when two finished together). Queued runs, and runs
+// cancelled before they started, never ran.
+const lastRun = (runs: Run[]): Run | null => {
+	const end = (r: Run) => (r.completedAt ? Date.parse(r.completedAt) : Infinity);
+	let last: Run | null = null;
+	for (const r of runs) {
+		if (r.status === 'queued' || (r.status === 'cancelled' && r.startedAt === null)) continue;
+		if (last === null || (end(r) === end(last) ? r.ordinal > last.ordinal : end(r) > end(last))) last = r;
+	}
+	return last;
+};
+// Whether the agent session the run was on can pick up a stopped turn where
+// it was cut off. Claude's and Codex's can; Antigravity's can't.
+const resumesNatively = (p: Pick<Projection, 'providerThreads' | 'providerSessions'>, run: Run): boolean => {
+	const sessionId = p.providerThreads.find(t => t.id === run.providerThreadId)?.providerSessionId;
+	const session = sessionId == null ? p.providerSessions.findLast(s => s.providerInstanceId === run.providerInstanceId) : p.providerSessions.find(s => s.id === sessionId);
+	return session?.capabilities.turns.supportsNativeResume !== false;
+};
+// Whether the message behind a stopped run never reached the agent, so that
+// T3 can send it again: following the run, and the runs it carried on in
+// turn, back to one that never reached the agent or was restarted by a steer
+// since it last did. (T3's unsentManualContinuationSource.)
+const neverReachedAgent = (p: Pick<Projection, 'runs' | 'attempts' | 'providerTurns'>, runId: string): boolean => {
+	const runs = new Map(p.runs.map(r => [r.id, r]));
+	const delivered = new Set(p.providerTurns.filter(t => t.promptDropped !== true).map(t => t.runAttemptId));
+	const latest = (id: string, matches: (a: RunAttempt) => boolean) => Math.max(0, ...p.attempts.filter(a => a.runId === id && matches(a)).map(a => a.attemptOrdinal));
+	const seen = new Set<string>();
+	for (let id: string | undefined = runId; id !== undefined && !seen.has(id); ) {
+		seen.add(id);
+		const run = runs.get(id);
+		if (!run) return false;
+		const reached = latest(id, a => delivered.has(a.id));
+		if (latest(id, a => a.reason === 'steering_restart') > reached) return true;
+		if (reached > 0) return false;
+		if (run.manualContinuationOfRunId === undefined) return true;
+		id = run.manualContinuationOfRunId;
+	}
+	return false;
 };
 
 // How much of its context window the thread's agent has used, from the two
@@ -1989,6 +2073,21 @@ export const createT3Backend = (): Backend => {
 			return list.map(c => ({name: c.name, description: c.description ?? '', hint: c.input?.hint ?? null}));
 		},
 		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
+		// What T3 Code's "Resume thread" button does: the stopped run carries
+		// on, then T3 sends the queued messages it held back. Read from T3 now,
+		// as T3 checks it again against what it has.
+		continueThread: async threadId => {
+			const p = await readThread(threadId);
+			const {stopped, resumable, heldQueue} = toContinue(p);
+			if (!resumable && !heldQueue) throw new Error(stopped === null ? copy.continueThread.nothing : copy.continueThread.cantResume);
+			if (resumable && p.runtimeRequests.some(r => r.status === 'pending')) throw new Error(copy.continueThread.waiting);
+			if (resumable) await sendMessage(threadId, CONTINUE_TEXT, [], {manualContinuationOfRunId: stopped});
+			if (heldQueue)
+				await expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: Date.now()}, async () => {
+					await unshelve(threadId);
+					await dispatch(envOfThread(threadId), {type: 'queue.resume', threadId});
+				});
+		},
 		claudeSession: async threadId => {
 			const p = await readThread(threadId);
 			// The Claude session the conversation reached last.

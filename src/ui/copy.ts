@@ -273,6 +273,7 @@ export const copy = {
 		// which runs its own commands and skills (listed under these).
 		commands: [
 			{name: '/clear', description: 'Start a new thread in this project with the same model'},
+			{name: '/continue', description: 'Carry on a turn that was stopped, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread'},
 			{name: '/exit', description: 'Quit t3tui'},
 			{name: '/feedback', description: 'Send feedback about this thread to Anthropic using Claude Code’s form in the terminal'},
@@ -307,6 +308,12 @@ export const copy = {
 		failed: (reason: string) => `Update failed: ${reason}`,
 		// The update is in and running; what it left behind could not be removed.
 		leftover: (reason: string) => `Updated, but the previous copy could not be removed: ${reason}`,
+	},
+	// /continue, when there is no stopped turn for T3 to carry on.
+	continueThread: {
+		nothing: "This thread's last turn wasn't stopped, so there is nothing to continue",
+		cantResume: "This thread's agent can't pick up a stopped turn where it left off, so send it a message to carry on",
+		waiting: 'The agent is waiting on an answer from you, so answer it before continuing',
 	},
 	// /feedback opens Claude Code's own feedback form on a copy of the thread's
 	// Claude session, in the terminal on the thread's machine.

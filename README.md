@@ -115,6 +115,8 @@ What you send is saved to `~/.config/t3tui/history.jsonl` (readable only by you)
 
 `/feedback` (in a Claude thread) opens Claude Code's own feedback form in a new terminal on the thread's machine, which sends your report and the real transcript to Anthropic under that machine's Claude login. It runs `claude --resume <session> --fork-session`, so the thread's session stays untouched (Claude Code may ask whether you trust the folder first). Press `Ctrl C` twice when you're done to leave Claude Code and close the terminal.
 
+`/continue` carries on a turn you stopped by mistake (with `Esc` or `/stop`) from where it was cut off, as T3 Code's **Resume thread** button does. Claude and Codex pick the turn up again in the same session, and the conversation marks the point with *Resumed thread*. Antigravity can't pick up a stopped turn, so for an Antigravity thread `/continue` works only when the stopped message never reached the agent, and otherwise asks you to send a message instead. Messages you had queued when you used `/stop` are held back by T3, and `/continue` sends them once the turn has carried on. When the last turn wasn't stopped, `/continue` says there is nothing to continue.
+
 Rewinding (`Esc Esc` or `/rewind`) moves both files and conversation back in a worktree thread, whereas in a thread working in the project folder it moves only the conversation back because T3 only restores files in worktrees.
 
 ## When T3 waits on you

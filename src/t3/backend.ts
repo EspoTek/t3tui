@@ -56,6 +56,15 @@ const SHELVED_TAG = 'shelved';
 // T3's own app, or by an agent), even while it still carries the tag from
 // having been kicked; t3tui's unsettle takes the tag off with it.
 export const kicked = (status: Thread['status'], tags: string[] | undefined): boolean => status !== 'settled' && (tags ?? []).includes(SHELVED_TAG);
+// Whether a thread is in the thread list and in Search. A thread you started
+// always is. One an agent made (a task delegated from another machine, a
+// thread an agent launched) is once you have written in it, and before that
+// only while something in it waits on you, which nothing else would show, or
+// while you have it open, so that answering it doesn't take it off the screen
+// under you. (A subagent T3 started is never listed: its requests show in the
+// thread that started it.)
+export const listed = (t: {createdBy: string; latestUserAuthoredMessageAt: string | null}, waitsOnYou: boolean, open: boolean): boolean =>
+	t.createdBy !== 'agent' || t.latestUserAuthoredMessageAt !== null || waitsOnYou || open;
 
 // ---- T3 shapes we read (only the fields used) ----------------------------
 
@@ -90,6 +99,12 @@ type ShellThread = {
 	// 'provider' for a subagent the agent itself started (Claude's Task),
 	// which asks on its parent; T3 starts the others, such as delegated tasks.
 	creationSource?: string;
+	// Who made the thread: you, an agent (a subagent, a task delegated from
+	// another machine, a thread an agent launched), or T3 itself (an import).
+	createdBy: 'user' | 'agent' | 'system';
+	// When you last wrote in the thread. Messages an agent sends into it
+	// (a delegated task's brief, a follow-up) don't count.
+	latestUserAuthoredMessageAt: string | null;
 	lastError: unknown;
 	linkedPullRequest?: {projectId: string; repository: string; number: number} | null;
 	pullRequests?: {number?: number; repository?: string; snapshot?: {state?: string; isDraft?: boolean}}[];
@@ -1254,6 +1269,7 @@ export const createT3Backend = (): Backend => {
 	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
 		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return null;
+		if (!listed(t, waitsOnYou(env, t), t.id === openThreadId)) return null;
 		const project = env.projects.get(t.projectId);
 		if (!project || project.archivedAt) return null;
 		const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
@@ -1733,6 +1749,8 @@ export const createT3Backend = (): Backend => {
 			if (openThreadId === threadId) return;
 			openThreadStream?.();
 			openThreadId = threadId;
+			// The thread left may have been listed only while it was open.
+			changed();
 			const env = envOfThread(threadId);
 			openThreadStream = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
 				for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {

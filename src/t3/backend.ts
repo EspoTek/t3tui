@@ -17,6 +17,7 @@ import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
+import {activity, onActivityChange} from '../ui/activity.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
@@ -1020,6 +1021,13 @@ export const TOKENS_FILE = process.env['T3TUI_TOKENS'] ?? join(homedir(), '.conf
 export type SavedToken = {label: string; url: string; token: string};
 export const readTokens = (): Record<string, SavedToken> => (existsSync(TOKENS_FILE) ? (JSON.parse(readFileSync(TOKENS_FILE, 'utf8')) as Record<string, SavedToken>) : {});
 
+// What t3tui tells each server about you using it (activity.ts): the same
+// 45-second lease, renewed every 25 seconds, that T3's own app keeps. The id
+// is this run of t3tui's.
+const CLIENT_ID = randomUUID();
+const LEASE_MS = 45_000;
+const REPORT_EVERY_MS = 25_000;
+
 export const createT3Backend = (): Backend => {
 	const listeners = new Set<() => void>();
 	const envs = new Map<string, Env>();
@@ -1120,14 +1128,38 @@ export const createT3Backend = (): Backend => {
 			state => {
 				env.state = state;
 				if (env.local) connection = state;
-				// Each time t3tui connects, it looks in the machine's ~/git again.
-				if (state.state === 'ready') lookForRepos(env);
+				// Each time t3tui connects, it looks in the machine's ~/git again,
+				// and tells the server it is in use, since a lease ends with the
+				// connection that took it.
+				if (state.state === 'ready') {
+					lookForRepos(env);
+					reportActivity();
+				}
 				changed();
 			},
 		);
 		env.conn = conn;
 		env.origin = base;
 		env.token = token;
+		// T3 checks its agents again (sign-in, models, usage limits) only while
+		// a client says someone is looking at it; without this, the usage that
+		// getConfig hands back stays at whatever it was when T3's own window
+		// was last in front. Each report holds for LEASE_MS and is renewed
+		// every REPORT_EVERY_MS while connected, and focus coming or going is
+		// told at once. A connection that is down is already shown as such.
+		const reportActivity = () => {
+			if (conn.state.state !== 'ready') return;
+			conn.call('server.reportClientActivity', {clientId: CLIENT_ID, clientKind: 'unknown', visible: true, ...activity(Date.now()), scopes: [{type: 'provider-status'}], ttlMs: LEASE_MS, observedAt: new Date().toISOString()}).then(
+				() => undefined,
+				(e: Error) => {
+					env.state = {state: 'error', detail: `server.reportClientActivity: ${e.message}`};
+					if (env.local) connection = env.state;
+					changed();
+				},
+			);
+		};
+		setInterval(reportActivity, REPORT_EVERY_MS).unref();
+		onActivityChange(reportActivity);
 		// A snapshot arrives in parts. Parts of a fresh one (first connect, or
 		// after a reconnect) are collected and swapped in on "synchronized";
 		// any later part only adds or updates (a part can hold a single project).

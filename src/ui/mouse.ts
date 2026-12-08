@@ -1,5 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
+import {noteFocus, noteInput} from './activity.ts';
 
 // The mouse: the wheel, clicks, drags and where the pointer is. t3tui draws on
 // the terminal's alternate screen, where Terminal.app and Alacritty turn the
@@ -97,8 +98,13 @@ const report = (button: number, column: number, row: number, pressed: boolean) =
 	else if (b === LEFT_BUTTON + MOVED) events.emit('button', {type: 'drag', ...held});
 };
 
+// ESC [ I when the terminal's window gains focus, ESC [ O when it loses it.
+const FOCUS = /\u001b\[([IO])/g;
+
 // A stand-in for process.stdin that Ink reads instead: the same keys, minus
-// the mouse reports. Raw mode and ref/unref go straight to the real stdin.
+// the mouse and focus reports. Raw mode and ref/unref go straight to the real
+// stdin. Anything else that arrives, mouse reports included, counts as using
+// t3tui (activity.ts).
 export const mouseStdin = (source: NodeJS.ReadStream): NodeJS.ReadStream => {
 	const out = new PassThrough({encoding: 'utf8'});
 	let held = '';
@@ -111,6 +117,11 @@ export const mouseStdin = (source: NodeJS.ReadStream): NodeJS.ReadStream => {
 			held = partial[0];
 			text = text.slice(0, partial.index);
 		}
+		text = text.replace(FOCUS, (_all, way: string) => {
+			noteFocus(way === 'I');
+			return '';
+		});
+		if (text) noteInput(Date.now());
 		text = text.replace(REPORT, (_all, button: string, column: string, row: string, state: string) => {
 			report(Number(button), Number(column), Number(row), state === 'M');
 			return '';

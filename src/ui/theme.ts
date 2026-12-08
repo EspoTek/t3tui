@@ -14,12 +14,7 @@ export const c = {
 	faint: '#999999',
 	subtle: '#505050', // 239: dashed dividers in prompts
 	rule: '#888888', // 244: the rules around the input
-	accent: '#b1b9f9', // 153: selection, dialog titles, links, code blocks with no language
-	// t3tui's own, not Claude Code's: an agent's headings with their bar and
-	// the rule between sections, and `code` on its dark chip (glamour's grey).
-	heading: '#ffc107', // 220
-	code: '#ffd75f', // 221
-	codeBg: '#303030', // 236
+	accent: '#b1b9f9', // 153: selection, dialog titles, links
 	userBg: '#373737', // 237: behind your messages
 	userText: '#ffffff', // 231
 	bullet: '#ffffff', // 231: the ⏺ before the agent's text
@@ -43,6 +38,37 @@ export const c = {
 	repo: 'cyan',
 	branch: 'green',
 	highlight: '#ffc107',
+} as const;
+
+// How an agent's reply is drawn (see markdown.tsx): the "Amber command deck",
+// picked from a gallery of proposals drawn over real replies. Amber and gold
+// mark the structure and anything waiting on you; code, bullets and the
+// Insight aside recede, so a hash or a path never outshines the words.
+export const reply = {
+	heading: '#ffc107', // a Markdown heading, its bar, and a rule between sections
+	label: '#ffd454', // a bold line or lead-in that starts a section, and a table's header
+	leadText: '#d6ffd0', // the opening outcome, on a faint green band behind a green edge
+	leadBg: '#0b1e0a',
+	leadEdge: '#28fe14',
+	leadStrong: '#ffffff',
+	strong: '#f0fff0', // **bold** in a paragraph
+	itemStrong: '#c2ffb8', // **bold** in a list item, usually the item's label
+	code: '#82aec0', // `code`, and a fenced block with no language
+	muted: '#778277', // bullets, numbers, a quote's bar, the … that ends a cut line
+	tableLine: '#464d46',
+	insightBg: '#0f1412', // the ★ Insight aside, on a recessed panel
+	insightEdge: '#46574d',
+	insightTitle: '#829c8b',
+	insightText: '#62b55c',
+	insightStrong: '#90d88b',
+	insightCode: '#7298a8',
+	questionBg: '#211800', // a paragraph that asks you something, on an amber card
+	questionEdge: '#ffc107',
+	questionBadgeText: '#000000',
+	questionLabel: '#ffca28',
+	question: '#ffe58f', // the question sentence itself
+	questionText: '#c4e4a4',
+	questionStrong: '#f4fff0',
 } as const;
 
 // The colours Claude Code gives code in a dark theme (Monokai Extended), by

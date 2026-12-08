@@ -38,18 +38,23 @@ const useLive = <T,>(initial: () => T): Live<T> => {
 // took the keyboard, and every key or paste it drops in that time starts the
 // wait again.
 const ARM_MS = 1000;
-const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: string, key: Key) => boolean, onPaste?: PasteHandler) => {
+// Whether a key may act yet: false until no key has come for ARM_MS since
+// `active` became true, and each call that answers false starts the wait
+// again. Call it before useKeys, so the wait starts before keys arrive.
+export const useArmed = (active: boolean) => {
 	const armsAt = useRef(0);
-	// Declared before useKeys, so this runs before the keys are taken.
 	useEffect(() => {
 		if (active) armsAt.current = Date.now() + ARM_MS;
 	}, [active]);
-	const armed = () => {
+	return () => {
 		const now = Date.now();
 		if (now >= armsAt.current) return true;
 		armsAt.current = now + ARM_MS;
 		return false;
 	};
+};
+const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: string, key: Key) => boolean, onPaste?: PasteHandler) => {
+	const armed = useArmed(active);
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;

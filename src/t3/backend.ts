@@ -14,6 +14,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, posix, relative} from 'node:path';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
+import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
 import {copy} from '../ui/copy.ts';
@@ -1893,6 +1894,17 @@ export const createT3Backend = (): Backend => {
 			),
 		settle: threadId => expect(threadId, {status: 'settled', reason: null}, () => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId})),
 		unsettle: threadId => expect(threadId, {status: 'attention', reason: 'finished'}, () => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'})),
+		// The conversation as the transcript shows it, yours and the agent's
+		// messages only. A thread whose agent hasn't written anything has
+		// nothing to say it is finished.
+		checkFinished: async threadId => {
+			const p = await readThread(threadId);
+			const said = toMessages(p.visibleTurnItems.map(v => v.item), threadFolder(threadId), p.runs, p.runtimeRequests).flatMap((m): Said[] =>
+				m.kind === 'user' ? [{who: 'person', text: m.text}] : m.kind === 'assistant' ? [{who: 'agent', text: m.text}] : [],
+			);
+			const tail = conversationTail(said);
+			return tail === null ? {finished: false, why: copy.settleCheck.silent} : askIfFinished(tail);
+		},
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
 		// A mode T3 would refuse now (see modeHeld) waits instead, shown as the
 		// thread's mode, and the promise settles once releaseModes has sent it.

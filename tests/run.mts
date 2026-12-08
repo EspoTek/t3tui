@@ -10,6 +10,7 @@ const tests = [
 	'order-test.mts',
 	'selection-test.mts',
 	'requests-test.tsx',
+	'settle-guard-test.tsx',
 	'update-policy-test.mts',
 	'update-test.mts',
 	'install-self-test.mts',

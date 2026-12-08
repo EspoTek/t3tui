@@ -248,6 +248,17 @@ export const copy = {
 	feedback: {
 		opened: 'Claude Code’s feedback form is open in the terminal; when you’re done, press ctrl+c twice to close it',
 	},
+	// Settling checks first whether the thread's work is finished (finished.ts).
+	settleCheck: {
+		checking: (title: string) => `Checking whether "${title}" is finished before settling it…`,
+		title: "This thread isn't finished. Are you sure you want to settle it?",
+		unknownTitle: "t3tui couldn't tell whether this thread is finished. Are you sure you want to settle it?",
+		failed: (why: string) => `The check failed: ${why}`,
+		silent: "Its agent hasn't written anything in this thread yet, so nothing says the work is done. Settling it now would put it away before anything has happened in it.",
+		keep: 'No, leave it as it is',
+		settle: 'Yes, settle it',
+		footer: '↑↓ to choose · Enter to confirm · Esc to leave it as it is',
+	},
 	rewind: {
 		title: 'Rewind',
 		subtitle: (worktree: boolean) =>

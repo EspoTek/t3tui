@@ -5,7 +5,8 @@ import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
 import {ago, useBackend} from './backend.tsx';
 import {POPUP, isChord, isCtrl, isText, useKeys} from './keys.tsx';
-import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround} from './ui.tsx';
+import {useArmed} from './prompts.tsx';
+import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
 // as Claude Code's do, and gets at most `height` rows.
@@ -219,6 +220,42 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 	return (
 		<Dialog width={size.width} title={copy.rewind.title} subtitle={subtitle} footer={copy.rewind.footer}>
 			{prompts.length === 0 ? <Text color={c.muted}>{copy.rewind.none}</Text> : <EntryList entries={entries} sel={sel} rows={rows} />}
+		</Dialog>
+	);
+};
+
+// ---------------------------------------------------------------- settling a thread that isn't finished
+
+// Asked before settling a thread whose work isn't finished (see finished.ts),
+// with the two sentences on what is still open, or why t3tui couldn't tell
+// (`checked` false). It opens when the check comes back, a few seconds after
+// the settle, perhaps while you are typing elsewhere, so like a prompt it
+// takes no key until none has come for a second; and "No" is chosen to begin
+// with, so an Enter meant for something else settles nothing.
+const WHY_ROWS = 6;
+const whyLines = (why: string, width: number): string[] => {
+	const lines = wrapText(why, width - 6);
+	return lines.length <= WHY_ROWS ? lines : [...lines.slice(0, WHY_ROWS - 1), trunc(lines.slice(WHY_ROWS - 1).join(' '), width - 6)];
+};
+// The rows the dialog takes: its chrome, the reason, a blank row and the two choices.
+export const settleDialogRows = (thread: string, why: string, width: number) => dialogChrome(thread, width) + whyLines(why, width).length + 1 + 2;
+export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {width: number; thread: string; checked: boolean; why: string; onSettle: () => void; onClose: () => void}) => {
+	const [sel, setSel] = useState(0);
+	const armed = useArmed(true);
+	useKeys((input, key) => {
+		if (!armed()) return;
+		if (key.escape) return onClose();
+		if (key.return) return sel === 1 ? onSettle() : onClose();
+		setSel(moveSel(input, key, sel, 2, true));
+	}, DIALOG);
+	return (
+		<Dialog width={width} title={checked ? copy.settleCheck.title : copy.settleCheck.unknownTitle} subtitle={thread} footer={copy.settleCheck.footer}>
+			{whyLines(why, width).map((l, i) => (
+				<Text key={i}>{`  ${l}`}</Text>
+			))}
+			<Text> </Text>
+			<Choice selected={sel === 0} label={copy.settleCheck.keep} />
+			<Choice selected={sel === 1} label={copy.settleCheck.settle} />
 		</Dialog>
 	);
 };

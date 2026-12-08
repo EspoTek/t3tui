@@ -1230,12 +1230,17 @@ export const createT3Backend = (): Backend => {
 	// finished. Only delegates on connected machines are known about. A thread
 	// that waits on you is never at work.
 	const atWork = (env: Env, t: ShellThread): boolean => !waitsOnYou(env, t) && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
-	// Whether T3 would refuse to change a thread's runtime mode now. A Claude
-	// session can't switch mode in place, so T3 starts a new session to change
-	// it, and refuses while that would end a subagent or a background task the
-	// session still runs ("still running background agents or commands").
-	// Plan is T3's interaction mode, which it changes in place at any time.
-	const modeHeld = (env: Env, t: ShellThread) => providerOf(t.modelSelection.instanceId) === 'claude' && (t.pendingBackgroundTasks.length > 0 || subagentsOf(env, t.id).some(busy));
+	// Whether changing a thread's runtime mode now would end something. A
+	// Claude session can't switch mode in place, so T3 drops the live session
+	// and starts a new one on the next turn. While a turn is in progress,
+	// waiting on your answer to a question or an approval included, that ends
+	// the turn: it fails with "The provider event stream closed unexpectedly".
+	// While the session runs a subagent or a background task, T3 refuses the
+	// change instead ("still running background agents or commands"). T3's own
+	// client never meets either: it keeps the mode with the draft and sends it
+	// with the next message. Plan is T3's interaction mode, which it changes
+	// in place at any time.
+	const modeHeld = (env: Env, t: ShellThread) => providerOf(t.modelSelection.instanceId) === 'claude' && (busy(t) || subagentsOf(env, t.id).some(busy));
 
 	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
@@ -1695,14 +1700,14 @@ export const createT3Backend = (): Backend => {
 			if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
 			await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
 		});
-	// Sends each waiting mode once its thread has stopped working altogether,
-	// not as soon as the subagents end: the agent usually goes on to read what
-	// they found, and T3 holds the mode while that is still arriving.
+	// Sends each waiting mode once its thread has stopped working altogether
+	// (see modeHeld), not as soon as the subagents end: the agent usually goes
+	// on to read what they found, and changing the mode then would end that turn.
 	const releaseModes = () => {
 		for (const [threadId, waiting] of waitingModes) {
 			const env = envWithThreadOrNone(threadId);
 			const t = env?.threads.get(threadId);
-			if (env && t && (busy(t) || modeHeld(env, t))) continue;
+			if (env && t && modeHeld(env, t)) continue;
 			waitingModes.delete(threadId);
 			applyMode(threadId, waiting.mode).then(waiting.resolve, waiting.reject);
 		}

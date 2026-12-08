@@ -151,8 +151,9 @@ export type Thread = {
 	// full-access), or 'plan' while T3's plan interaction mode is on.
 	mode: string;
 	// `mode` is one you chose that T3 can't switch the thread to while its
-	// Claude session runs subagents or background tasks; t3tui sends it to T3
-	// once the thread has stopped working.
+	// Claude session is at work (a turn, a question or approval it waits on,
+	// subagents or background tasks); t3tui sends it to T3 once the thread has
+	// stopped working.
 	modeWaits: boolean;
 	providerInstanceId: string;
 	// The run in progress, or the last one: names the spinner's verb.

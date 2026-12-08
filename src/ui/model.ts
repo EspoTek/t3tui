@@ -54,6 +54,10 @@ export type Asset =
 	| {kind: 'attachment'; attachmentId: string; name: string; mimeType: string}
 	| {kind: 'tool-image'; threadId: string; itemId: string; index: number; name: string};
 
+// A thread a link in the conversation names: the id T3 knows its machine by,
+// and the thread's own id there.
+export type ThreadLink = {environmentId: string; threadId: string};
+
 // A tool's whole output, read from T3 when the expanded view shows the tool:
 // `revision` changes when the item does, so a finished item is read again.
 export type OutputRef = {threadId: string; itemId: string; revision: string};
@@ -254,6 +258,9 @@ export type Backend = {
 	snapshot: () => Snapshot;
 	subscribe: (onChange: () => void) => () => void;
 	openThread: (threadId: string) => void;
+	// The thread a T3 thread link names, by the id the snapshot lists it
+	// under once it is open. Throws, saying why, for a thread t3tui can't open.
+	threadOfLink: (link: ThreadLink) => string;
 	// Shows at once: in the conversation, or in the thread's queue while a turn
 	// is running, with the images pasted into it attached. Rejects if T3
 	// refuses it, and the message is taken back out.

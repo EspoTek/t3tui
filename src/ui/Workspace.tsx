@@ -994,10 +994,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A click on a link in the conversation opens it. T3 has its agents link
 	// files by their path on the thread's machine: one on this Mac opens as it
 	// is, and one on another machine is fetched through T3 and opened as a copy.
+	// A link to a thread opens that thread here, on whichever machine it is.
 	const openLink = (t: Thread, raw: string) => {
 		const target = linkTarget(raw);
 		if (!target) return;
 		if (target.kind === 'url') return act(openOnThisMac(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
+		if (target.kind === 'thread')
+			return act(
+				(async () => {
+					const id = backend.threadOfLink(target.link);
+					// Open in the backend first: a thread that is listed only while
+					// it is open has to be in the snapshot by the time it is selected.
+					backend.openThread(id);
+					select(id);
+				})(),
+			);
 		// A page an agent rendered, an image a tool returned, an attachment:
 		// always a copy fetched through T3, from whichever machine has it.
 		if (target.kind === 'asset') {

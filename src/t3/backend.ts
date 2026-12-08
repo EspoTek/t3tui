@@ -57,15 +57,16 @@ const SHELVED_TAG = 'shelved';
 // T3's own app, or by an agent), even while it still carries the tag from
 // having been kicked; t3tui's unsettle takes the tag off with it.
 export const kicked = (status: Thread['status'], tags: string[] | undefined): boolean => status !== 'settled' && (tags ?? []).includes(SHELVED_TAG);
-// Whether a thread is in the thread list and in Search. A thread you started
-// always is. One an agent made (a task delegated from another machine, a
-// thread an agent launched) is once you have written in it, and before that
-// only while something in it waits on you, which nothing else would show, or
-// while you have it open, so that answering it doesn't take it off the screen
-// under you. (A subagent T3 started is never listed: its requests show in the
-// thread that started it.)
-export const listed = (t: {createdBy: string; latestUserAuthoredMessageAt: string | null}, waitsOnYou: boolean, open: boolean): boolean =>
-	t.createdBy !== 'agent' || t.latestUserAuthoredMessageAt !== null || waitsOnYou || open;
+// Whether a thread is in the thread list and in Search. A task delegated from
+// another machine is once you have written in it, and before that only while
+// something in it waits on you, which nothing else would show, or while you
+// have it open, so that answering it doesn't take it off the screen under you.
+// Every other thread is: one you started, one T3 imported, and one an agent
+// launched, which T3 tells its agents to do only when you ask for a new
+// thread. (A subagent T3 started on the thread's own machine is never listed:
+// its requests show in the thread that started it.)
+export const listed = (t: {delegatedFrom?: unknown; latestUserAuthoredMessageAt: string | null}, waitsOnYou: boolean, open: boolean): boolean =>
+	!t.delegatedFrom || t.latestUserAuthoredMessageAt !== null || waitsOnYou || open;
 
 // ---- T3 shapes we read (only the fields used) ----------------------------
 
@@ -100,9 +101,6 @@ type ShellThread = {
 	// 'provider' for a subagent the agent itself started (Claude's Task),
 	// which asks on its parent; T3 starts the others, such as delegated tasks.
 	creationSource?: string;
-	// Who made the thread: you, an agent (a subagent, a task delegated from
-	// another machine, a thread an agent launched), or T3 itself (an import).
-	createdBy: 'user' | 'agent' | 'system';
 	// When you last wrote in the thread. Messages an agent sends into it
 	// (a delegated task's brief, a follow-up) don't count.
 	latestUserAuthoredMessageAt: string | null;
@@ -1391,12 +1389,19 @@ export const createT3Backend = (): Backend => {
 	// in place at any time.
 	const modeHeld = (env: Env, t: ShellThread) => providerOf(t.modelSelection.instanceId) === 'claude' && (busy(t) || subagentsOf(env, t.id).some(busy));
 
-	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
+	// Whether t3tui shows a thread, in the list and as the open thread, with
+	// `open` saying whether it is the one you have open.
+	const shown = (env: Env, t: ShellThread, open: boolean): boolean => {
 		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
-		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return null;
-		if (!listed(t, waitsOnYou(env, t), t.id === openThreadId)) return null;
+		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return false;
+		if (!listed(t, waitsOnYou(env, t), open)) return false;
 		const project = env.projects.get(t.projectId);
-		if (!project || project.archivedAt) return null;
+		return project !== undefined && !project.archivedAt;
+	};
+
+	const reportedThread = (env: Env, t: ShellThread): Thread | null => {
+		if (!shown(env, t, t.id === openThreadId)) return null;
+		const project = env.projects.get(t.projectId)!;
 		const scratch = project.workspaceRoot === env.config?.scratchWorkspaceRoot;
 		const asks = asksYou(t) ? t.pendingRuntimeRequest : (waitingSubagents(env, t)[0]?.pendingRuntimeRequest ?? null);
 		const guests = (t.pendingGuestMessageCount ?? 0) > 0;
@@ -1908,6 +1913,18 @@ export const createT3Backend = (): Backend => {
 					}
 				}
 			});
+		},
+		// A task delegated from another machine that you haven't written in
+		// isn't listed until it is open (see listed), so a thread is checked
+		// here against what it will be once open.
+		threadOfLink: ({environmentId, threadId}) => {
+			const env = [...envs.values()].find(e => e.environmentId === environmentId);
+			if (!env) throw new Error('That thread is on a machine t3tui isn’t connected to');
+			const t = env.threads.get(threadId);
+			if (!t) throw new Error(env.state.state === 'ready' ? `There’s no thread ${threadId} on ${env.label}; it may have been archived or deleted` : `${env.label} is not connected`);
+			if (t.lineage?.relationshipToParent === 'subagent') throw new Error(`“${t.title}” is a subagent’s thread, which t3tui doesn’t open; its requests show in the thread that started it`);
+			if (!shown(env, t, true)) throw new Error(`“${t.title}” or its project is archived, so t3tui doesn’t show it`);
+			return t.id;
 		},
 		send: (threadId, text, images) => sendMessage(threadId, text, images, {}),
 		implementPlan: request =>

@@ -16,7 +16,7 @@ import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.t
 import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
 import {copyToClipboard, readClipboardImage} from './clipboard.ts';
 import {imagesIn, keepImage} from './editor.ts';
-import {EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettleDialog, UsageDialog, settleDialogRows} from './dialogs.tsx';
+import {EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
 import {SearchScreen} from './Search.tsx';
 import {linkTarget, openOnThisMac} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
@@ -24,6 +24,12 @@ import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {initialState as noUpdate} from '../update/policy.ts';
+
+// Where settling a thread is up to (see settleFlow in Workspace).
+type SettleFlow =
+	| {phase: 'checking' | 'settling'; thread: Thread; since: number}
+	| {phase: 'asking'; thread: Thread; checked: boolean; why: string}
+	| {phase: 'settled'; thread: Thread};
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
@@ -70,15 +76,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const draft = drafts.find(d => d.id === openDraftId) ?? null;
 	const [starting, setStarting] = useState<Starting | null>(null);
 	const [dialog, setDialog] = useState<Dialog>(null);
-	// Threads you asked to settle whose work isn't finished, or couldn't be
-	// checked (`checked` false), with the two sentences on why: each asks
-	// before it is settled, the first one on screen. The question opens over
-	// whatever is there, the search screen included, so it is kept apart from
-	// `dialog`.
-	const [settleAsks, setSettleAsks] = useState<{thread: Thread; checked: boolean; why: string}[]>([]);
-	const settleAsk = settleAsks[0] ?? null;
-	// The threads being checked before they are settled.
-	const settleChecking = useRef(new Set<string>());
+	// Settling a thread, a modal run that holds the keyboard until it is over:
+	// checking whether the thread is finished, asking about one that isn't (or
+	// couldn't be checked: `checked` false), settling it, then the fireworks.
+	// It opens over whatever is there, the search screen included, so it is
+	// kept apart from `dialog`. `flowRun` counts runs: a check or a settle that
+	// comes back after its run was cancelled changes nothing.
+	const [settleFlow, setSettleFlow] = useState<SettleFlow | null>(null);
+	const flowRun = useRef(0);
 	// The machine the project list, New project and Import from GitHub are for.
 	const [listMachine, setListMachine] = useState<string | null>(null);
 	// ? on an empty input: the shortcuts, under the input, until the next key.
@@ -391,35 +396,46 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		showToast(t.shelved ? copy.toasts.unshelved(t.title) : copy.toasts.shelved(t.title));
 		act(backend.setShelved(t.id, !t.shelved));
 	};
-	const settleNow = (t: Thread) => {
+	const endSettle = () => {
+		flowRun.current++;
+		setSettleFlow(null);
+	};
+	// Sends the settle, and on success the fireworks. A settle T3 refuses ends
+	// the run and says why.
+	const settleNow = (t: Thread, run: number) => {
+		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
 		setBroughtOut(t.id);
-		showToast(copy.toasts.settled(t.title));
-		act(backend.settle(t.id));
+		backend.settle(t.id).then(
+			() => {
+				if (flowRun.current === run) setSettleFlow({phase: 'settled', thread: t});
+			},
+			(e: Error) => {
+				if (flowRun.current === run) endSettle();
+				showToast(e.message, c.err, 10_000);
+			},
+		);
 	};
 	// Settling checks first whether the thread's work is finished (see
-	// finished.ts), which takes a few seconds; you can carry on meanwhile. A
-	// finished thread is settled; any other is asked about, and so is one the
-	// check couldn't tell about, with what went wrong.
+	// finished.ts), which takes a few seconds behind a modal panel. A finished
+	// thread is settled; any other is asked about, and so is one the check
+	// couldn't tell about, with what went wrong.
 	const toggleSettle = (t: Thread) => {
 		if (t.status === 'settled') {
 			showToast(copy.toasts.unsettled);
 			return act(backend.unsettle(t.id));
 		}
-		if (settleChecking.current.has(t.id) || settleAsks.some(a => a.thread.id === t.id)) return;
-		settleChecking.current.add(t.id);
-		const checking = copy.settleCheck.checking(t.title);
-		showToast(checking, c.muted, 120_000);
-		const ask = (checked: boolean, why: string) => {
-			setToast(now => (now?.text === checking ? null : now));
-			setSettleAsks(asks => [...asks, {thread: t, checked, why}]);
-		};
-		backend
-			.checkFinished(t.id)
-			.then(
-				verdict => (verdict.finished ? settleNow(t) : ask(true, verdict.why)),
-				(e: Error) => ask(false, copy.settleCheck.failed(e.message)),
-			)
-			.finally(() => settleChecking.current.delete(t.id));
+		const run = ++flowRun.current;
+		setSettleFlow({phase: 'checking', thread: t, since: Date.now()});
+		backend.checkFinished(t.id).then(
+			verdict => {
+				if (flowRun.current !== run) return;
+				if (verdict.finished) settleNow(t, run);
+				else setSettleFlow({phase: 'asking', thread: t, checked: true, why: verdict.why});
+			},
+			(e: Error) => {
+				if (flowRun.current === run) setSettleFlow({phase: 'asking', thread: t, checked: false, why: copy.settleCheck.failed(e.message)});
+			},
+		);
 	};
 	const toggleTerminal = () => {
 		if (!current || draft) return;
@@ -733,7 +749,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// text in the input is cleared (ctrl+z brings it back). It never interrupts
 	// the agent, which Esc does: quitting t3tui leaves agents running.
 	useInterrupt(() => {
-		if (settleAsk) setSettleAsks(asks => asks.slice(1));
+		if (settleFlow) endSettle();
 		else if (dialog) setDialog(null);
 		else if (typing && composer.value) composer.clear(true);
 		setHelp(false);
@@ -819,9 +835,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 
 	useChords((input, key) => {
-		// Settle again while asked whether to settle does nothing: answering
-		// is ↑↓ and Enter, so a doubled ⌘S can't settle a thread that isn't finished.
-		if (settleAsk && input.toLowerCase() === 's') return false;
+		// While a thread is being settled no shortcut acts (the panel on screen
+		// takes every key), so a doubled ⌘S can't settle a thread that isn't
+		// finished and nothing moves out from under the panel.
+		if (settleFlow) return false;
 		// On the search screen, kick and settle act on the thread highlighted there.
 		if (dialog === 'search' && (input.toLowerCase() === 'k' || input.toLowerCase() === 's')) return false;
 		return globalChord(input, key, true);
@@ -1372,21 +1389,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			);
 	}
 
-	const settleDialog = settleAsk ? (
+	const settlePanel = !settleFlow ? null : settleFlow.phase === 'asking' ? (
 		<SettleDialog
-			key={settleAsk.thread.id}
 			width={mainW}
-			thread={settleAsk.thread.title}
-			checked={settleAsk.checked}
-			why={settleAsk.why}
-			onSettle={() => {
-				setSettleAsks(asks => asks.slice(1));
-				settleNow(settleAsk.thread);
-			}}
-			onClose={() => setSettleAsks(asks => asks.slice(1))}
+			thread={settleFlow.thread.title}
+			checked={settleFlow.checked}
+			why={settleFlow.why}
+			onSettle={() => settleNow(settleFlow.thread, flowRun.current)}
+			onClose={endSettle}
 		/>
-	) : null;
-	if (settleDialog) overlay = settleDialog;
+	) : settleFlow.phase === 'settled' ? (
+		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} onDone={endSettle} />
+	) : (
+		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onCancel={endSettle} />
+	);
+	if (settlePanel) overlay = settlePanel;
 
 	const noticeLine = (width: number) => (
 		<Text wrap="truncate-end">
@@ -1404,9 +1421,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			const t = snap.threads.find(x => x.id === id);
 			if (t) fn(t);
 		};
-		// Asking whether to settle a thread that isn't finished takes the bottom
-		// of the search screen, which keeps what you typed and where you were.
-		const asking = settleAsk ? settleDialogRows(settleAsk.thread.title, settleAsk.why, mainW) : 0;
+		// Settling takes the bottom of the search screen, which keeps what you
+		// typed and where you were.
+		const asking = !settleFlow
+			? 0
+			: settleFlow.phase === 'asking'
+				? settleDialogRows(settleFlow.thread.title, settleFlow.why, mainW)
+				: settleFlow.phase === 'settled'
+					? settledRows()
+					: settleCheckRows(settleFlow.thread.title, mainW);
 		column = (
 			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
 				<SearchScreen
@@ -1424,7 +1447,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					onClose={close}
 					onOther={globalChord}
 				/>
-				{settleDialog}
+				{settlePanel}
 			</Box>
 		);
 	} else if (draft && !overlay) {

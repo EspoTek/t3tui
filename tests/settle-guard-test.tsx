@@ -1,8 +1,9 @@
-// Settling checks first whether the thread's work is finished, and asks when
-// it isn't: the end of the conversation Claude is shown, how `claude` is run
-// (against a stand-in `claude` on PATH that records what it was given), then
-// the real Workspace driven by its keys against a fake backend that records
-// what it is asked to do.
+// Settling checks first whether the thread's work is finished, behind a modal
+// panel, asks when it isn't, and sets off fireworks once it is settled: the
+// end of the conversation Claude is shown, how `claude` is run (against a
+// stand-in `claude` on PATH that records what it was given), the fireworks'
+// frames, then the real Workspace driven by its keys against a fake backend
+// that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
 import {PassThrough} from 'node:stream';
 import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -11,6 +12,7 @@ import {join} from 'node:path';
 import {render, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {askIfFinished, conversationTail, type Said} from '../src/t3/finished.ts';
+import {fireworksFrame, fireworksLength} from '../src/ui/Fireworks.tsx';
 import {Workspace} from '../src/ui/Workspace.tsx';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
@@ -74,10 +76,27 @@ fakeClaude(`echo '{"type":"result","is_error":true,"result":"Credit balance is t
 check('claude: an error answer rejects with it', (await rejection(`${bin}:/usr/bin:/bin`)).includes('Credit balance is too low'));
 fakeClaude(`echo '{"type":"result","is_error":false,"result":"I think it is done"}'`);
 check('claude: an answer without the verdict rejects', (await rejection(`${bin}:/usr/bin:/bin`)).includes('without the verdict'));
-check('claude: no claude on PATH rejects', (await rejection('/usr/bin:/bin')).includes("Couldn't run claude"));
+// An empty folder as the whole PATH: on Linux /usr/bin can hold claude itself.
+const nowhere = mkdtempSync(join(tmpdir(), 't3tui-no-claude-'));
+check('claude: no claude on PATH rejects', (await rejection(nowhere)).includes("Couldn't run claude"));
+rmSync(nowhere, {recursive: true});
 rmSync(bin, {recursive: true});
 
-// ---- 3. the workspace, driven by its keys --------------------------------------
+// ---- 3. the fireworks ------------------------------------------------------------
+
+const length = fireworksLength('thread-x', 90, 8);
+const sparks = (frame: number) => fireworksFrame('thread-x', 90, 8, frame).flat().filter(Boolean).length;
+check('fireworks: about two seconds at 70 ms a frame', length * 70 >= 1500 && length * 70 <= 3000);
+same('fireworks: the same thread gets the same show', fireworksFrame('thread-x', 90, 8, 12), fireworksFrame('thread-x', 90, 8, 12));
+check('fireworks: another thread gets another', JSON.stringify(fireworksFrame('thread-y', 90, 8, 12)) !== JSON.stringify(fireworksFrame('thread-x', 90, 8, 12)));
+check('fireworks: every frame fills the panel exactly', [0, 10, length].every(f => {
+	const grid = fireworksFrame('thread-x', 90, 8, f);
+	return grid.length === 8 && grid.every(row => row.length === 90);
+}));
+check('fireworks: sparks fill the sky mid-show', Math.max(...Array.from({length}, (_, f) => sparks(f))) >= 20);
+same('fireworks: and the sky is empty once it is over', sparks(length), 0);
+
+// ---- 4. the workspace, driven by its keys --------------------------------------
 
 const OPEN = 'The change is not deployed yet. Putting the thread away would leave it uncommitted.';
 const thread = (id: string, title: string, minutesAgo: number): Thread => ({
@@ -151,11 +170,9 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
 // t3tui's shortcuts are ⌥ keys outside the Dock app (meta, as Ink reads them).
-const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], 'opt+s': ['s', K({meta: true})], 'opt+k': ['k', K({meta: true})], 'opt+f': ['f', K({meta: true})], 'opt+1': ['1', K({meta: true})]};
+const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], x: ['x', noKey], 'opt+s': ['s', K({meta: true})], 'opt+k': ['k', K({meta: true})], 'opt+f': ['f', K({meta: true})], 'opt+1': ['1', K({meta: true})]};
 const W = 110;
 const H = 40;
-// The question takes no key until none has come for a second (ARM_MS).
-const ARMED = 1150;
 // Renders the workspace and returns a way to press keys and read the screen.
 const start = async (backend: Backend) => {
 	const {bus, dispatch} = createBus();
@@ -194,78 +211,98 @@ const start = async (backend: Backend) => {
 };
 const ASKED = "This thread isn't finished. Are you sure you want to settle it?";
 const UNKNOWN = "t3tui couldn't tell whether this thread is finished. Are you sure you want to settle it?";
-const bottom = (screen: string) => screen.split('\n').slice(-14).join('\n');
+const CHECKING = 'Checking whether this thread is finished before settling it';
+const bottom = (screen: string) => screen.split('\n').slice(-16).join('\n');
+// Whether the eight rows of sky above the "✓ Settled" line hold anything.
+const sparked = (screen: string) => {
+	const lines = screen.split('\n');
+	const at = lines.findIndex(l => l.includes('✓ Settled'));
+	return at >= 8 && lines.slice(at - 8, at).some(l => l.trim() !== '');
+};
 
 {
-	const {backend, settled, checked} = fakeBackend([thread('t1', 'Queue change', 1)], {t1: {finished: false, why: OPEN}});
+	const {backend, settled, checked, kicks} = fakeBackend([thread('t1', 'Queue change', 1)], {t1: {finished: false, why: OPEN}}, 400);
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
-	check('open: while it checks, it says so', (await ws.screen()).includes('Checking whether "Queue change" is finished'));
-	await ws.press('opt+s');
-	await sleep(200);
-	same('open: settling again while it checks doesn’t check twice', checked, ['t1']);
 	let screen = await ws.screen();
+	check('open: while it checks, a modal panel says so', screen.includes(CHECKING) && screen.includes('Claude is reading the end of the conversation') && screen.includes('Esc to cancel'));
+	await ws.press('opt+s', 'opt+k', 'x');
+	screen = await ws.screen();
+	same('open: settling again while it checks does nothing', checked, ['t1']);
+	check('open: nor does any other shortcut or key', screen.includes(CHECKING) && kicks.length === 0);
+	await sleep(400);
+	screen = await ws.screen();
 	check('open: it asks, with the two sentences on why', screen.includes(ASKED) && screen.includes('The change is not deployed yet.') && screen.includes('would leave it uncommitted.') && screen.includes('Queue change'));
 	same('open: nothing is settled while it asks', settled, []);
-	await ws.press('down', 'enter');
-	same('open: keys in its first second do nothing', settled, []);
 	await ws.press('opt+s');
-	same('open: nor does settling again', settled, []);
-	await sleep(ARMED);
+	same('open: settling again while it asks does nothing', settled, []);
 	await ws.press('enter');
 	screen = await ws.screen();
 	same('open: Enter on the first choice leaves it as it is', settled, []);
-	check('open: and the question is gone', !bottom(screen).includes(ASKED));
+	check('open: and the panel is gone', !bottom(screen).includes(ASKED) && !bottom(screen).includes(CHECKING));
 	await ws.press('opt+s');
-	await sleep(200 + ARMED);
+	await sleep(500);
 	await ws.press('esc');
 	same('open: Esc leaves it as it is', settled, []);
 	await ws.press('opt+s');
-	await sleep(200 + ARMED);
+	await sleep(500);
 	await ws.press('down', 'enter');
+	await sleep(150);
+	screen = await ws.screen();
 	same('open: "Yes, settle it" settles it', settled, ['t1']);
+	check('open: and sets off fireworks over what was settled', sparked(screen) && bottom(screen).includes('Settled "Queue change"'));
+	await sleep(2600);
+	check('open: which end by themselves after a couple of seconds', !bottom(await ws.screen()).includes('Settled "Queue change"'));
 	ws.stop();
 }
 {
 	const {backend, settled} = fakeBackend([thread('t2', 'Finished change', 1)], {t2: {finished: true, why: ''}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
-	await sleep(200);
+	await sleep(250);
 	const screen = await ws.screen();
 	same('finished: a finished thread is settled without asking', settled, ['t2']);
-	check('finished: and says so', !screen.includes(ASKED) && screen.includes('Settled "Finished change"'));
+	check('finished: with fireworks', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Finished change"'));
+	await ws.press('x');
+	check('finished: any key ends them sooner', !bottom(await ws.screen()).includes('Settled "Finished change"'));
+	ws.stop();
+}
+{
+	const {backend, settled} = fakeBackend([thread('t5', 'Slow check', 1)], {t5: {finished: true, why: ''}}, 400);
+	const ws = await start(backend);
+	await ws.press('opt+1', 'opt+s', 'esc');
+	await sleep(500);
+	const screen = await ws.screen();
+	same('cancel: Esc while it checks leaves the thread as it is', settled, []);
+	check('cancel: and nothing opens when the check comes back', !bottom(screen).includes(CHECKING) && !sparked(screen));
 	ws.stop();
 }
 {
 	const {backend, settled} = fakeBackend([thread('t3', 'Offline thread', 1)], {t3: new Error('MacBook Pro is not connected')});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
-	await sleep(200);
+	await sleep(250);
 	const screen = await ws.screen();
 	check('failed: a check that fails asks, saying what went wrong', screen.includes(UNKNOWN) && screen.includes('The check failed: MacBook Pro is not connected'));
 	same('failed: and settles nothing by itself', settled, []);
-	await sleep(ARMED);
 	await ws.press('down', 'enter');
 	same('failed: "Yes, settle it" still settles it', settled, ['t3']);
 	ws.stop();
 }
 {
-	const {backend, settled} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}, b: {finished: false, why: 'Second is open. It would be lost too.'}}, 400);
+	const {backend, settled} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}, b: {finished: true, why: ''}});
 	const ws = await start(backend);
-	// Both are settled before either check has come back.
-	await ws.press('opt+f', 'opt+s', 'down', 'opt+s');
-	await sleep(500);
+	await ws.press('opt+f', 'opt+s');
+	await sleep(250);
 	let screen = await ws.screen();
-	check('search: settling from Search asks under the search screen', screen.includes(ASKED) && screen.includes('Search') && screen.includes('First is open.'));
-	await sleep(ARMED);
-	await ws.press('enter');
+	check('search: settling from Search asks under the search screen', screen.includes(ASKED) && screen.includes('Type to search') && screen.includes('First is open.'));
+	await ws.press('enter', 'down', 'opt+s');
+	await sleep(250);
 	screen = await ws.screen();
-	check('search: two settles ask one after the other', screen.includes('Second is open.') && !screen.includes('First is open.'));
-	await sleep(ARMED);
-	await ws.press('down', 'enter');
-	same('search: each is answered on its own', settled, ['b']);
-	screen = await ws.screen();
-	check('search: and Search stays open throughout', !bottom(screen).includes(ASKED) && screen.includes('Search'));
+	same('search: the next thread down settles on its own', settled, ['b']);
+	check('search: with fireworks under the search screen', sparked(screen) && screen.includes('Settled "Second thread"') && screen.includes('Type to search'));
+	await ws.press('x');
+	check('search: and Search stays open afterwards', !bottom(await ws.screen()).includes('Settled "Second thread"') && (await ws.screen()).includes('Type to search'));
 	ws.stop();
 }
 {

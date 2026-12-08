@@ -4,8 +4,8 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
 import {ago, useBackend} from './backend.tsx';
-import {POPUP, isChord, isCtrl, isText, useKeys} from './keys.tsx';
-import {useArmed} from './prompts.tsx';
+import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
+import {FIREWORKS_ROWS, Fireworks} from './Fireworks.tsx';
 import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
@@ -224,14 +224,37 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 	);
 };
 
-// ---------------------------------------------------------------- settling a thread that isn't finished
+// ---------------------------------------------------------------- settling a thread
+
+// Settling is one modal run (see toggleSettle in Workspace): a panel that says
+// the thread is being checked (or settled), the question for a thread that
+// isn't finished, then a few fireworks once it is settled. Each takes the
+// keyboard until it is done, in place of the input or under the search screen.
+
+const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
+// While Claude reads the thread, or while T3 settles it. Esc cancels a check
+// and leaves the thread as it is; a settle that has been sent can't be.
+export const settleCheckRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
+export const SettleCheckPanel = ({width, thread, settling, since, onCancel}: {width: number; thread: string; settling: boolean; since: number; onCancel: () => void}) => {
+	const tick = useTick(120);
+	useKeys((_input, key) => {
+		if (key.escape && !settling) onCancel();
+	}, DIALOG);
+	return (
+		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.cancel}>
+			<Text>
+				<Text color={c.claude}>{`  ${g.star[tick % g.star.length]}`}</Text>
+				<Text color={c.shimmer}>{` ${settling ? copy.settleCheck.settling : copy.settleCheck.reading}`}</Text>
+				<Text color={c.muted}>{` (${elapsedText(since)})`}</Text>
+			</Text>
+		</Dialog>
+	);
+};
 
 // Asked before settling a thread whose work isn't finished (see finished.ts),
 // with the two sentences on what is still open, or why t3tui couldn't tell
-// (`checked` false). It opens when the check comes back, a few seconds after
-// the settle, perhaps while you are typing elsewhere, so like a prompt it
-// takes no key until none has come for a second; and "No" is chosen to begin
-// with, so an Enter meant for something else settles nothing.
+// (`checked` false). "No" is chosen to begin with, so an Enter alone settles
+// nothing.
 const WHY_ROWS = 6;
 const whyLines = (why: string, width: number): string[] => {
 	const lines = wrapText(why, width - 6);
@@ -241,9 +264,7 @@ const whyLines = (why: string, width: number): string[] => {
 export const settleDialogRows = (thread: string, why: string, width: number) => dialogChrome(thread, width) + whyLines(why, width).length + 1 + 2;
 export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {width: number; thread: string; checked: boolean; why: string; onSettle: () => void; onClose: () => void}) => {
 	const [sel, setSel] = useState(0);
-	const armed = useArmed(true);
 	useKeys((input, key) => {
-		if (!armed()) return;
 		if (key.escape) return onClose();
 		if (key.return) return sel === 1 ? onSettle() : onClose();
 		setSel(moveSel(input, key, sel, 2, true));
@@ -257,6 +278,20 @@ export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {
 			<Choice selected={sel === 0} label={copy.settleCheck.keep} />
 			<Choice selected={sel === 1} label={copy.settleCheck.settle} />
 		</Dialog>
+	);
+};
+
+// Fireworks over a rule, and what was settled under them, for about two
+// seconds; any key ends them sooner.
+export const settledRows = () => 1 + FIREWORKS_ROWS + 1;
+export const SettledPanel = ({width, threadId, thread, onDone}: {width: number; threadId: string; thread: string; onDone: () => void}) => {
+	useKeys(() => onDone(), DIALOG);
+	return (
+		<Box flexDirection="column" width={width} flexShrink={0}>
+			<Text color={c.settled}>{g.edge.repeat(width)}</Text>
+			<Fireworks seed={threadId} width={width} onDone={onDone} />
+			<Text color={c.settled} bold wrap="truncate-end">{`  ${g.settled} ${copy.toasts.settled(thread)}`}</Text>
+		</Box>
 	);
 };
 

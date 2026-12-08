@@ -41,7 +41,7 @@ const ARM_MS = 1000;
 // Whether a key may act yet: false until no key has come for ARM_MS since
 // `active` became true, and each call that answers false starts the wait
 // again. Call it before useKeys, so the wait starts before keys arrive.
-export const useArmed = (active: boolean) => {
+const useArmed = (active: boolean) => {
 	const armsAt = useRef(0);
 	useEffect(() => {
 		if (active) armsAt.current = Date.now() + ARM_MS;

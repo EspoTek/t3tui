@@ -251,7 +251,11 @@ export const copy = {
 	},
 	// Settling checks first whether the thread's work is finished (finished.ts).
 	settleCheck: {
-		checking: (title: string) => `Checking whether "${title}" is finished before settling it…`,
+		checkingTitle: 'Checking whether this thread is finished before settling it',
+		reading: 'Claude is reading the end of the conversation',
+		cancel: 'Esc to cancel and leave the thread as it is',
+		settlingTitle: 'Settling this thread',
+		settling: 'Settling it in T3',
 		title: "This thread isn't finished. Are you sure you want to settle it?",
 		unknownTitle: "t3tui couldn't tell whether this thread is finished. Are you sure you want to settle it?",
 		failed: (why: string) => `The check failed: ${why}`,

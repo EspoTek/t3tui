@@ -9,6 +9,7 @@ const tests = [
 	'keywords-test.mts',
 	'order-test.mts',
 	'selection-test.mts',
+	'markdown-test.mts',
 	'requests-test.tsx',
 	'settle-guard-test.tsx',
 	'tapir-test.tsx',

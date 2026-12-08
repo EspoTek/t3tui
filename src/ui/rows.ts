@@ -12,6 +12,7 @@ export type Span = {
 	dimColor?: boolean;
 	italic?: boolean;
 	underline?: boolean;
+	strikethrough?: boolean;
 	inverse?: boolean;
 	// Where a click on this text goes: the target of a Markdown link that t3tui
 	// can open (a file by its absolute path, or a web address).

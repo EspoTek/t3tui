@@ -40,6 +40,41 @@ export const c = {
 	highlight: '#ffc107',
 } as const;
 
+// The colours Claude Code gives code in a dark theme (Monokai Extended), by
+// highlight.js scope, copied from the table in Claude Code 2.1.337's bundle.
+// A scope that isn't listed takes the colour of the one around it. `storage`
+// is the keyword colour for the words in `declares`, as Claude Code has it.
+export const syntax = {
+	text: '#f8f8f2',
+	storage: '#66d9ef',
+	declares: new Set(['const', 'let', 'var', 'function', 'class', 'type', 'interface', 'enum', 'namespace', 'module', 'def', 'fn', 'func', 'struct', 'trait', 'impl']),
+	scopes: {
+		keyword: '#f92672',
+		operator: '#f92672',
+		built_in: '#a6e22e',
+		type: '#a6e22e',
+		title: '#a6e22e',
+		'title.function': '#a6e22e',
+		'title.class': '#a6e22e',
+		'title.class.inherited': '#a6e22e',
+		attr: '#a6e22e',
+		attribute: '#a6e22e',
+		literal: '#be84ff',
+		number: '#be84ff',
+		symbol: '#be84ff',
+		string: '#e6db74',
+		regexp: '#e6db74',
+		params: '#fd971f',
+		comment: '#75715e',
+		meta: '#75715e',
+		variable: '#f8f8f2',
+		'variable.language': '#f8f8f2',
+		property: '#f8f8f2',
+		punctuation: '#f8f8f2',
+		subst: '#f8f8f2',
+	} as Record<string, string>,
+};
+
 // Terminal.app's 16 colours, by the names Ink knows them by. The t3tui app's
 // Alacritty carries the same palette (dock/alacritty.toml).
 const PALETTE: Record<string, string> = {

@@ -1,86 +1,28 @@
-import {c} from './theme.ts';
-import {trunc, wrapText} from './ui.tsx';
+import {Lexer, type MarkedToken, type Token, type Tokens} from 'marked';
+import {common, createLowlight} from 'lowlight';
+import {decodeHTMLStrict} from 'entities/decode';
+import {c, syntax} from './theme.ts';
+import {wrapText} from './ui.tsx';
 import {markdownOpens} from './links.ts';
-import {expandTabs, type Row, type Span} from './rows.ts';
+import {expandRowTabs, type Row, type Span} from './rows.ts';
 
-// Enough Markdown for agent replies, drawn the way Claude Code does: headings
-// and **bold** in bold, `code` in the accent colour, fenced blocks unwrapped in
-// grey, bullets as •, links as their text. A link t3tui can open (see
-// links.ts) is underlined in the accent colour and carries its target, so a
-// click on it can be followed; any other link is underlined only. Styling
-// carries across wrapped lines, so a bold phrase or a link split by the wrap
-// keeps its look on both rows. The result is a list of terminal rows (see
-// rows.ts), each one row tall.
+// Agent replies and plans, drawn the way Claude Code draws them. marked, the
+// parser Claude Code uses, reads the Markdown as GitHub does, and this file
+// turns its tokens into terminal rows (see rows.ts), each one row tall:
+// headings in bold (the first level also italic and underlined), **bold**,
+// *italic*, ~~struck~~, `code` in the accent colour, fenced code coloured by
+// highlight.js (through lowlight) in Claude Code's colours, lists with
+// bullets, numbers or task boxes, quotes behind a bar, and tables in box
+// lines. A link t3tui can open (see links.ts) is underlined in the accent
+// colour and carries its target, so a click on it can be followed; any other
+// link is underlined only. A paragraph is wrapped on the text it shows, so a
+// link counts only its text towards the width, and a style split by the wrap
+// keeps its look on both rows.
 
-type State = {bold: boolean; code: boolean};
-
-const LINK = /^\[([^\]]+)\]\(([^)\s]+)\)/;
-
-// A line with its links replaced by their text, and for each character of link
-// text, where its link goes. Links are only read outside `code`, which starts
-// from `code` and is toggled by each backtick met outside a link.
-type Links = (string | undefined)[];
-const resolveLinks = (line: string, code: boolean): {text: string; link: Links} => {
-	let text = '';
-	const link: Links = [];
-	for (let i = 0; i < line.length; i++) {
-		const ch = line[i]!;
-		const m = !code && ch === '[' ? LINK.exec(line.slice(i)) : null;
-		if (m) {
-			text += m[1]!;
-			for (let k = 0; k < m[1]!.length; k++) link.push(m[2]!);
-			i += m[0].length - 1;
-			continue;
-		}
-		if (ch === '`') code = !code;
-		text += ch;
-		link.push(undefined);
-	}
-	return {text, link};
-};
-
-// The spans of one row of text: backticks toggle code and ** toggles bold,
-// both carried in `state` from row to row. Link text is shown as it is.
-const styled = (text: string, link: Links, state: State, bold = false): Span[] => {
-	const spans: Span[] = [];
-	let buf = '';
-	let target: string | undefined;
-	const flush = () => {
-		if (buf) {
-			const opens = target !== undefined && markdownOpens(target);
-			spans.push({text: buf, bold: state.bold || bold, color: state.code || opens ? c.accent : undefined, underline: target !== undefined, ...(opens ? {link: target} : {})});
-		}
-		buf = '';
-	};
-	for (let i = 0; i < text.length; i++) {
-		const ch = text[i]!;
-		if (link[i] !== target) {
-			flush();
-			target = link[i];
-		}
-		const underline = target !== undefined;
-		if (!underline && ch === '`') {
-			flush();
-			state.code = !state.code;
-			continue;
-		}
-		if (!underline && !state.code && ch === '*' && text[i + 1] === '*' && link[i + 1] === undefined) {
-			flush();
-			state.bold = !state.bold;
-			i++;
-			continue;
-		}
-		buf += ch;
-	}
-	flush();
-	return spans;
-};
-
-// One already-wrapped line of Markdown source as spans.
-const inline = (line: string, state: State, bold = false): Span[] => {
-	const {text, link} = resolveLinks(line, state.code);
-	return styled(text, link, state, bold);
-};
+// How a character is drawn: a span without its text.
+type Look = Omit<Span, 'text' | 'chrome' | 'wrap'>;
+const sameLook = (a: Look, b: Look) =>
+	a === b || (a.color === b.color && a.bold === b.bold && a.italic === b.italic && a.underline === b.underline && a.strikethrough === b.strikethrough && a.link === b.link);
 
 // wrapText on text whose characters carry a mark (one for each UTF-16 unit),
 // giving each wrapped line its marks. wrapText only drops line breaks and
@@ -106,103 +48,291 @@ export const wrapMarked = <T,>(text: string, mark: T[], width: number): {text: s
 // Marks a row's last span with how the row was wrapped (see rows.ts).
 export const wrapping = (spans: Span[], wrap: string | undefined): Span[] => (wrap === undefined || !spans.length ? spans : [...spans.slice(0, -1), {...spans.at(-1)!, wrap}]);
 
-// A run of Markdown text wrapped on the text it shows, so a link counts only
-// its text towards the width and stays underlined on both sides of a break.
-const wrapped = (source: string, width: number, state: State, bold = false): Span[][] => {
-	const {text, link} = resolveLinks(source, false);
-	return wrapMarked(text, link, width).map(l => wrapping(styled(l.text, l.mark, state, bold), l.wrap));
+// ---- inline text
+
+// Inline tokens as the text they show, with a look for each UTF-16 unit of it.
+type Styled = {text: string; look: Look[]};
+const add = (out: Styled, text: string, look: Look) => {
+	out.text += text;
+	for (let i = 0; i < text.length; i++) out.look.push(look);
 };
 
-// `chrome` is for a prefix that is only layout: the indent under a bullet, a quote's bar.
-const prefixed = (prefix: string, spans: Span[], chrome = false): Row => [{text: prefix, color: c.muted, ...(chrome ? {chrome} : {})}, ...spans];
+const linked = (look: Look, href: string): Look => (markdownOpens(href) ? {...look, underline: true, color: c.accent, link: href} : {...look, underline: true});
 
-// ---- tables
-
-const isRow = (line: string) => /^\s*\|.*\|\s*$/.test(line);
-const isDivider = (line: string) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line);
-const cellsOf = (line: string) =>
-	line
-		.trim()
-		.replace(/^\|/, '')
-		.replace(/\|$/, '')
-		.split('|')
-		.map(cell => cell.trim());
-// Markdown links count only their text towards the width.
-const visible = (line: string) => line.replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1');
-// What a cell shows once its **bold** and `code` markers are drawn as styles.
-const shown = (cell: string) => visible(cell).replace(/\*\*|`/g, '');
-
-// A Markdown table drawn with box lines, its header bold. Columns that don't
-// fit are narrowed from the widest down, and their cells end in …
-const tableRows = (rows: string[][], width: number): Row[] => {
-	const cols = Math.max(...rows.map(r => r.length));
-	const widths = Array.from({length: cols}, (_, i) => Math.max(1, ...rows.map(r => shown(r[i] ?? '').length)));
-	const room = width - (cols * 3 + 1);
-	while (widths.reduce((a, b) => a + b, 0) > room && Math.max(...widths) > 3) widths[widths.indexOf(Math.max(...widths))]!--;
-	const line = (l: string, m: string, r: string): Row => [{text: l + widths.map(w => '─'.repeat(w + 2)).join(m) + r, color: c.muted}];
-	const row = (r: string[], header: boolean): Row => [
-		...widths.flatMap((w, i): Span[] => {
-			const cell = r[i] ?? '';
-			const fits = shown(cell).length <= w;
-			return [
-				{text: i === 0 ? '│ ' : ' │ ', color: c.muted},
-				...(fits ? inline(cell, {bold: false, code: false}, header) : [{text: trunc(shown(cell), w), bold: header}]),
-				{text: ' '.repeat(Math.max(0, w - Math.min(w, shown(cell).length)))},
-			];
-		}),
-		{text: ' │', color: c.muted},
-	];
-	return [line('┌', '┬', '┐'), row(rows[0]!, true), line('├', '┼', '┤'), ...rows.slice(1).map(r => row(r, false)), line('└', '┴', '┘')];
-};
-
-export const markdownRows = (text: string, width: number): Row[] => {
-	const out: Row[] = [];
-	let fence = false;
-	const all = text.split('\n');
-	for (let n = 0; n < all.length; n++) {
-		const raw = all[n]!;
-		// A header row followed by a |---| divider starts a table.
-		if (!fence && isRow(raw) && isDivider(all[n + 1] ?? '')) {
-			const rows = [cellsOf(raw)];
-			n += 2;
-			while (n < all.length && isRow(all[n]!)) rows.push(cellsOf(all[n++]!));
-			n--;
-			out.push(...tableRows(rows, width));
-			continue;
-		}
-		if (/^\s*```/.test(raw)) {
-			fence = !fence;
-			continue;
-		}
-		if (fence) {
-			// Tabs are expanded before the line is cut, so a tab-indented line
-			// that is too long ends in … at the edge like any other.
-			const line = trunc(expandTabs('  ' + raw), width);
-			out.push([{text: line.slice(0, 2), color: c.muted, chrome: true}, {text: line.slice(2), color: c.muted}]);
-			continue;
-		}
-		const heading = /^(#{1,6})\s+(.*)$/.exec(raw);
-		const bullet = /^(\s*)[-*]\s+(.*)$/.exec(raw);
-		const numbered = /^(\s*)(\d+\.)\s+(.*)$/.exec(raw);
-		const quote = /^>\s?(.*)$/.exec(raw);
-		const state = {bold: false, code: false};
-		if (/^\s*(---|\*\*\*|___)\s*$/.test(raw)) {
-			out.push([{text: '─'.repeat(Math.min(width, 40)), color: c.rule}]);
-		} else if (heading) {
-			out.push(...wrapped(heading[2]!, width, state, true));
-		} else if (bullet || numbered) {
-			const indent = (bullet ? bullet[1]! : numbered![1]!).length;
-			const marker = bullet ? '• ' : `${numbered![2]} `;
-			const body = bullet ? bullet[2]! : numbered![3]!;
-			const lead = ' '.repeat(indent) + marker;
-			wrapped(body, Math.max(10, width - lead.length), state).forEach((spans, i) => out.push(prefixed(i === 0 ? lead : ' '.repeat(lead.length), spans, i > 0)));
-		} else if (quote) {
-			for (const spans of wrapped(quote[1]!, width - 2, state)) out.push(prefixed('│ ', spans, true));
-		} else if (raw.trim() === '') {
-			out.push([]);
-		} else {
-			out.push(...wrapped(raw, width, state));
+const styledText = (tokens: Token[], look: Look, out: Styled = {text: '', look: []}): Styled => {
+	for (const token of tokens) {
+		const t = token as MarkedToken;
+		switch (t.type) {
+			case 'text':
+				// In a tight list item, the item's text is a token holding its inline tokens.
+				// marked leaves named entities such as &amp; for HTML to decode, and
+				// turns & into &amp; when the text also has a numbered one, so a
+				// terminal decodes them itself. Only an entity that ends in ; counts,
+				// as in CommonMark, so "?a=1&copy=2" in a sentence stays as written.
+				if (t.tokens) styledText(t.tokens, look, out);
+				else add(out, decodeHTMLStrict(t.text), look);
+				break;
+			case 'escape':
+				add(out, t.text, look);
+				break;
+			case 'strong':
+				styledText(t.tokens, {...look, bold: true}, out);
+				break;
+			case 'em':
+				styledText(t.tokens, {...look, italic: true}, out);
+				break;
+			case 'del':
+				styledText(t.tokens, {...look, strikethrough: true}, out);
+				break;
+			case 'codespan':
+				add(out, t.text, {...look, color: c.accent});
+				break;
+			case 'br':
+				add(out, '\n', look);
+				break;
+			case 'link':
+				styledText(t.tokens, linked(look, t.href), out);
+				break;
+			case 'image':
+				add(out, t.text || t.href, linked(look, t.href));
+				break;
+			case 'checkbox':
+				// Drawn by the list item, in place of its bullet.
+				break;
+			default:
+				// Inline HTML, as written, as Claude Code shows it.
+				add(out, t.raw, look);
 		}
 	}
 	return out;
 };
+
+// Text as spans: one for each run of characters that look the same.
+const spansOf = (text: string, look: Look[]): Span[] => {
+	const spans: Span[] = [];
+	for (let at = 0; at < text.length; ) {
+		let end = at + 1;
+		while (end < text.length && sameLook(look[end]!, look[at]!)) end++;
+		spans.push({...look[at]!, text: text.slice(at, end)});
+		at = end;
+	}
+	return spans;
+};
+
+const wrappedRows = ({text, look}: Styled, width: number): Row[] => wrapMarked(text, look, width).map(l => wrapping(spansOf(l.text, l.mark), l.wrap));
+const plainRows = (text: string, width: number, look: Look): Row[] => wrappedRows({text, look: new Array<Look>(text.length).fill(look)}, width);
+
+// Spans cut to a width, ending in … when they don't fit.
+const cut = (spans: Span[], width: number): Span[] => {
+	if (spans.reduce((n, s) => n + s.text.length, 0) <= width) return spans;
+	const out: Span[] = [];
+	let room = width - 1;
+	for (const s of spans) {
+		if (room <= 0) break;
+		out.push({...s, text: s.text.slice(0, room)});
+		room -= s.text.length;
+	}
+	return width > 0 ? [...out, {text: '…', color: c.muted}] : [];
+};
+
+// ---- code
+
+const lowlight = createLowlight(common);
+type Hast = ReturnType<typeof lowlight.highlight>['children'][number];
+
+// highlight.js writes the scope "title.function" as the classes
+// "hljs-title function_", and "title.class.inherited" as
+// "hljs-title class_ inherited__".
+const scopeOf = (classes: string[]): string => {
+	const [base, ...rest] = classes.filter(k => k.startsWith('hljs-') || k.endsWith('_'));
+	return base?.startsWith('hljs-') ? [base.slice(5), ...rest.map(k => k.replace(/_+$/, ''))].join('.') : '';
+};
+// The most specific colour listed for a scope, or the colour around it.
+const colourOf = (scope: string, around: string): string => {
+	for (let s = scope; s; s = s.includes('.') ? s.slice(0, s.lastIndexOf('.')) : '') {
+		const colour = syntax.scopes[s];
+		if (colour) return colour;
+	}
+	return around;
+};
+
+// Code coloured by highlight.js, a row for each of its lines. The whole block
+// is highlighted at once, so a comment or string that runs over several lines
+// keeps its colour on all of them.
+const highlightedLines = (code: string, language: string): Row[] => {
+	const lines: Row[] = [[]];
+	const walk = (nodes: Hast[], colour: string) => {
+		for (const node of nodes) {
+			if (node.type === 'text') {
+				node.value.split('\n').forEach((part, i) => {
+					if (i > 0) lines.push([]);
+					if (part) lines.at(-1)!.push({text: part, color: colour});
+				});
+			} else if (node.type === 'element') {
+				const className = node.properties['className'];
+				const scope = scopeOf(Array.isArray(className) ? className.map(String) : []);
+				const only = node.children.length === 1 && node.children[0]!.type === 'text' ? node.children[0]!.value.trim() : '';
+				walk(node.children, scope === 'keyword' && syntax.declares.has(only) ? syntax.storage : colourOf(scope, colour));
+			}
+		}
+	};
+	walk(lowlight.highlight(language, code).children, syntax.text);
+	return lines;
+};
+
+// A fenced block as Claude Code draws it: with a language highlight.js knows,
+// coloured; with one it doesn't, in the code's own foreground; with none, all
+// in the accent colour, like `code` in a sentence. Each line sits behind a
+// two-column gutter and is cut with … at the edge. Tabs are expanded first, so
+// a tab-indented line that is too long is cut like any other.
+const codeRows = (code: Tokens.Code, width: number): Row[] => {
+	const lang = code.lang ?? '';
+	const word = /^[\w.+#-]+/.exec(lang)?.[0] ?? '';
+	const lines =
+		!lang && code.codeBlockStyle !== 'indented'
+			? code.text.split('\n').map((line): Row => (line ? [{text: line, color: c.accent}] : []))
+			: highlightedLines(code.text, lowlight.registered(lang) ? lang : lowlight.registered(word) ? word : 'plaintext');
+	return lines.map((line): Row => [{text: '  ', chrome: true}, ...cut(expandRowTabs(line), width - 2)]);
+};
+
+// ---- lists
+
+// Claude Code numbers a list 1, 2, 3; a list inside one a, b, c; and a list
+// inside that i, ii, iii.
+const letters = (n: number): string => {
+	let s = '';
+	for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(97 + ((n - 1) % 26)) + s;
+	return s;
+};
+const ROMAN: [number, string][] = [
+	[1000, 'm'],
+	[900, 'cm'],
+	[500, 'd'],
+	[400, 'cd'],
+	[100, 'c'],
+	[90, 'xc'],
+	[50, 'l'],
+	[40, 'xl'],
+	[10, 'x'],
+	[9, 'ix'],
+	[5, 'v'],
+	[4, 'iv'],
+	[1, 'i'],
+];
+const roman = (n: number): string => {
+	let s = '';
+	for (const [value, numeral] of ROMAN) for (; n >= value; n -= value) s += numeral;
+	return s;
+};
+
+type Context = {depth: number; look: Look};
+
+// Each item behind its bullet, number or task box (☒ done, ☐ not yet), with
+// the rows under its first indented to line up with its text. The indent of a
+// row that carries on a wrapped line is only layout, so a copy leaves it out;
+// a row that starts a line of its own keeps it, so a nested list is copied
+// nested.
+const listRows = (list: Tokens.List, width: number, context: Context): Row[] => {
+	const first = list.start === '' ? 1 : list.start;
+	const last = first + list.items.length - 1;
+	const number = (n: number) => (context.depth === 1 && first >= 1 ? letters(n) : context.depth === 2 && first >= 1 && last <= 3999 ? roman(n) : String(n));
+	const markers = list.items.map((item, i) => {
+		const box = item.task ? (item.checked ? '☒' : '☐') : '';
+		return list.ordered ? `${number(first + i)}.${box ? ` ${box}` : ''}` : box || '•';
+	});
+	const room = Math.max(...markers.map(m => m.length));
+	const out: Row[] = [];
+	list.items.forEach((item, i) => {
+		if (i > 0 && list.loose) out.push([]);
+		const lead = `${markers[i]!.padStart(room)} `;
+		const hang = ' '.repeat(lead.length);
+		const body = blockRows(item.tokens, Math.max(10, width - lead.length), {depth: context.depth + 1, look: context.look});
+		if (!body.length) out.push([{text: lead.trimEnd(), color: c.muted}]);
+		body.forEach((row, k) => {
+			if (k === 0) out.push([{text: lead, color: c.muted}, ...row]);
+			else if (!row.length) out.push(row);
+			else out.push([{text: hang, ...(body[k - 1]!.at(-1)?.wrap !== undefined ? {chrome: true} : {})}, ...row]);
+		});
+	});
+	return out;
+};
+
+// ---- tables
+
+// A table drawn with box lines, its header bold and each column aligned as
+// its divider says. Columns that don't fit are narrowed from the widest down,
+// and their cells end in …
+const tableRows = (table: Tokens.Table, width: number): Row[] => {
+	const grid = [table.header, ...table.rows].map((cells, r) => cells.map(cell => styledText(cell.tokens, r === 0 ? {bold: true} : {})));
+	const cols = table.header.length;
+	const widths = Array.from({length: cols}, (_, i) => Math.max(1, ...grid.map(r => r[i]?.text.length ?? 0)));
+	const room = width - (cols * 3 + 1);
+	while (widths.reduce((a, b) => a + b, 0) > room && Math.max(...widths) > 3) widths[widths.indexOf(Math.max(...widths))]!--;
+	const line = (l: string, m: string, r: string): Row => [{text: l + widths.map(w => '─'.repeat(w + 2)).join(m) + r, color: c.muted}];
+	const row = (cells: Styled[]): Row => [
+		...widths.flatMap((w, i): Span[] => {
+			const cell = cells[i] ?? {text: '', look: []};
+			const gap = Math.max(0, w - cell.text.length);
+			const before = table.align[i] === 'right' ? gap : table.align[i] === 'center' ? Math.floor(gap / 2) : 0;
+			return [
+				{text: i === 0 ? '│ ' : ' │ ', color: c.muted},
+				...(before ? [{text: ' '.repeat(before)}] : []),
+				...cut(spansOf(cell.text, cell.look), w),
+				...(gap > before ? [{text: ' '.repeat(gap - before)}] : []),
+			];
+		}),
+		{text: ' │', color: c.muted},
+	];
+	return [line('┌', '┬', '┐'), row(grid[0]!), line('├', '┼', '┤'), ...grid.slice(1).map(row), line('└', '┴', '┘')];
+};
+
+// ---- blocks
+
+const blockRow = (token: Token, width: number, context: Context): Row[] => {
+	const t = token as MarkedToken;
+	switch (t.type) {
+		case 'space':
+			// One or more blank lines between blocks.
+			return [[]];
+		case 'paragraph':
+			return wrappedRows(styledText(t.tokens, context.look), width);
+		case 'text':
+			// A tight list item's text, which holds its inline tokens.
+			return wrappedRows(styledText([t], context.look), width);
+		case 'heading':
+			return wrappedRows(styledText(t.tokens, {...context.look, bold: true, ...(t.depth === 1 ? {italic: true, underline: true} : {})}), width);
+		case 'hr':
+			return [[{text: '─'.repeat(Math.min(width, 40)), color: c.rule}]];
+		case 'code':
+			return codeRows(t, width);
+		case 'blockquote':
+			return blockRows(t.tokens, width - 2, {...context, look: {...context.look, italic: true}}).map((r): Row => [{text: '│ ', color: c.muted, chrome: true}, ...r]);
+		case 'list':
+			return listRows(t, width, context);
+		case 'table':
+			return tableRows(t, width);
+		case 'def':
+		case 'checkbox':
+			// A link's definition shows nowhere; a task's box is drawn by its item.
+			return [];
+		default:
+			// An HTML block, as written.
+			return plainRows(t.raw.replace(/\n+$/, ''), width, context.look);
+	}
+};
+
+// Blank lines before the first block or after the last are left out: the gap
+// around a block is the business of whatever holds it.
+const blockRows = (tokens: Token[], width: number, context: Context): Row[] => {
+	let from = 0;
+	let to = tokens.length;
+	while (from < to && tokens[from]!.type === 'space') from++;
+	while (to > from && tokens[to - 1]!.type === 'space') to--;
+	return tokens.slice(from, to).flatMap(t => blockRow(t, width, context));
+};
+
+// marked's defaults read GitHub's flavour of Markdown. A line break inside a
+// paragraph stays in its text, and is drawn as a line break, as the agent
+// wrote it (and as Claude Code draws it), rather than joined into one line as
+// a browser would.
+export const markdownRows = (text: string, width: number): Row[] => blockRows(Lexer.lex(text), width, {depth: 0, look: {}});

@@ -4,9 +4,9 @@ import {join} from 'node:path';
 import {Readable, Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import type {ReadableStream} from 'node:stream/web';
-import {parseSignedManifest, requireAsset, type Manifest} from './manifest.ts';
+import {fileSha512, parseSignedManifest, requireAsset, type Manifest} from './manifest.ts';
 import {Schedule, TICK, afterCheckFailed, afterCheckOk, initialState, mayCheckInBackground, type Clocks, type State} from './policy.ts';
-import {install, preflight, requireTarget, type Build, type Platform} from './install.ts';
+import {install, preflight, requireTarget, runtimeListingOf, type Build, type Platform} from './install.ts';
 
 // The self-updater. It checks the signed manifest at launch, on the schedule
 // in policy.ts and when you ask (/update), and it downloads and installs only
@@ -199,7 +199,16 @@ export const createUpdater = (config: Config): Updater => {
 					// Another window of t3tui may have installed it already.
 					if (installed.build >= manifest.build) return 'installed';
 					preflight(config.target);
-					const asset = config.platform.asset(manifest.commit);
+					// The installed copy has the new build's runtime when its runtime
+					// listing is the one the manifest signs for the new build: then
+					// only the slim archive is downloaded (about 1 MB, where the whole
+					// release is 50), and install() takes the runtime from the
+					// installed copy, checking each file against that listing.
+					const runtime = config.platform.runtimeAsset(manifest.commit);
+					const wanted = manifest.sha512.get(runtime);
+					if (wanted === undefined) throw new Error(`the update manifest for ${manifest.commit.slice(0, 7)} does not list ${runtime}`);
+					const same = (await fileSha512(runtimeListingOf(config.target, config.platform))) === wanted;
+					const asset = same ? config.platform.slimAsset(manifest.commit) : config.platform.asset(manifest.commit);
 					if (!manifest.sha512.has(asset)) throw new Error(`the update manifest for ${manifest.commit.slice(0, 7)} does not list ${asset}`);
 					const artifact = join(work, asset);
 					await download(new URL(asset, config.manifestUrl).href, artifact, ARTIFACT_MAX_BYTES, (received, total) => onProgress({step: 'downloading', received, total}));

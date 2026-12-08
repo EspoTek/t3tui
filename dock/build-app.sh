@@ -5,8 +5,10 @@
 # pinned checksum; inside the app it is named t3tui throughout.
 # dock/alacritty.toml holds the window's settings.
 #
-#   dock/build-app.sh release   dist/t3tui.app and its zip, as CI publishes it
-#                               (needs T3TUI_BUILD_NUMBER; see build-payload.sh)
+#   dock/build-app.sh release   dist/t3tui.app and what CI publishes of it:
+#                               its zip, the slim zip without its runtime, and
+#                               the runtime listing (needs T3TUI_BUILD_NUMBER;
+#                               see build-payload.sh)
 #   dock/build-app.sh dev       ~/Applications/t3tui dev.app, running this checkout
 #
 # The release app is the one scripts/install.sh installs and /update keeps up
@@ -128,16 +130,41 @@ chmod +x "$APP/Contents/MacOS/t3tui" "$APP/Contents/Resources/run"
 
 echo "build-app: signing ad hoc"
 codesign --force --deep --sign - "$APP"
+if [ "$MODE" = release ]; then
+	# The runtime listing: the files taken from Node's and Alacritty's own
+	# releases, as shasum prints them from the app's top folder. /update
+	# takes these from the installed app when they are the same, which they
+	# are from build to build until a pinned version changes
+	# (src/update/install.ts). Signing rewrites Alacritty's binary, so the
+	# listing is made after it has been signed once and sealed by signing
+	# again, which gives the same bytes; the check after it makes sure.
+	LISTING="$APP/Contents/Resources/t3tui-runtime.txt"
+	(cd "$APP" && shasum -a 512 Contents/MacOS/alacritty Contents/Resources/61/* Contents/Resources/node Contents/Resources/NODE-LICENSE) > "$LISTING"
+	codesign --force --deep --sign - "$APP"
+	(cd "$APP" && shasum -a 512 -c --status "$LISTING") || { echo "build-app: signing the app a second time changed a runtime file, so $LISTING is wrong" >&2; exit 1; }
+fi
 codesign --verify --deep --strict "$APP"
 
 if [ "$MODE" = release ]; then
 	COMMIT="$("$APP/Contents/Resources/bin/t3tui" --version)"
-	ZIP="$ROOT/dist/t3tui-macos-arm64-$COMMIT.zip"
-	echo "build-app: archiving $ZIP"
-	rm -f "$ZIP"
+	RELEASE="$ROOT/dist/t3tui-macos-arm64-$COMMIT"
+	echo "build-app: archiving $RELEASE.zip"
+	rm -f "$RELEASE.zip" "$RELEASE-slim.zip"
 	# ditto keeps what the signature covers; plain zip would not.
-	ditto -c -k --keepParent "$APP" "$ZIP"
-	echo "build-app: done. $ZIP holds t3tui.app at $COMMIT"
+	ditto -c -k --keepParent "$APP" "$RELEASE.zip"
+	# The slim archive, which /update downloads when the installed app has
+	# the runtime already: the same app without the files the listing names.
+	echo "build-app: archiving $RELEASE-slim.zip"
+	SLIM="$ROOT/dist/slim"
+	rm -rf "$SLIM"
+	mkdir "$SLIM"
+	ditto "$APP" "$SLIM/t3tui.app"
+	# Each line is a 128-character hash and two spaces, then the path.
+	cut -c131- "$LISTING" | while IFS= read -r path; do rm "$SLIM/t3tui.app/$path"; done
+	ditto -c -k --keepParent "$SLIM/t3tui.app" "$RELEASE-slim.zip"
+	rm -rf "$SLIM"
+	cp "$LISTING" "$RELEASE-runtime.txt"
+	echo "build-app: done. $(du -h "$RELEASE.zip" | cut -f1) whole, $(du -h "$RELEASE-slim.zip" | cut -f1) slim, holding t3tui.app at $COMMIT"
 else
 	echo "build-app: done. Open it with: open \"$APP\""
 fi

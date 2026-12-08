@@ -8,7 +8,7 @@ import {spawn, spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {LINUX, MACOS, bundleOf, installSelf, platformOf, previousPath, readRelease, type Build, type Platform} from '../src/update/install.ts';
-import {ROOT, TSX, check, failed, fileSha512, makeCopy, makeScratch, manifestBody, pack, refused, startServer} from './releases.mts';
+import {ROOT, TSX, check, failed, makeCopy, makeScratch, manifestBody, pack, packRelease, refused, startServer} from './releases.mts';
 
 const scratch = makeScratch('t3tui-install-test');
 const A = '1'.repeat(40);
@@ -82,6 +82,14 @@ const installing = async (platform: Platform, label: string) => {
 	writeFileSync(join(taken, 'data.txt'), 'yours');
 	await refused(`${label}: a folder with the right name that is not a release is refused`, () => run(NEW, taken), 'is not a t3tui release');
 	check(`${label}: and both are as they were`, readFileSync(join(elsewhere, 'data.txt'), 'utf8') === 'yours' && readFileSync(join(taken, 'data.txt'), 'utf8') === 'yours' && readdirSync(dirname(taken)).join() === platform.inner);
+
+	// The slim archive leaves out the runtime, which only an installed copy can supply.
+	const copy = join(dir, `build-${++made}`, platform.inner);
+	makeCopy(scratch, copy, platform, NEW);
+	const {slim} = packRelease(dirname(dirname(copy)), platform, `${B}-${made}`, copy);
+	const fresh = join(dir, 'home/fresh', platform.inner);
+	await refused(`${label}: a slim archive is refused as a first install`, () => installSelf(slim, fresh, NEW, platform, link, () => {}), 'no installed copy to take it from');
+	check(`${label}: and leaves nothing behind`, readdirSync(dirname(fresh)).length === 0, readdirSync(dirname(fresh)).join());
 };
 
 await installing(LINUX, 'tarball');
@@ -107,9 +115,10 @@ if (process.platform === 'darwin') await installing(MACOS, 'app');
 	const publish = (build: Build) => {
 		const copy = join(scratch, `published-${++made}`, platform.inner);
 		makeCopy(scratch, copy, platform, build, {installSelf: `T3TUI_TEST_COMMIT=${build.commit} T3TUI_TEST_BUILD=${build.build} exec '${TSX}' '${join(ROOT, 'tests/install-self-driver.mts')}' "$@"`});
-		const artifact = pack(served, platform, build.commit, copy);
-		writeFileSync(join(served, 'latest.txt'), `${manifestBody(build, [[platform.asset(build.commit), fileSha512(artifact)]])}signature ${'0'.repeat(128)}\n`);
-		return artifact;
+		// All that CI publishes, of which the bootstrap takes the whole release.
+		const {full, lines} = packRelease(served, platform, build.commit, copy);
+		writeFileSync(join(served, 'latest.txt'), `${manifestBody(build, lines)}signature ${'0'.repeat(128)}\n`);
+		return full;
 	};
 	// The script as shipped, reading the release from the test server: its
 	// one BASE line is the only thing changed.

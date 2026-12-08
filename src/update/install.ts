@@ -1,18 +1,23 @@
 import {execFile} from 'node:child_process';
-import {accessSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {accessSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {basename, dirname, isAbsolute, join} from 'node:path';
+import {fileSha512} from './manifest.ts';
 
 // Installs a release of t3tui. There is one installer, and both ways in use
 // it: /update (updater.ts), after the download's SHA-512 matched the signed
 // manifest, and scripts/install.sh, which unpacks the release it downloaded
 // and has that copy install itself (installSelf, `t3tui --install-self`).
-// Nothing here checks a signature or a hash, so nothing here may be reached
-// with a file that hasn't been checked. tests/update-test.mts and
-// tests/install-self-test.mts drive these functions over scratch copies.
+// Nothing here checks the signature or the download's hash, so nothing here
+// may be reached with a file that hasn't been checked. tests/update-test.mts
+// and tests/install-self-test.mts drive these functions over scratch copies.
 //
-// The new copy is unpacked beside the installed one and checked: it must
-// name itself as the expected build (its marker file, t3tui-release.txt) and
-// run and report that build. It is then swapped in with one atomic rename
+// The new copy is unpacked beside the installed one and completed: the
+// runtime it lists (t3tui-runtime.txt: Node, and in the app Alacritty) is
+// taken from the installed copy when the archive leaves it out, as the slim
+// archive /update downloads does, and every file of that runtime must match
+// the SHA-512 the listing gives. It is then checked: it must name itself as
+// the expected build (its marker file, t3tui-release.txt) and run and report
+// that build. It is then swapped in with one atomic rename
 // that exchanges the two, made by the helper the new copy carries
 // (exchange.c). The previous copy waits beside the new one until a new build
 // has started, which removes it (removeLeftovers). Copies that are still
@@ -48,13 +53,65 @@ const run = (program: string, args: string[], cwd: string): Promise<string> =>
 export const MARKER = 't3tui-release.txt';
 const MARKER_LINE = /^t3tui ([a-z0-9-]+) ([0-9a-f]{40}) ([1-9][0-9]{0,14})\n$/;
 
+// The runtime listing every release carries beside its marker, written by
+// scripts/build-linux.sh and dock/build-app.sh: what sha512sum prints for
+// the files the release takes from Node's and Alacritty's own releases, by
+// their paths in the copy. They stay byte for byte the same from build to
+// build until their pinned version changes, and they are nearly all of a
+// release's size, so /update takes them from the installed copy instead of
+// downloading them again.
+export const RUNTIME = 't3tui-runtime.txt';
+// A relative path whose every part is a plain name, so it stays inside the copy.
+const RUNTIME_LINE = /^([0-9a-f]{128}) {2}((?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*)$/;
+export const runtimeListingOf = (copy: string, platform: Platform) => join(copy, platform.payload, RUNTIME);
+
+// The files the runtime listing in `copy` names: each one's path in the copy
+// and its SHA-512.
+export const readRuntime = (copy: string, platform: Platform): {path: string; sha512: string}[] => {
+	const listing = runtimeListingOf(copy, platform);
+	const lines = readFileSync(listing, 'latin1').split('\n');
+	if (lines.pop() !== '') throw new Error(`${listing} does not end its last line`);
+	if (!lines.length) throw new Error(`${listing} lists no files`);
+	return lines.map(line => {
+		const m = RUNTIME_LINE.exec(line);
+		if (!m) throw new Error(`${listing} has a malformed line: ${JSON.stringify(line.slice(0, 80))}`);
+		return {path: m[2]!, sha512: m[1]!};
+	});
+};
+
+// Completes the copy unpacked at `staged` with the runtime files its archive
+// left out, taken from the installed copy at `installed`, and checks every
+// runtime file it then holds against its listing. A file is copied as a
+// clone where the file system can make one (APFS, btrfs), which costs no
+// space and no time, and keeps its mode, so node stays a program.
+const completeRuntime = async (staged: string, installed: string | null, platform: Platform) => {
+	for (const {path, sha512} of readRuntime(staged, platform)) {
+		const at = join(staged, path);
+		const taken = !existsSync(at);
+		if (taken) {
+			if (installed === null) throw new Error(`the download leaves out ${path}, and there is no installed copy to take it from`);
+			mkdirSync(dirname(at), {recursive: true});
+			copyFileSync(join(installed, path), at, constants.COPYFILE_FICLONE);
+		}
+		if ((await fileSha512(at)) !== sha512) throw new Error(`${path} ${taken ? 'in the installed copy' : 'in the download'} does not match the SHA-512 in the new build's runtime listing`);
+	}
+};
+
 // What differs between the two kinds of release (.github/workflows/build.yml
 // builds one of each).
 export type Platform = {
 	// What the marker calls this kind of release.
 	kind: 'macos-arm64' | 'linux-x64';
-	// The artifact's file name for a commit, as the manifest lists it.
+	// The file names of a commit's artifacts, as the manifest lists them: the
+	// whole release, which scripts/install.sh installs and /update installs
+	// when the runtime has changed; the slim archive, which is the same
+	// release without the files its runtime listing names, and which /update
+	// installs when the installed copy has those files already; and the
+	// runtime listing itself, whose SHA-512 in the manifest is how /update
+	// tells which of the two it needs.
 	asset: (commit: string) => string;
+	slimAsset: (commit: string) => string;
+	runtimeAsset: (commit: string) => string;
 	// The one folder the archive holds, which is also the only name an
 	// installed copy may have.
 	inner: string;
@@ -79,6 +136,8 @@ const bundleId = async (app: string) => (await run('/usr/bin/plutil', ['-extract
 export const MACOS: Platform = {
 	kind: 'macos-arm64',
 	asset: commit => `t3tui-macos-arm64-${commit}.zip`,
+	slimAsset: commit => `t3tui-macos-arm64-${commit}-slim.zip`,
+	runtimeAsset: commit => `t3tui-macos-arm64-${commit}-runtime.txt`,
 	inner: 't3tui.app',
 	payload: 'Contents/Resources',
 	targetOf: bundle => dirname(dirname(dirname(bundle))),
@@ -100,6 +159,8 @@ export const MACOS: Platform = {
 export const LINUX: Platform = {
 	kind: 'linux-x64',
 	asset: commit => `t3tui-linux-x64-${commit}.tar.gz`,
+	slimAsset: commit => `t3tui-linux-x64-${commit}-slim.tar.gz`,
+	runtimeAsset: commit => `t3tui-linux-x64-${commit}-runtime.txt`,
 	inner: 't3tui',
 	payload: '.',
 	targetOf: bundle => dirname(bundle),
@@ -205,7 +266,8 @@ export type Installed = {was: Build | null; replaced: boolean};
 // Puts the copy in the checked `artifact`, which must be `expected`, at
 // `target`: in place of the build installed there if that one is older, or
 // as a first install if there is none. A build that is already installed, or
-// a newer one, is left as it is.
+// a newer one, is left as it is. `artifact` is the whole release or its slim
+// archive, whose runtime comes from the copy at `target`.
 //
 // Until the swap, a failure throws the reason with `target` untouched. After
 // it, the new copy is installed whatever else happens: clearing up is tried
@@ -229,6 +291,7 @@ export const install = async (artifact: string, target: string, expected: Build,
 		if (!existsSync(staged)) throw new Error(`${basename(artifact)} does not hold ${platform.inner}`);
 		const holds = readRelease(staged, platform);
 		if (holds.commit !== expected.commit || holds.build !== expected.build) throw new Error(`the downloaded copy is build ${holds.build} of ${holds.commit.slice(0, 7)}, not build ${expected.build} of ${expected.commit.slice(0, 7)}`);
+		await completeRuntime(staged, was === null ? null : target, platform);
 		await platform.check(staged, was === null ? null : target);
 		const reports = await reportedBuild(staged, platform);
 		if (reports.commit !== expected.commit) throw new Error(`the downloaded copy reports ${JSON.stringify(reports.commit.slice(0, 60))}, not ${expected.commit}`);

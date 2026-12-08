@@ -19,6 +19,14 @@ import {createReadStream} from 'node:fs';
 //     <128-hex SHA-512>  <artifact file name>\n    (sha512sum output, 1+ lines)
 //     signature <128-hex Ed25519 signature>\n
 //
+// For each kind of release there are three artifacts (install.ts, Platform):
+// the whole release, the same release without its runtime (slim), and its
+// runtime listing. /update compares the listing's SHA-512 here with that of
+// the listing in the installed copy, to tell whether the slim archive will
+// do. Every manifest from here on must list all three, or the builds that
+// read it can't update. Builds from before the slim archive look only for
+// the whole release, so they update as they always have.
+//
 // The build number is the workflow's run number: it goes up by one with
 // every run, so a later build always has a higher one, and a second build of
 // the same commit counts as newer. A client offers and installs only a

@@ -67,10 +67,32 @@ jobs:
           [ "$reports" = "$GITHUB_SHA" ]
           [ "$build" = "$T3TUI_BUILD_NUMBER" ]
           [ "$(cat smoke/t3tui.app/Contents/Resources/t3tui-release.txt)" = "t3tui macos-arm64 $GITHUB_SHA $T3TUI_BUILD_NUMBER" ]
+      # What /update does with the slim archive: the runtime the listing names
+      # put back from an installed app (here the whole one) must make the
+      # whole app again, with its seal intact.
+      - name: Smoke-test the slim archive
+        run: |
+          set -euo pipefail
+          listing=smoke/t3tui.app/Contents/Resources/t3tui-runtime.txt
+          cmp "dist/t3tui-macos-arm64-$GITHUB_SHA-runtime.txt" "$listing"
+          (cd smoke/t3tui.app && shasum -a 512 -c --status "../../$listing")
+          mkdir slim
+          ditto -x -k "dist/t3tui-macos-arm64-$GITHUB_SHA-slim.zip" slim
+          cut -c131- "$listing" | while IFS= read -r path; do
+            [ ! -e "slim/t3tui.app/$path" ]
+            mkdir -p "$(dirname "slim/t3tui.app/$path")"
+            cp -p "smoke/t3tui.app/$path" "slim/t3tui.app/$path"
+          done
+          diff -r smoke/t3tui.app slim/t3tui.app
+          codesign --verify --deep --strict slim/t3tui.app
+          ls -l dist/t3tui-macos-arm64-*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos
-          path: dist/t3tui-macos-arm64-${{ github.sha }}.zip
+          path: |
+            dist/t3tui-macos-arm64-${{ github.sha }}.zip
+            dist/t3tui-macos-arm64-${{ github.sha }}-slim.zip
+            dist/t3tui-macos-arm64-${{ github.sha }}-runtime.txt
           if-no-files-found: error
 
   linux:
@@ -96,10 +118,32 @@ jobs:
           [ "$reports" = "$GITHUB_SHA" ]
           [ "$build" = "$T3TUI_BUILD_NUMBER" ]
           [ "$(cat smoke/t3tui/t3tui-release.txt)" = "t3tui linux-x64 $GITHUB_SHA $T3TUI_BUILD_NUMBER" ]
+      # What /update does with the slim archive: the runtime the listing names
+      # put back from an installed copy (here the whole one) must make the
+      # whole copy again.
+      - name: Smoke-test the slim archive
+        run: |
+          set -euo pipefail
+          listing=smoke/t3tui/t3tui-runtime.txt
+          cmp "dist/t3tui-linux-x64-$GITHUB_SHA-runtime.txt" "$listing"
+          (cd smoke/t3tui && sha512sum -c --quiet t3tui-runtime.txt)
+          mkdir slim
+          tar -xzf "dist/t3tui-linux-x64-$GITHUB_SHA-slim.tar.gz" -C slim
+          cut -c131- "$listing" | while IFS= read -r path; do
+            [ ! -e "slim/t3tui/$path" ]
+            mkdir -p "$(dirname "slim/t3tui/$path")"
+            cp -p "smoke/t3tui/$path" "slim/t3tui/$path"
+          done
+          diff -r smoke/t3tui slim/t3tui
+          [ "$(slim/t3tui/bin/t3tui --build)" = "$T3TUI_BUILD_NUMBER" ]
+          ls -l dist/t3tui-linux-x64-*
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux
-          path: dist/t3tui-linux-x64-${{ github.sha }}.tar.gz
+          path: |
+            dist/t3tui-linux-x64-${{ github.sha }}.tar.gz
+            dist/t3tui-linux-x64-${{ github.sha }}-slim.tar.gz
+            dist/t3tui-linux-x64-${{ github.sha }}-runtime.txt
           if-no-files-found: error
 
   # Only for master, and only once everything above has passed. Pull requests
@@ -146,9 +190,10 @@ jobs:
           merge-multiple: true
 
       # latest.txt is the signed manifest src/update/manifest.ts describes:
-      # the commit, the build number, the SHA-512 of each artifact, and an
-      # Ed25519 signature over every byte before the signature line. Clients
-      # trust the signature, not the release page.
+      # the commit, the build number, the SHA-512 of each artifact (for each
+      # kind of release: the whole release, the slim one and the runtime
+      # listing), and an Ed25519 signature over every byte before the
+      # signature line. Clients trust the signature, not the release page.
       - name: Sign the manifest
         if: steps.head.outputs.current == 'true'
         env:
@@ -156,14 +201,16 @@ jobs:
         run: |
           set -euo pipefail
           ls -l artifacts
-          [ "$(ls artifacts | wc -l)" -eq 2 ]
+          [ "$(ls artifacts | wc -l)" -eq 6 ]
           echo "$GITHUB_SHA" > body.txt
           # The build line: the number, as the sha512sum line of a file that
           # holds just it (the shape builds from before the number can read).
           mkdir number
           echo "$T3TUI_BUILD_NUMBER" > "number/build-$T3TUI_BUILD_NUMBER"
           (cd number && sha512sum "build-$T3TUI_BUILD_NUMBER") >> body.txt
-          (cd artifacts && sha512sum "t3tui-macos-arm64-$GITHUB_SHA.zip" "t3tui-linux-x64-$GITHUB_SHA.tar.gz") >> body.txt
+          (cd artifacts && sha512sum \
+            "t3tui-macos-arm64-$GITHUB_SHA.zip" "t3tui-macos-arm64-$GITHUB_SHA-slim.zip" "t3tui-macos-arm64-$GITHUB_SHA-runtime.txt" \
+            "t3tui-linux-x64-$GITHUB_SHA.tar.gz" "t3tui-linux-x64-$GITHUB_SHA-slim.tar.gz" "t3tui-linux-x64-$GITHUB_SHA-runtime.txt") >> body.txt
           # The key is on disk only while openssl reads it, and goes however
           # this step ends.
           trap 'rm -f signing_key.pem' EXIT
@@ -212,7 +259,9 @@ jobs:
           set -euo pipefail
           gh release view continuous --json assets --jq '.assets[].name' | while read -r name; do
             case "$name" in
-              latest.txt | "t3tui-macos-arm64-$GITHUB_SHA.zip" | "t3tui-linux-x64-$GITHUB_SHA.tar.gz") ;;
+              latest.txt | \
+                "t3tui-macos-arm64-$GITHUB_SHA.zip" | "t3tui-macos-arm64-$GITHUB_SHA-slim.zip" | "t3tui-macos-arm64-$GITHUB_SHA-runtime.txt" | \
+                "t3tui-linux-x64-$GITHUB_SHA.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-slim.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-runtime.txt") ;;
               *)
                 echo "removing $name"
                 gh release delete-asset continuous "$name" --yes
@@ -227,7 +276,7 @@ jobs:
 
           - **macOS (Apple Silicon)**: t3tui-macos-arm64-${GITHUB_SHA}.zip, holding t3tui.app
           - **Linux (x86-64)**: t3tui-linux-x64-${GITHUB_SHA}.tar.gz
-          - **latest.txt**: the signed manifest of the two"
+          - **latest.txt**: the signed manifest of these and of the files \`/update\` uses: for each, a \`-slim\` archive without the Node (and Alacritty) it carries, which \`/update\` takes from the installed copy when it is unchanged, and the \`-runtime.txt\` listing of those files"
 
   # What was just published, installed the way a user installs it: the real
   # bootstrap from this commit, on a machine that has never had t3tui. This is

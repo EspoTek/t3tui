@@ -3,12 +3,12 @@
 // packed as real ones are, and a server on 127.0.0.1 to publish them on.
 import {execFileSync} from 'node:child_process';
 import {createHash, generateKeyPairSync, sign} from 'node:crypto';
-import {chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync} from 'node:fs';
+import {chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer, type IncomingMessage, type ServerResponse} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {MACOS, MARKER, type Build, type Platform} from '../src/update/install.ts';
+import {MACOS, MARKER, readRuntime, runtimeListingOf, type Build, type Platform} from '../src/update/install.ts';
 
 export const ROOT = join(import.meta.dirname, '..');
 export const TSX = join(ROOT, 'node_modules/.bin/tsx');
@@ -70,21 +70,36 @@ export type CopyOptions = {
 	bundleId?: string;
 	// A line of shell the launcher runs for --install-self.
 	installSelf?: string;
+	// Which runtime the copy carries: copies with the same one carry the same
+	// runtime files. 'v1' when not given.
+	runtime?: string;
 };
 
 // A copy of "t3tui" as a release lays it out: the launcher prints the build,
-// and the marker and the exchange helper sit beside it.
+// and the marker, the exchange helper and the runtime sit beside it. The
+// runtime stands in for the Node a release carries: a program the launcher
+// runs before it answers, so a copy whose runtime is missing, or can't be
+// run, reports nothing, and Node's license. Its listing is written as the
+// build scripts write it.
 export const makeCopy = (scratch: string, dir: string, platform: Platform, build: Build, options: CopyOptions = {}) => {
 	const payload = join(dir, platform.payload);
 	const launcher = join(payload, 'bin/t3tui');
 	const reports = options.reports ?? build;
 	mkdirSync(dirname(launcher), {recursive: true});
-	writeFileSync(launcher, `#!/bin/sh\ncase "$1" in\n--version) echo ${reports.commit} ;;\n--build) echo ${reports.build} ;;\n--install-self) ${options.installSelf ?? 'exit 64'} ;;\nesac\n`);
+	writeFileSync(launcher, `#!/bin/sh\n"$(dirname "$(readlink -f "$0")")/../node" || exit 70\ncase "$1" in\n--version) echo ${reports.commit} ;;\n--build) echo ${reports.build} ;;\n--install-self) ${options.installSelf ?? 'exit 64'} ;;\nesac\n`);
 	chmodSync(launcher, 0o755);
 	const marker = options.marker === undefined ? `t3tui ${platform.kind} ${build.commit} ${build.build}\n` : options.marker;
 	if (marker !== null) writeFileSync(join(payload, MARKER), marker);
 	copyFileSync(exchangeHelper(scratch), join(payload, 't3tui-exchange'));
 	chmodSync(join(payload, 't3tui-exchange'), 0o755);
+	const runtime = options.runtime ?? 'v1';
+	const files: [string, string][] = [
+		['NODE-LICENSE', `the license of node ${runtime}\n`],
+		['node', `#!/bin/sh\n# node ${runtime}\nexit 0\n`],
+	];
+	for (const [name, content] of files) writeFileSync(join(payload, name), content);
+	chmodSync(join(payload, 'node'), 0o755);
+	writeFileSync(runtimeListingOf(dir, platform), files.map(([name, content]) => `${sha512(content)}  ${join(platform.payload, name)}\n`).join(''));
 	if (platform !== MACOS) return;
 	mkdirSync(join(dir, 'Contents/MacOS'), {recursive: true});
 	writeFileSync(join(dir, 'Contents/MacOS/t3tui'), '#!/bin/sh\nexit 0\n');
@@ -96,12 +111,33 @@ export const makeCopy = (scratch: string, dir: string, platform: Platform, build
 	execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', dir], {stdio: 'pipe'});
 };
 
-// Packs a copy as the artifact CI would publish for `commit`, in the served folder.
-export const pack = (served: string, platform: Platform, commit: string, copy: string) => {
-	const artifact = join(served, platform.asset(commit));
+// Packs a copy as the artifact CI would publish for `commit`, in the served
+// folder: the whole release, or the archive named `name`.
+export const pack = (served: string, platform: Platform, commit: string, copy: string, name = platform.asset(commit)) => {
+	const artifact = join(served, name);
 	if (platform === MACOS) execFileSync('/usr/bin/ditto', ['-c', '-k', '--keepParent', copy, artifact]);
 	else execFileSync('/usr/bin/tar', ['-czf', artifact, '-C', dirname(copy), platform.inner]);
 	return artifact;
+};
+
+// Packs a copy as the three artifacts CI publishes for `commit`, as the build
+// scripts make them: the whole release, the slim archive without the files
+// its runtime listing names, and the listing. Returns each one's path and
+// the manifest lines that name them.
+export const packRelease = (served: string, platform: Platform, commit: string, copy: string) => {
+	const full = pack(served, platform, commit, copy);
+	const slimCopy = join(mkdtempSync(join(dirname(dirname(copy)), 'slim-')), platform.inner);
+	cpSync(copy, slimCopy, {recursive: true, verbatimSymlinks: true});
+	for (const {path} of readRuntime(copy, platform)) rmSync(join(slimCopy, path));
+	const slim = pack(served, platform, commit, slimCopy, platform.slimAsset(commit));
+	const listing = join(served, platform.runtimeAsset(commit));
+	copyFileSync(runtimeListingOf(copy, platform), listing);
+	const lines: [string, string][] = [
+		[platform.asset(commit), fileSha512(full)],
+		[platform.slimAsset(commit), fileSha512(slim)],
+		[platform.runtimeAsset(commit), fileSha512(listing)],
+	];
+	return {full, slim, listing, lines};
 };
 
 // ---- a release page on 127.0.0.1

@@ -5,12 +5,12 @@
 // beside it, and every way a release is refused with the installed copy
 // untouched.
 //   npx tsx tests/update-test.mts
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {parseSignedManifest, requireAsset} from '../src/update/manifest.ts';
-import {LINUX, MACOS, MARKER, alive, preflight, previousPath, readRelease, removeLeftovers, type Build, type Platform} from '../src/update/install.ts';
+import {LINUX, MACOS, MARKER, RUNTIME, alive, preflight, previousPath, readRelease, readRuntime, removeLeftovers, runtimeListingOf, type Build, type Platform} from '../src/update/install.ts';
 import {MANIFEST_MISSING, createUpdater, download, type Progress} from '../src/update/updater.ts';
-import {check, failed, failure, fileSha512, keyPair, makeCopy, makeScratch, manifestBody, buildLine, pack, refused, sha512, signedBy, startServer, type CopyOptions} from './releases.mts';
+import {check, failed, failure, fileSha512, keyPair, makeCopy, makeScratch, manifestBody, buildLine, pack, packRelease, refused, sha512, signedBy, startServer, type CopyOptions} from './releases.mts';
 
 const scratch = makeScratch('t3tui-update-test');
 const A = '1'.repeat(40);
@@ -91,19 +91,25 @@ const round = (platform: Platform, name: string) => {
 	const logged: string[] = [];
 	const updater = (running = OLD) => createUpdater({manifestUrl: `${base}/latest.txt`, publicKey: key.hex, build: running, platform, target, log: line => logged.push(line)});
 	let made = 0;
-	// Publishes a release: the artifact, then the manifest that names it.
+	// Publishes the copy at `copy` as CI does: the artifacts, then the manifest that names them.
+	const publishCopy = (build: Build, copy: string) => {
+		const release = packRelease(served, platform, build.commit, copy);
+		writeFileSync(join(served, 'latest.txt'), signed(manifestBody(build, release.lines)));
+		return release;
+	};
+	// Publishes a release made up for `build`.
 	const publish = (build: Build, options: CopyOptions = {}) => {
 		const copy = join(dir, `build-${++made}`, platform.inner);
 		makeCopy(scratch, copy, platform, build, options);
-		const artifact = pack(served, platform, build.commit, copy);
-		writeFileSync(join(served, 'latest.txt'), signed(manifestBody(build, [[platform.asset(build.commit), fileSha512(artifact)]])));
-		return artifact;
+		return publishCopy(build, copy);
 	};
 	const leftovers = () => readdirSync(dirname(target)).filter(n => n !== platform.inner);
 	const installed = () => readRelease(target, platform);
 	// The installed copy is OLD and nothing has been left beside it.
 	const untouched = () => installed().build === OLD.build && installed().commit === OLD.commit && leftovers().length === 0;
-	return {dir, served, target, updater, publish, logged, leftovers, installed, untouched};
+	// The installed copy's stand-in for Node.
+	const node = join(target, platform.payload, 'node');
+	return {dir, served, target, node, updater, publish, publishCopy, logged, leftovers, installed, untouched};
 };
 const nothing = () => {};
 
@@ -115,11 +121,15 @@ const endToEnd = async (platform: Platform, label: string) => {
 		check(`${label}: nothing is downloaded when there is nothing newer`, requests.join() === '/latest.txt');
 
 		r.publish(NEW);
+		const node = readFileSync(r.node);
+		requests.length = 0;
 		const steps: Progress['step'][] = [];
 		const result = await r.updater().update(p => {
 			if (steps.at(-1) !== p.step) steps.push(p.step);
 		});
 		check(`${label}: a newer build is installed`, result === 'installed' && r.installed().build === 11 && r.installed().commit === B);
+		check(`${label}: with the runtime the installed copy has, only the slim archive is downloaded`, requests.join() === `/latest.txt,/${platform.slimAsset(B)}`, requests.join());
+		check(`${label}: the runtime it leaves out is taken from the installed copy, and is still a program`, readFileSync(r.node).equals(node) && (statSync(r.node).mode & 0o111) === 0o111);
 		check(`${label}: it says what it is doing, in order`, steps.join() === 'checking,downloading,verifying,installing', steps.join());
 		check(`${label}: the previous copy waits beside the new one`, readRelease(previousPath(r.target), platform).build === 10 && r.leftovers().join() === `.${platform.inner}.previous`, r.leftovers().join());
 		removeLeftovers(r.target, platform);
@@ -146,10 +156,30 @@ const endToEnd = async (platform: Platform, label: string) => {
 		check(`${label}: a later build of the same commit is installed`, (await r.updater().update(nothing)) === 'installed' && r.installed().build === 12 && r.installed().commit === A);
 	}
 	{
+		// A newer Node: the runtime the installed copy has is not the new build's.
 		const r = round(platform, label);
-		const artifact = r.publish(NEW);
-		writeFileSync(artifact, Buffer.concat([readFileSync(artifact), Buffer.from('tampered')]));
-		await refused(`${label}: a tampered artifact is refused`, () => r.updater().update(nothing), 'does not match the SHA-512');
+		r.publish(NEW, {runtime: 'v2'});
+		check(`${label}: with a new runtime, the whole release is downloaded`, (await r.updater().update(nothing)) === 'installed' && r.installed().build === 11 && requests.join() === `/latest.txt,/${platform.asset(B)}`, requests.join());
+		check(`${label}: and the new runtime is installed`, readFileSync(r.node, 'utf8').includes('node v2'));
+	}
+	{
+		// The installed copy's runtime was changed after it was installed, and
+		// its listing wasn't: the slim archive is downloaded, and what it would
+		// take from the installed copy is refused.
+		const r = round(platform, label);
+		r.publish(NEW);
+		writeFileSync(r.node, '#!/bin/sh\n# changed\nexit 0\n');
+		await refused(`${label}: an installed runtime that no longer matches its listing is refused`, () => r.updater().update(nothing), `${join(platform.payload, 'node')} in the installed copy does not match`);
+		check(`${label}: and the installed copy is otherwise untouched`, r.untouched(), r.leftovers().join());
+	}
+	{
+		const r = round(platform, label);
+		const {slim} = r.publish(NEW);
+		writeFileSync(slim, Buffer.concat([readFileSync(slim), Buffer.from('tampered')]));
+		await refused(`${label}: a tampered slim archive is refused`, () => r.updater().update(nothing), 'does not match the SHA-512');
+		const {full} = r.publish(NEW, {runtime: 'v2'});
+		writeFileSync(full, Buffer.concat([readFileSync(full), Buffer.from('tampered')]));
+		await refused(`${label}: a tampered whole release is refused`, () => r.updater().update(nothing), 'does not match the SHA-512');
 		check(`${label}: and the installed copy is untouched`, r.untouched(), r.leftovers().join());
 	}
 	{
@@ -190,8 +220,11 @@ const endToEnd = async (platform: Platform, label: string) => {
 		const r = round(platform, label);
 		writeFileSync(join(r.served, 'latest.txt'), signed(manifestBody(NEW, [[`t3tui-for-something-else-${B}.zip`, HASH]])));
 		await refused(`${label}: a release with no artifact for this machine is refused`, () => r.updater().update(nothing), 'does not list');
+		const {lines} = r.publish(NEW);
+		writeFileSync(join(r.served, 'latest.txt'), signed(manifestBody(NEW, lines.filter(([name]) => name !== platform.slimAsset(B)))));
+		await refused(`${label}: a release with no slim archive for this machine is refused`, () => r.updater().update(nothing), `does not list ${platform.slimAsset(B)}`);
 		r.publish(NEW);
-		rmSync(join(r.served, platform.asset(B)));
+		rmSync(join(r.served, platform.slimAsset(B)));
 		await refused(`${label}: an artifact that is missing from the server is reported`, () => r.updater().update(nothing), 'answered 404');
 		check(`${label}: and the installed copy is untouched`, r.untouched(), r.leftovers().join());
 	}
@@ -334,8 +367,7 @@ if (process.platform === 'darwin') {
 		const copy = join(r.dir, 'broken', MACOS.inner);
 		makeCopy(scratch, copy, MACOS, NEW);
 		writeFileSync(join(copy, 'Contents/Resources/added-later'), 'x');
-		const artifact = pack(r.served, MACOS, B, copy);
-		writeFileSync(join(r.served, 'latest.txt'), signed(manifestBody(NEW, [[MACOS.asset(B), fileSha512(artifact)]])));
+		r.publishCopy(NEW, copy);
 		await refused('app: an app whose seal is broken is refused', () => r.updater().update(nothing), 'codesign --verify failed');
 		check('app: and the installed app is untouched', r.untouched());
 	}
@@ -408,6 +440,20 @@ if (process.platform === 'darwin') {
 	makeCopy(scratch, copy, LINUX, OLD, {marker: 't3tui linux-x64 nonsense\n'});
 	await refused('a marker that is not one line naming a build is refused', () => readRelease(copy, LINUX), 'does not name a t3tui release');
 	check('the marker is named for what it is', MARKER === 't3tui-release.txt');
+
+	const listed = join(scratch, 'listing', 't3tui');
+	makeCopy(scratch, listed, LINUX, OLD);
+	const runtime = readRuntime(listed, LINUX);
+	check('a runtime listing gives each file’s path in the copy and its SHA-512', runtime.map(f => f.path).join() === 'NODE-LICENSE,node' && runtime.every(f => f.sha512 === fileSha512(join(listed, f.path))), JSON.stringify(runtime));
+	for (const [what, path] of [
+		['a path out of the copy', '../outside'],
+		['a full path', '/etc/passwd'],
+		['a path through a folder named ..', 'a/../../outside'],
+	])
+		await refused(`a runtime listing with ${what} is refused`, () => (writeFileSync(runtimeListingOf(listed, LINUX), `${'ab'.repeat(64)}  ${path}\n`), readRuntime(listed, LINUX)), 'malformed line');
+	writeFileSync(runtimeListingOf(listed, LINUX), '');
+	await refused('a runtime listing that lists nothing is refused', () => readRuntime(listed, LINUX), 'lists no files');
+	check('the runtime listing is named for what it is', RUNTIME === 't3tui-runtime.txt');
 }
 
 server.close();

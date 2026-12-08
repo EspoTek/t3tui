@@ -85,7 +85,7 @@ rmSync(bin, {recursive: true});
 
 // ---- 3. the celebrations ---------------------------------------------------------
 
-check('celebrations: registry holds between 24 and 36 entries', CELEBRATIONS.length >= 24 && CELEBRATIONS.length <= 36, `got ${CELEBRATIONS.length}`);
+check('celebrations: registry holds between 30 and 48 entries', CELEBRATIONS.length >= 30 && CELEBRATIONS.length <= 48, `got ${CELEBRATIONS.length}`);
 check('celebrations: every animation has a unique name', new Set(CELEBRATIONS.map(c => c.name)).size === CELEBRATIONS.length);
 check('celebrations: fireworks is included in the registry', celebrationByName('fireworks').name === 'fireworks');
 check('celebrations: every animation uses a frame step between 50 and 80 ms', CELEBRATIONS.every(c => c.frameMs >= 50 && c.frameMs <= 80));
@@ -101,6 +101,12 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	let holdOk = true;
 	let visibleStartOk = true;
 	let problem = '';
+	// A glyph a font may only have as an emoji (✳, ❇, ⚡...) is drawn two cells
+	// wide or as a coloured picture in Terminal.app's fallback fonts.
+	let pictographicProblem = '';
+	// The banner may sit still for the hold and about three frames more; any
+	// longer and the animation is over before it ends.
+	let stillProblem = '';
 
 	for (const w of testWidths) {
 		const wantBanner = JSON.stringify(settledBanner(w, h));
@@ -112,6 +118,7 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 				problem ||= `${anim.name}@${w}: duration ${durationMs}ms out of 1500..3500`;
 			}
 			const holdCount = Math.ceil(400 / anim.frameMs);
+			let stillRun = 0;
 			for (let f = 0; f < len; f++) {
 				const grid = anim.frame(f, w, h, 'thread-x');
 				if (grid.length !== h || grid.some(row => row.length !== w)) {
@@ -127,6 +134,9 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 							width1Ok = false;
 							problem ||= `${anim.name}@${w} f=${f} (${x},${y}): glyph "${cell.ch}" has width ${stringWidth(cell.ch)}`;
 						}
+						if (cell && /\p{Extended_Pictographic}/u.test(cell.ch)) {
+							pictographicProblem ||= `${anim.name}@${w} f=${f} (${x},${y}): glyph "${cell.ch}" is an emoji codepoint`;
+						}
 					}
 				}
 				if (f === 0 && !grid.flat().some(Boolean)) {
@@ -137,6 +147,10 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 					holdOk = false;
 					problem ||= `${anim.name}@${w} f=${f}: hold frame does not match settledBanner`;
 				}
+				stillRun = JSON.stringify(grid) === wantBanner ? stillRun + 1 : 0;
+			}
+			if (stillRun * anim.frameMs > 700) {
+				stillProblem ||= `${anim.name}@${w}: the finished banner sits still for the last ${stillRun} frames (${stillRun * anim.frameMs} ms)`;
 			}
 			if (JSON.stringify(anim.frame(len - 1, w, h, 'thread-x')) !== wantBanner) {
 				endBannerOk = false;
@@ -156,6 +170,8 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	check('celebrations: the same seed always gives the same frames', detOk, problem);
 	check('celebrations: every animation shows visible art immediately on frame 0', visibleStartOk, problem);
 	check('celebrations: every animation ends on the shared banner exactly', endBannerOk, problem);
+	check('celebrations: no cell is drawn with an emoji codepoint', !pictographicProblem, pictographicProblem);
+	check('celebrations: the finished banner sits still for no more than 700 ms at the end', !stillProblem, stillProblem);
 	check('celebrations: every animation holds the shared banner still for at least 400 ms', holdOk, problem);
 }
 

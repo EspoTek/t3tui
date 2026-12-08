@@ -2,7 +2,9 @@ import {cosmicCelebrations} from './cosmic.ts';
 import {energyCelebrations} from './energy.ts';
 import {kineticCelebrations} from './kinetic.ts';
 import {pinballCelebrations} from './pinball.ts';
+import {playfieldCelebrations} from './playfield.ts';
 import {retroCelebrations} from './retro.ts';
+import {wordplayCelebrations} from './wordplay.ts';
 import type {Celebration} from './types.ts';
 
 export {CELEBRATION_ROWS, DMD, FRAME_MS, HOLD_FRAMES, type Celebration, type Cell, type Grid} from './types.ts';
@@ -16,6 +18,8 @@ export const CELEBRATIONS: readonly Celebration[] = [
 	...energyCelebrations,
 	...cosmicCelebrations,
 	...retroCelebrations,
+	...playfieldCelebrations,
+	...wordplayCelebrations,
 ];
 
 // Picks one celebration at random, excluding the one that played just before so

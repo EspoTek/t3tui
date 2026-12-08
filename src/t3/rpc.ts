@@ -18,6 +18,10 @@ export class RpcError extends Error {
 	}
 }
 
+// A call the connection dropped, or that was made while it was down. The
+// connection reports this through its own state, and reconnects by itself.
+export class ConnectionLost extends Error {}
+
 const describeFailure = (cause: unknown): string => {
 	const parts = Array.isArray(cause) ? cause : [cause];
 	for (const p of parts) {
@@ -90,7 +94,7 @@ export class RpcConnection {
 		if (this.pingTimer) clearInterval(this.pingTimer);
 		this.pingTimer = null;
 		this.ws = null;
-		for (const [, p] of this.pending) p.reject(new Error(detail));
+		for (const [, p] of this.pending) p.reject(new ConnectionLost(detail));
 		this.pending.clear();
 		for (const s of this.streams) s.id = null;
 		if (this.closed) return;
@@ -151,7 +155,7 @@ export class RpcConnection {
 	// the call and never sends the request again.
 	async call<T>(method: string, payload: unknown, onChunk?: (values: unknown[]) => void): Promise<T> {
 		await this.start();
-		if (!this.ws) throw new Error(`${this.label} is not connected`);
+		if (!this.ws) throw new ConnectionLost(`${this.label} is not connected`);
 		const id = String(this.nextId++);
 		return new Promise<T>((resolve, reject) => {
 			this.pending.set(id, {method, resolve: v => resolve(v as T), reject, ...(onChunk ? {onChunk} : {})});

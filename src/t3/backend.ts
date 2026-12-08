@@ -16,7 +16,7 @@ import {join, posix, relative} from 'node:path';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
-import {RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
+import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
@@ -1037,6 +1037,9 @@ export const createT3Backend = (): Backend => {
 	let connection: Snapshot['connection'] = {state: 'connecting', detail: null};
 	let openThreadStream: (() => void) | null = null;
 	let openThreadId: string | null = null;
+	// The open thread's re-read, when it failed for a reason other than its
+	// machine's connection dropping (reread, below).
+	let rereadFailed: {threadId: string; message: string} | null = null;
 	// The threads each thread delegated to other machines, by the delegating
 	// thread's machine and id. Worked out again after every change.
 	let delegated: Map<string, {env: Env; thread: ShellThread}[]> | null = null;
@@ -1152,6 +1155,8 @@ export const createT3Backend = (): Backend => {
 			conn.call('server.reportClientActivity', {clientId: CLIENT_ID, clientKind: 'unknown', visible: true, ...activity(Date.now()), scopes: [{type: 'provider-status'}], ttlMs: LEASE_MS, observedAt: new Date().toISOString()}).then(
 				() => undefined,
 				(e: Error) => {
+					// A dropped connection says so in its own state, and reconnects.
+					if (e instanceof ConnectionLost) return;
 					env.state = {state: 'error', detail: `server.reportClientActivity: ${e.message}`};
 					if (env.local) connection = env.state;
 					changed();
@@ -1197,6 +1202,7 @@ export const createT3Backend = (): Backend => {
 					changed();
 				},
 				(e: Error) => {
+					if (e instanceof ConnectionLost) return;
 					env.state = {state: 'error', detail: `server.getConfig: ${e.message}`};
 					if (env.local) connection = env.state;
 					changed();
@@ -1530,8 +1536,18 @@ export const createT3Backend = (): Backend => {
 		const all = [...reported.requests, ...sub.requests];
 		// A request you have answered is gone from the screen at once.
 		const requests = all.filter(r => !answered.has(requestKey(r)));
-		const same = !sub.problem && requests.length === reported.requests.length && all.length === requests.length;
-		return detailOver(same ? reported : {...reported, requests, problem: sub.problem}, mine);
+		const problem = staleBecause(threadId) ?? sub.problem;
+		const same = !problem && requests.length === reported.requests.length && all.length === requests.length;
+		return detailOver(same ? reported : {...reported, requests, problem}, mine);
+	};
+	// Why a thread may be out of date: the other machine it is on has lost its
+	// connection (this machine's own is said above the input as T3's, for every
+	// thread), or reading it again failed. Each clears once it is put right.
+	const staleBecause = (threadId: string): string | null => {
+		const env = envWithThreadOrNone(threadId);
+		if (!env) return null;
+		if (!env.local && env.state.state !== 'ready') return env.state.detail ? copy.connection.failed(env.state.detail) : copy.connection.reconnecting(env.label);
+		return rereadFailed?.threadId === threadId ? copy.connection.rereadFailed(env.label, rereadFailed.message) : null;
 	};
 	const detailOver = (reported: ThreadDetail, mine: PendingSend[]): ThreadDetail => {
 		if (!mine.length && !reported.queued.some(q => withdrawn.has(q.id))) return reported;
@@ -1668,6 +1684,9 @@ export const createT3Backend = (): Backend => {
 	// been quiet for a moment; that read has only the newest part of a long
 	// thread, and settled keeps the rest. A read that newer events overtook is
 	// dropped, because those events have already asked for another.
+	// A read lost with its machine's connection is left to the reconnect, which
+	// sends the open thread again, while the thread says its machine is down
+	// (detailOf). Any other failure is said on the thread and tried again.
 	const QUIET_MS = 600;
 	let events = 0;
 	let rereadTimer: NodeJS.Timeout | null = null;
@@ -1680,11 +1699,16 @@ export const createT3Backend = (): Backend => {
 			const seen = events;
 			readThread(id).then(
 				p => {
+					const recovered = rereadFailed?.threadId === id;
+					if (recovered) rereadFailed = null;
 					if (events === seen && openThreadId === id) hold(id, settled(projections.get(id), p));
+					else if (recovered) changed();
 				},
 				(e: Error) => {
-					connection = {state: 'error', detail: e.message};
+					if (e instanceof ConnectionLost || openThreadId !== id) return;
+					rereadFailed = {threadId: id, message: e.message};
 					changed();
+					reread(RETRY_MS);
 				},
 			);
 		}, after);
@@ -1868,6 +1892,7 @@ export const createT3Backend = (): Backend => {
 			if (openThreadId === threadId) return;
 			openThreadStream?.();
 			openThreadId = threadId;
+			rereadFailed = null;
 			// The thread left may have been listed only while it was open.
 			changed();
 			const env = envOfThread(threadId);

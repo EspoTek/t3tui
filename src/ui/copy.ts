@@ -207,6 +207,8 @@ export const copy = {
 		connecting: 'Connecting to T3…',
 		starting: 'Starting the thread…',
 		failed: (detail: string) => `T3: ${detail}`,
+		reconnecting: (machine: string) => `Reconnecting to ${machine}…`,
+		rereadFailed: (machine: string, detail: string) => `Couldn't refresh this thread from ${machine} (${detail}); trying again`,
 		empty: `There are no threads yet; press ${M}+n to start one.`,
 	},
 	// The search screen: titles, projects and machines as you type, and the

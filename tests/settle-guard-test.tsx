@@ -1,18 +1,19 @@
 // Settling checks first whether the thread's work is finished, behind a modal
-// panel, asks when it isn't, and sets off fireworks once it is settled: the
-// end of the conversation Claude is shown, how `claude` is run (against a
-// stand-in `claude` on PATH that records what it was given), the fireworks'
-// frames, then the real Workspace driven by its keys against a fake backend
-// that records what it is asked to do.
+// panel, asks when it isn't, and plays a random dot-matrix celebration once it
+// is settled: the end of the conversation Claude is shown, how `claude` is run
+// (against a stand-in `claude` on PATH that records what it was given), every
+// registered celebration's frames and timing, then the real Workspace driven by
+// its keys against a fake backend that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
 import {PassThrough} from 'node:stream';
 import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render, type Key} from 'ink';
+import stringWidth from 'string-width';
 import xterm from '@xterm/headless';
 import {askIfFinished, conversationTail, type Said} from '../src/t3/finished.ts';
-import {fireworksFrame, fireworksLength} from '../src/ui/Fireworks.tsx';
+import {CELEBRATIONS, CELEBRATION_ROWS, celebrationByName, pickCelebration, settledBanner} from '../src/ui/celebrations/index.ts';
 import {Workspace} from '../src/ui/Workspace.tsx';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
@@ -82,19 +83,107 @@ check('claude: no claude on PATH rejects', (await rejection(nowhere)).includes("
 rmSync(nowhere, {recursive: true});
 rmSync(bin, {recursive: true});
 
-// ---- 3. the fireworks ------------------------------------------------------------
+// ---- 3. the celebrations ---------------------------------------------------------
 
-const length = fireworksLength('thread-x', 90, 8);
-const sparks = (frame: number) => fireworksFrame('thread-x', 90, 8, frame).flat().filter(Boolean).length;
-check('fireworks: about two seconds at 70 ms a frame', length * 70 >= 1500 && length * 70 <= 3000);
-same('fireworks: the same thread gets the same show', fireworksFrame('thread-x', 90, 8, 12), fireworksFrame('thread-x', 90, 8, 12));
-check('fireworks: another thread gets another', JSON.stringify(fireworksFrame('thread-y', 90, 8, 12)) !== JSON.stringify(fireworksFrame('thread-x', 90, 8, 12)));
-check('fireworks: every frame fills the panel exactly', [0, 10, length].every(f => {
-	const grid = fireworksFrame('thread-x', 90, 8, f);
-	return grid.length === 8 && grid.every(row => row.length === 90);
-}));
-check('fireworks: sparks fill the sky mid-show', Math.max(...Array.from({length}, (_, f) => sparks(f))) >= 20);
-same('fireworks: and the sky is empty once it is over', sparks(length), 0);
+check('celebrations: registry holds between 24 and 36 entries', CELEBRATIONS.length >= 24 && CELEBRATIONS.length <= 36, `got ${CELEBRATIONS.length}`);
+check('celebrations: every animation has a unique name', new Set(CELEBRATIONS.map(c => c.name)).size === CELEBRATIONS.length);
+check('celebrations: fireworks is included in the registry', celebrationByName('fireworks').name === 'fireworks');
+check('celebrations: every animation uses a frame step between 50 and 80 ms', CELEBRATIONS.every(c => c.frameMs >= 50 && c.frameMs <= 80));
+
+{
+	const testWidths = [49, 80, 140, 220];
+	const h = CELEBRATION_ROWS;
+	let dimOk = true;
+	let width1Ok = true;
+	let lengthOk = true;
+	let detOk = true;
+	let endBannerOk = true;
+	let holdOk = true;
+	let visibleStartOk = true;
+	let problem = '';
+
+	for (const w of testWidths) {
+		const wantBanner = JSON.stringify(settledBanner(w, h));
+		for (const anim of CELEBRATIONS) {
+			const len = anim.length(w, h, 'thread-x');
+			const durationMs = len * anim.frameMs;
+			if (durationMs < 1500 || durationMs > 3500) {
+				lengthOk = false;
+				problem ||= `${anim.name}@${w}: duration ${durationMs}ms out of 1500..3500`;
+			}
+			const holdCount = Math.ceil(400 / anim.frameMs);
+			for (let f = 0; f < len; f++) {
+				const grid = anim.frame(f, w, h, 'thread-x');
+				if (grid.length !== h || grid.some(row => row.length !== w)) {
+					dimOk = false;
+					problem ||= `${anim.name}@${w} f=${f}: wrong grid dimensions`;
+					break;
+				}
+				for (let y = 0; y < h; y++) {
+					const row = grid[y]!;
+					for (let x = 0; x < w; x++) {
+						const cell = row[x];
+						if (cell && stringWidth(cell.ch) !== 1) {
+							width1Ok = false;
+							problem ||= `${anim.name}@${w} f=${f} (${x},${y}): glyph "${cell.ch}" has width ${stringWidth(cell.ch)}`;
+						}
+					}
+				}
+				if (f === 0 && !grid.flat().some(Boolean)) {
+					visibleStartOk = false;
+					problem ||= `${anim.name}@${w}: frame 0 is empty`;
+				}
+				if (f >= len - holdCount && JSON.stringify(grid) !== wantBanner) {
+					holdOk = false;
+					problem ||= `${anim.name}@${w} f=${f}: hold frame does not match settledBanner`;
+				}
+			}
+			if (JSON.stringify(anim.frame(len - 1, w, h, 'thread-x')) !== wantBanner) {
+				endBannerOk = false;
+				problem ||= `${anim.name}@${w}: last frame does not match settledBanner`;
+			}
+			const sampleFrame = Math.floor(len / 3);
+			if (JSON.stringify(anim.frame(sampleFrame, w, h, 'thread-x')) !== JSON.stringify(anim.frame(sampleFrame, w, h, 'thread-x'))) {
+				detOk = false;
+				problem ||= `${anim.name}@${w}: non-deterministic frame ${sampleFrame}`;
+			}
+		}
+	}
+
+	check('celebrations: every animation length is between 1.5s and 3.5s at widths 49, 80, 140 and 220', lengthOk, problem);
+	check('celebrations: every frame grid is exactly height x width', dimOk, problem);
+	check('celebrations: every cell glyph has terminal width 1', width1Ok, problem);
+	check('celebrations: the same seed always gives the same frames', detOk, problem);
+	check('celebrations: every animation shows visible art immediately on frame 0', visibleStartOk, problem);
+	check('celebrations: every animation ends on the shared banner exactly', endBannerOk, problem);
+	check('celebrations: every animation holds the shared banner still for at least 400 ms', holdOk, problem);
+}
+
+{
+	const fw = celebrationByName('fireworks');
+	check('fireworks: another thread gets a different show', JSON.stringify(fw.frame(10, 90, CELEBRATION_ROWS, 'thread-y')) !== JSON.stringify(fw.frame(10, 90, CELEBRATION_ROWS, 'thread-x')));
+}
+
+{
+	let prev: string | null = null;
+	let repeated = false;
+	for (let i = 0; i < 400; i++) {
+		const picked = pickCelebration(prev);
+		if (picked.name === prev) repeated = true;
+		prev = picked.name;
+	}
+	// Even with a constant RNG that always picks index 0 or the final index,
+	// consecutive picks must never repeat the same celebration.
+	let forcedPrev: string | null = null;
+	for (const constant of [0, 0.999999]) {
+		for (let i = 0; i < 10; i++) {
+			const picked = pickCelebration(forcedPrev, () => constant);
+			if (picked.name === forcedPrev) repeated = true;
+			forcedPrev = picked.name;
+		}
+	}
+	check('celebrations: two settles in a row never pick the same animation', !repeated);
+}
 
 // ---- 4. the workspace, driven by its keys --------------------------------------
 
@@ -212,12 +301,12 @@ const start = async (backend: Backend) => {
 const ASKED = "This thread isn't finished. Are you sure you want to settle it?";
 const UNKNOWN = "t3tui couldn't tell whether this thread is finished. Are you sure you want to settle it?";
 const CHECKING = 'Checking whether this thread is finished before settling it';
-const bottom = (screen: string) => screen.split('\n').slice(-16).join('\n');
-// Whether the eight rows of sky above the "✓ Settled" line hold anything.
+const bottom = (screen: string) => screen.split('\n').slice(-18).join('\n');
+// Whether the celebration rows above the "✓ Settled" line hold anything.
 const sparked = (screen: string) => {
 	const lines = screen.split('\n');
 	const at = lines.findIndex(l => l.includes('✓ Settled'));
-	return at >= 8 && lines.slice(at - 8, at).some(l => l.trim() !== '');
+	return at >= CELEBRATION_ROWS && lines.slice(at - CELEBRATION_ROWS, at).some(l => l.trim() !== '');
 };
 
 {
@@ -250,9 +339,9 @@ const sparked = (screen: string) => {
 	await sleep(150);
 	screen = await ws.screen();
 	same('open: "Yes, settle it" settles it', settled, ['t1']);
-	check('open: and sets off fireworks over what was settled', sparked(screen) && bottom(screen).includes('Settled "Queue change"'));
-	await sleep(2600);
-	check('open: which end by themselves after a couple of seconds', !bottom(await ws.screen()).includes('Settled "Queue change"'));
+	check('open: and sets off a celebration over what was settled', sparked(screen) && bottom(screen).includes('Settled "Queue change"'));
+	await sleep(3500);
+	check('open: which ends by itself after a couple of seconds', !bottom(await ws.screen()).includes('Settled "Queue change"'));
 	ws.stop();
 }
 {

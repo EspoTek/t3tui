@@ -17,6 +17,7 @@ import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selectio
 import {copyToClipboard, readClipboardImage} from './clipboard.ts';
 import {imagesIn, keepImage} from './editor.ts';
 import {EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
+import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
 import {linkTarget, openOnThisMac} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
@@ -29,7 +30,7 @@ import {initialState as noUpdate} from '../update/policy.ts';
 type SettleFlow =
 	| {phase: 'checking' | 'settling'; thread: Thread; since: number}
 	| {phase: 'asking'; thread: Thread; checked: boolean; why: string}
-	| {phase: 'settled'; thread: Thread};
+	| {phase: 'settled'; thread: Thread; celebration: Celebration};
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
@@ -78,12 +79,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [dialog, setDialog] = useState<Dialog>(null);
 	// Settling a thread, a modal run that holds the keyboard until it is over:
 	// checking whether the thread is finished, asking about one that isn't (or
-	// couldn't be checked: `checked` false), settling it, then the fireworks.
+	// couldn't be checked: `checked` false), settling it, then a celebration.
 	// It opens over whatever is there, the search screen included, so it is
 	// kept apart from `dialog`. `flowRun` counts runs: a check or a settle that
 	// comes back after its run was cancelled changes nothing.
 	const [settleFlow, setSettleFlow] = useState<SettleFlow | null>(null);
 	const flowRun = useRef(0);
+	const lastCelebration = useRef<string | null>(null);
 	// The machine the project list, New project and Import from GitHub are for.
 	const [listMachine, setListMachine] = useState<string | null>(null);
 	// ? on an empty input: the shortcuts, under the input, until the next key.
@@ -400,14 +402,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		flowRun.current++;
 		setSettleFlow(null);
 	};
-	// Sends the settle, and on success the fireworks. A settle T3 refuses ends
-	// the run and says why.
+	// Sends the settle, and on success plays a celebration. A settle T3 refuses
+	// ends the run and says why.
 	const settleNow = (t: Thread, run: number) => {
 		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
 		setBroughtOut(t.id);
 		backend.settle(t.id).then(
 			() => {
-				if (flowRun.current === run) setSettleFlow({phase: 'settled', thread: t});
+				if (flowRun.current !== run) return;
+				const celebration = pickCelebration(lastCelebration.current);
+				lastCelebration.current = celebration.name;
+				setSettleFlow({phase: 'settled', thread: t, celebration});
 			},
 			(e: Error) => {
 				if (flowRun.current === run) endSettle();
@@ -1399,7 +1404,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			onClose={endSettle}
 		/>
 	) : settleFlow.phase === 'settled' ? (
-		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} onDone={endSettle} />
+		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} celebration={settleFlow.celebration} onDone={endSettle} />
 	) : (
 		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onCancel={endSettle} />
 	);

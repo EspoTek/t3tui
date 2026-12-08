@@ -5,7 +5,8 @@ import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
 import {ago, useBackend} from './backend.tsx';
 import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
-import {FIREWORKS_ROWS, Fireworks} from './Fireworks.tsx';
+import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
+import {CelebrationPlayer} from './celebrations/Player.tsx';
 import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
@@ -228,7 +229,7 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 
 // Settling is one modal run (see toggleSettle in Workspace): a panel that says
 // the thread is being checked (or settled), the question for a thread that
-// isn't finished, then a few fireworks once it is settled. Each takes the
+// isn't finished, then a celebration once it is settled. Each takes the
 // keyboard until it is done, in place of the input or under the search screen.
 
 const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
@@ -281,15 +282,15 @@ export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {
 	);
 };
 
-// Fireworks over a rule, and what was settled under them, for about two
-// seconds; any key ends them sooner.
-export const settledRows = () => 1 + FIREWORKS_ROWS + 1;
-export const SettledPanel = ({width, threadId, thread, onDone}: {width: number; threadId: string; thread: string; onDone: () => void}) => {
+// Celebration over a rule, and what was settled under it, for a couple of
+// seconds; any key ends it sooner.
+export const settledRows = () => 1 + CELEBRATION_ROWS + 1;
+export const SettledPanel = ({width, threadId, thread, celebration, onDone}: {width: number; threadId: string; thread: string; celebration: Celebration; onDone: () => void}) => {
 	useKeys(() => onDone(), DIALOG);
 	return (
 		<Box flexDirection="column" width={width} flexShrink={0}>
 			<Text color={c.settled}>{g.edge.repeat(width)}</Text>
-			<Fireworks seed={threadId} width={width} onDone={onDone} />
+			<CelebrationPlayer celebration={celebration} seed={threadId} width={width} onDone={onDone} />
 			<Text color={c.settled} bold wrap="truncate-end">{`  ${g.settled} ${copy.toasts.settled(thread)}`}</Text>
 		</Box>
 	);

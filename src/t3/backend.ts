@@ -1098,6 +1098,8 @@ export const createT3Backend = (): Backend => {
 
 	// Who this machine is, and the other machines it's linked to. A linked
 	// machine with a t3tui token (from `t3tui link`) gets its own connection.
+	// Until T3 has listed the links, `envs` holds this machine alone.
+	let linksListed = false;
 	void (async () => {
 		const descriptor = (await (await fetch(`${origin}/.well-known/t3/environment`)).json()) as {environmentId: string; label: string};
 		local.label = shortLabel(descriptor.label);
@@ -1125,6 +1127,7 @@ export const createT3Backend = (): Backend => {
 			const url = l.urls[0];
 			if (saved && url) attach(env, () => url, saved.token);
 		}
+		linksListed = true;
 		changed();
 	})().catch((e: Error) => {
 		connection = {state: 'error', detail: e.message};
@@ -1971,6 +1974,12 @@ export const createT3Backend = (): Backend => {
 		},
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);
+			// A draft brought back across a restart (/update) is drawn straight
+			// away, and if it is for a linked machine that can be before T3 has
+			// listed the links. There are no commands to offer until then, as for
+			// a machine whose config hasn't arrived; once they are listed, a
+			// machine that isn't among them is a bug.
+			if (!env && !linksListed) return [];
 			if (!env) throw new Error(`agentCommands: no machine ${machineId}`);
 			const provider = (env.config ?? local.config)?.providers.find(p => p.instanceId === providerInstanceId);
 			if (!provider) return [];

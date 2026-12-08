@@ -6,23 +6,34 @@ import {wrapText} from './ui.tsx';
 import {markdownOpens} from './links.ts';
 import {expandRowTabs, type Row, type Span} from './rows.ts';
 
-// Agent replies and plans, drawn the way Claude Code draws them. marked, the
-// parser Claude Code uses, reads the Markdown as GitHub does, and this file
-// turns its tokens into terminal rows (see rows.ts), each one row tall:
-// headings in bold (the first level also italic and underlined), **bold**,
-// *italic*, ~~struck~~, `code` in the accent colour, fenced code coloured by
-// highlight.js (through lowlight) in Claude Code's colours, lists with
-// bullets, numbers or task boxes, quotes behind a bar, and tables in box
-// lines. A link t3tui can open (see links.ts) is underlined in the accent
-// colour and carries its target, so a click on it can be followed; any other
-// link is underlined only. A paragraph is wrapped on the text it shows, so a
-// link counts only its text towards the width, and a style split by the wrap
+// Agent replies and plans. marked, the parser Claude Code uses, reads the
+// Markdown as GitHub does, and this file turns its tokens into terminal rows
+// (see rows.ts), each one row tall. The look was picked from a gallery of
+// candidates: Claude Code's, with the heading markers and code chips of
+// glamour's pink theme, in amber. Headings are bold amber behind a ▌ (┃ from
+// the third level down); **bold**, *italic* and ~~struck~~ as written; `code`
+// on a dark chip; fenced code coloured by highlight.js (through lowlight) in
+// Claude Code's colours; lists with bullets, numbers or task boxes; quotes
+// behind a bar; tables in box lines; a rule as a short amber line. A link
+// t3tui can open (see links.ts) is underlined in the accent colour and
+// carries its target, so a click on it can be followed; any other link is
+// underlined only. A paragraph is wrapped on the text it shows, so a link
+// counts only its text towards the width, and a style split by the wrap
 // keeps its look on both rows.
 
-// How a character is drawn: a span without its text.
-type Look = Omit<Span, 'text' | 'chrome' | 'wrap'>;
+// How a character is drawn: a span without its text. A character marked as
+// chrome is drawn but left out of a copy, as a code chip's padding is.
+type Look = Omit<Span, 'text' | 'wrap'>;
 const sameLook = (a: Look, b: Look) =>
-	a === b || (a.color === b.color && a.bold === b.bold && a.italic === b.italic && a.underline === b.underline && a.strikethrough === b.strikethrough && a.link === b.link);
+	a === b ||
+	(a.color === b.color &&
+		a.backgroundColor === b.backgroundColor &&
+		a.bold === b.bold &&
+		a.italic === b.italic &&
+		a.underline === b.underline &&
+		a.strikethrough === b.strikethrough &&
+		a.link === b.link &&
+		a.chrome === b.chrome);
 
 // wrapText on text whose characters carry a mark (one for each UTF-16 unit),
 // giving each wrapped line its marks. wrapText only drops line breaks and
@@ -84,9 +95,16 @@ const styledText = (tokens: Token[], look: Look, out: Styled = {text: '', look: 
 			case 'del':
 				styledText(t.tokens, {...look, strikethrough: true}, out);
 				break;
-			case 'codespan':
-				add(out, t.text, {...look, color: c.accent});
+			case 'codespan': {
+				// On a chip one space wider than the code on either side. The
+				// padding is a non-breaking space, so a wrap never parts it from
+				// the code, and it is chrome, so a copy gives the code alone.
+				const pad: Look = {backgroundColor: c.codeBg, chrome: true};
+				add(out, ' ', pad);
+				add(out, t.text, {...look, color: c.code, backgroundColor: c.codeBg});
+				add(out, ' ', pad);
 				break;
+			}
 			case 'br':
 				add(out, '\n', look);
 				break;
@@ -113,7 +131,8 @@ const spansOf = (text: string, look: Look[]): Span[] => {
 	for (let at = 0; at < text.length; ) {
 		let end = at + 1;
 		while (end < text.length && sameLook(look[end]!, look[at]!)) end++;
-		spans.push({...look[at]!, text: text.slice(at, end)});
+		const piece = text.slice(at, end);
+		spans.push({...look[at]!, text: look[at]!.chrome ? piece.replace(/ /g, ' ') : piece});
 		at = end;
 	}
 	return spans;
@@ -299,10 +318,16 @@ const blockRow = (token: Token, width: number, context: Context): Row[] => {
 		case 'text':
 			// A tight list item's text, which holds its inline tokens.
 			return wrappedRows(styledText([t], context.look), width);
-		case 'heading':
-			return wrappedRows(styledText(t.tokens, {...context.look, bold: true, ...(t.depth === 1 ? {italic: true, underline: true} : {})}), width);
+		case 'heading': {
+			// The bar is layout, so a copy of a heading gives its words alone.
+			const bar = t.depth <= 2 ? '▌ ' : '┃ ';
+			return wrappedRows(styledText(t.tokens, {...context.look, bold: true, color: c.heading}), width - bar.length).map((r, i): Row => [
+				{text: i === 0 ? bar : ' '.repeat(bar.length), color: c.heading, bold: true, chrome: true},
+				...r,
+			]);
+		}
 		case 'hr':
-			return [[{text: '─'.repeat(Math.min(width, 40)), color: c.rule}]];
+			return [[{text: '─'.repeat(Math.min(width, 6)), color: c.heading}]];
 		case 'code':
 			return codeRows(t, width);
 		case 'blockquote':

@@ -22,17 +22,21 @@ const inline = markdownRows('Some *slanted* and **heavy** and ~~gone~~ and `code
 eq('*text* is italic', spanOf(inline, 'slanted')?.italic, true);
 eq('**text** is bold', spanOf(inline, 'heavy')?.bold, true);
 eq('~~text~~ is struck through', spanOf(inline, 'gone')?.strikethrough, true);
-eq('`code` is in the accent colour', spanOf(inline, 'code')?.color, c.accent);
-eq('the markers themselves are not drawn', shown(inline), ['Some slanted and heavy and gone and code.']);
+eq('`code` is on a dark chip, in its own colour', [spanOf(inline, 'code')?.color, spanOf(inline, 'code')?.backgroundColor], [c.code, c.codeBg]);
+eq('the chip is a space wider than the code on either side', shown(inline), ['Some slanted and heavy and gone and  code .']);
+eq('the markers are not drawn, and a copy leaves out the padding', copied(inline), 'Some slanted and heavy and gone and code.\n');
+eq('a wrap never parts the padding from the code', shown(markdownRows('aaaa `bb`', 7)), ['aaaa', ' bb ']);
 eq('a bare web address is a link that opens', spanOf(markdownRows('see https://example.com now', 80), 'https://example.com')?.link, 'https://example.com');
 eq('entities ending in ; are decoded, others stay as written', shown(markdownRows('a &lt; b &amp;&amp; &#39;c&#39; ?x=1&copy=2', 80)), ["a < b && 'c' ?x=1&copy=2"]);
 eq('a backslash keeps a marker as text', shown(markdownRows('\\*not italic\\*', 80)), ['*not italic*']);
 
 // ---- headings ----------------------------------------------------------------------
-const h1 = spanOf(markdownRows('# Top', 80), 'Top');
-eq('a first-level heading is bold, italic and underlined, as in Claude Code', [h1?.bold, h1?.italic, h1?.underline], [true, true, true]);
-const h2 = spanOf(markdownRows('## Next', 80), 'Next');
-eq('a lower heading is bold only', [h2?.bold, h2?.italic], [true, undefined]);
+const h2 = markdownRows('## Next', 80);
+eq('a heading is bold amber behind an amber bar', [shown(h2), spanOf(h2, 'Next')?.bold, spanOf(h2, 'Next')?.color, h2[0]?.[0]?.color], [['▌ Next'], true, c.heading, c.heading]);
+eq('a copy of a heading leaves out its bar', copied(h2), 'Next\n');
+eq('from the third level down the bar is thinner', shown(markdownRows('### Third', 80)), ['┃ Third']);
+eq('a heading that wraps keeps its words clear of the bar', shown(markdownRows('# One two three', 9)), ['▌ One two', '  three']);
+eq('a rule is a short amber line', markdownRows('---', 80), [[{text: '──────', color: c.heading}]]);
 
 // ---- code ----------------------------------------------------------------------------
 const ts = markdownRows('```ts\nconst n = 42; // note\n```', 80);

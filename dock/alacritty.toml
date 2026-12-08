@@ -9,7 +9,9 @@
 # be sent at all, t3tui's shortcuts are ⌥ keys instead.
 #
 # Colours and font copy Terminal.app's Homebrew profile: green on 90%-opaque
-# black, Andale Mono 12, and Terminal.app's own 16-colour palette.
+# black, Andale Mono 12, and Terminal.app's own 16-colour palette. Andale Mono
+# has no bold or italic, and Alacritty, unlike Terminal.app, doesn't fake them,
+# so bold and italic text comes from Menlo, which is the same width.
 
 [env]
 # Lets t3tui label its shortcuts with ⌘ instead of ⌥.
@@ -40,6 +42,9 @@ padding = { x = 4, y = 4 }
 [font]
 size = 12.0
 normal = { family = "Andale Mono" }
+bold = { family = "Menlo", style = "Bold" }
+italic = { family = "Menlo", style = "Italic" }
+bold_italic = { family = "Menlo", style = "Bold Italic" }
 
 [colors.primary]
 background = "#000000"

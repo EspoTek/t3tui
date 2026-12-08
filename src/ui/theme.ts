@@ -14,7 +14,12 @@ export const c = {
 	faint: '#999999',
 	subtle: '#505050', // 239: dashed dividers in prompts
 	rule: '#888888', // 244: the rules around the input
-	accent: '#b1b9f9', // 153: selection, dialog titles, inline code
+	accent: '#b1b9f9', // 153: selection, dialog titles, links, code blocks with no language
+	// t3tui's own, not Claude Code's: an agent's headings with their bar and
+	// the rule between sections, and `code` on its dark chip (glamour's grey).
+	heading: '#ffc107', // 220
+	code: '#ffd75f', // 221
+	codeBg: '#303030', // 236
 	userBg: '#373737', // 237: behind your messages
 	userText: '#ffffff', // 231
 	bullet: '#ffffff', // 231: the ⏺ before the agent's text

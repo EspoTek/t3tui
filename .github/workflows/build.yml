@@ -242,8 +242,9 @@ jobs:
           fi
           for f in artifacts/*; do
             echo "uploading $(basename "$f") ($(du -h "$f" | cut -f1))"
-            gh release upload continuous "$f" --clobber
           done
+          # In one call, gh sends five at a time.
+          gh release upload continuous artifacts/* --clobber
 
       - name: Upload the manifest
         if: steps.head.outputs.current == 'true'
@@ -262,12 +263,12 @@ jobs:
               latest.txt | \
                 "t3tui-macos-arm64-$GITHUB_SHA.zip" | "t3tui-macos-arm64-$GITHUB_SHA-slim.zip" | "t3tui-macos-arm64-$GITHUB_SHA-runtime.txt" | \
                 "t3tui-linux-x64-$GITHUB_SHA.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-slim.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-runtime.txt") ;;
-              *)
-                echo "removing $name"
-                gh release delete-asset continuous "$name" --yes
-                ;;
+              *) echo "$name" ;;
             esac
-          done
+          done > older.txt
+          sed 's/^/removing /' older.txt
+          # Each is its own request, so they go together; any that fails fails the step.
+          xargs -r -d '\n' -P 8 -I {} gh release delete-asset continuous {} --yes < older.txt
           git tag -f continuous "$GITHUB_SHA"
           git push -f origin refs/tags/continuous
           gh release edit continuous --title "Continuous build" --latest --notes "The newest build of master: build ${T3TUI_BUILD_NUMBER}, at ${GITHUB_SHA}.

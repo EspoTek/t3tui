@@ -4,16 +4,17 @@
 //   npx tsx tests/requests-test.tsx
 import React from 'react';
 import {PassThrough} from 'node:stream';
-import {render, type Key} from 'ink';
+import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {buildItemMsgs, pendingRequests, PLAN_IMPLEMENTATION_PREFIX, type Projection, type RuntimeRequest, type TurnItem} from '../src/t3/backend.ts';
 import {fullOutput} from '../src/t3/toolOutput.ts';
-import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt} from '../src/ui/prompts.tsx';
+import {ARM_MS, ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt} from '../src/ui/prompts.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
 import {transcriptRows} from '../src/ui/Transcript.tsx';
 import {linkTarget, markdownOpens} from '../src/ui/links.ts';
 import {lockDownPage} from '../src/t3/fetched.ts';
 import {outputKey, type Approval, type FeedbackRequest, type GuestMessage, type LinkCandidate, type LinkRequest, type Msg, type PlanReady, type Question, type QuestionItem, type ToolOutput} from '../src/ui/model.ts';
+import {acted} from './acted.mts';
 
 let failures = 0;
 let lastFrame = '';
@@ -182,7 +183,13 @@ check('output: folded, the trimmed line stays as it was', !text(transcriptRows({
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
 const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})], tab: ['', K({tab: true})], left: ['', K({leftArrow: true})], right: ['', K({rightArrow: true})], space: [' ', noKey]};
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+// A prompt answers to nothing until it has had the keyboard for ARM_MS with no
+// key pressed, timed with Date.now (prompts.tsx). Each prompt moves that clock
+// on by ARM_MS instead of waiting it out, which would be most of a minute
+// over every prompt here.
+let skipped = 0;
+const realNow = Date.now;
+Date.now = () => realNow() + skipped;
 // Renders a prompt, presses `keys` (a name above, or text typed as it is),
 // and returns the last frame.
 // With `burst`, the keys arrive together, as one read of the terminal can
@@ -195,17 +202,21 @@ const drive = async (element: React.ReactElement, keys: string[], width = 100, b
 	const screen = new xterm.Terminal({cols: width, rows: 60, allowProposedApi: true, convertEol: true});
 	const chunks: string[] = [];
 	out.on('data', (d: Buffer) => chunks.push(d.toString()));
-	const app = render(<KeyBusContext.Provider value={bus}>{element}</KeyBusContext.Provider>, {stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false});
-	// A prompt answers to nothing until it has had the keyboard for a second
-	// with no key pressed (ARM_MS in prompts.tsx).
-	await sleep(1100);
-	for (const k of keys) {
+	let app!: Instance;
+	// Once its effects have run (acted.mts), the prompt has the keyboard and
+	// has started its wait, which the clock then skips.
+	await acted(() => {
+		app = render(<KeyBusContext.Provider value={bus}>{element}</KeyBusContext.Provider>, {stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false});
+	});
+	skipped += ARM_MS;
+	const press = (k: string) => {
 		const named = keyOf[k];
 		if (named) dispatch(named[0], named[1], () => {});
 		else for (const ch of k) dispatch(ch, noKey, () => {});
-		if (!burst) await sleep(30);
-	}
-	await sleep(50);
+	};
+	if (burst) await acted(() => keys.forEach(press));
+	else for (const k of keys) await acted(() => press(k));
+	await app.waitUntilRenderFlush();
 	await new Promise<void>(done => screen.write(chunks.join(''), done));
 	app.unmount();
 	const lines: string[] = [];

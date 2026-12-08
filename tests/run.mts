@@ -1,7 +1,12 @@
 // Runs every deterministic check (npm test). None of them needs a T3 server:
 // they drive t3tui's own modules with made-up input, and the updater's with a
 // throwaway key and a server on 127.0.0.1.
-import {spawnSync} from 'node:child_process';
+//
+// Every file runs at once, each in its own process, so the whole run takes
+// about as long as the slowest file. A check therefore can't lean on how long
+// anything takes on a busy machine: it waits for what it is waiting on
+// (acted.mts for what Ink draws, until.mts for the rest), never a sleep.
+import {spawn} from 'node:child_process';
 import {join} from 'node:path';
 
 const tests = [
@@ -26,34 +31,52 @@ const tests = [
 	...(process.platform === 'darwin' ? ['fetched-test.mts'] : []),
 ];
 const tsx = join(import.meta.dirname, '../node_modules/.bin/tsx');
+const secondsSince = (at: number) => ((Date.now() - at) / 1000).toFixed(1);
+
+type Ran = {status: number | string; stdout: string; stderr: string; seconds: string};
+const run = (test: string) =>
+	new Promise<Ran>((done, fail) => {
+		const started = Date.now();
+		// The prompts are drawn through Ink, which writes colours only when told a
+		// terminal takes them, and which holds back every frame but the last when
+		// it finds itself in CI; the checks read frames as a terminal shows them.
+		const child = spawn(tsx, [join(import.meta.dirname, test)], {env: {...process.env, FORCE_COLOR: '3', CI: 'false'}});
+		let stdout = '';
+		let stderr = '';
+		child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+		child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+		child.on('error', fail);
+		child.on('close', (code, signal) => done({status: code ?? signal ?? 'no exit status', stdout, stderr, seconds: secondsSince(started)}));
+	});
+
+const started = Date.now();
+console.log(`running ${tests.length} files at once`);
 const failed: string[] = [];
-for (const [i, test] of tests.entries()) {
-	const started = Date.now();
-	process.stdout.write(`[${i + 1}/${tests.length}] ${test} … `);
-	// The prompts are drawn through Ink, which writes colours only when told a
-	// terminal takes them, and which holds back every frame but the last when
-	// it finds itself in CI; the checks read frames as a terminal shows them.
-	const run = spawnSync(tsx, [join(import.meta.dirname, test)], {encoding: 'utf8', env: {...process.env, FORCE_COLOR: '3', CI: 'false'}});
-	const output = `${run.stdout}${run.stderr}`;
-	const passes = (output.match(/^PASS/gm) ?? []).length;
-	const seconds = ((Date.now() - started) / 1000).toFixed(1);
-	if (run.status === 0) {
-		console.log(`ok (${passes ? `${passes} checks, ` : ''}${seconds}s)`);
-		continue;
-	}
-	failed.push(test);
-	console.log(`FAILED (exit ${run.status ?? run.signal}, ${seconds}s)`);
-	// Only what went wrong: the failing checks and anything that isn't a check line.
-	console.log(
-		output
-			.split('\n')
-			.filter(line => !line.startsWith('PASS'))
-			.join('\n')
-			.trimEnd(),
-	);
-}
+let finished = 0;
+await Promise.all(
+	tests.map(async test => {
+		const {status, stdout, stderr, seconds} = await run(test);
+		const output = `${stdout}${stderr}`;
+		const passes = (output.match(/^PASS/gm) ?? []).length;
+		finished++;
+		if (status === 0) {
+			console.log(`[${finished}/${tests.length}] ${test} … ok (${passes ? `${passes} checks, ` : ''}${seconds}s)`);
+			return;
+		}
+		failed.push(test);
+		console.log(`[${finished}/${tests.length}] ${test} … FAILED (exit ${status}, ${seconds}s)`);
+		// Only what went wrong: the failing checks and anything that isn't a check line.
+		console.log(
+			output
+				.split('\n')
+				.filter(line => !line.startsWith('PASS'))
+				.join('\n')
+				.trimEnd(),
+		);
+	}),
+);
 if (failed.length) {
-	console.error(`\n${failed.length} of ${tests.length} failed: ${failed.join(', ')}`);
+	console.error(`\n${failed.length} of ${tests.length} failed in ${secondsSince(started)}s: ${failed.join(', ')}`);
 	process.exit(1);
 }
-console.log(`\nall ${tests.length} passed`);
+console.log(`\nall ${tests.length} passed in ${secondsSince(started)}s`);

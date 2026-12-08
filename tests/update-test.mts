@@ -11,6 +11,7 @@ import {parseSignedManifest, requireAsset} from '../src/update/manifest.ts';
 import {LINUX, MACOS, MARKER, RUNTIME, alive, preflight, previousPath, readRelease, readRuntime, removeLeftovers, runtimeListingOf, type Build, type Platform} from '../src/update/install.ts';
 import {MANIFEST_MISSING, createUpdater, download, type Progress} from '../src/update/updater.ts';
 import {check, failed, failure, fileSha512, keyPair, makeCopy, makeScratch, manifestBody, buildLine, pack, packRelease, refused, sha512, signedBy, startServer, type CopyOptions} from './releases.mts';
+import {until} from './until.mts';
 
 const scratch = makeScratch('t3tui-update-test');
 const A = '1'.repeat(40);
@@ -395,7 +396,8 @@ if (process.platform === 'darwin') {
 	});
 	const endless = createUpdater({manifestUrl: `${base}/endless/latest.txt`, publicKey: key.hex, build: OLD, platform: LINUX, target: r.target, log: nothing});
 	await refused('a manifest that never ends is given up at the limit', () => endless.update(nothing), 'more than 65536 bytes');
-	await new Promise(done => setTimeout(done, 200));
+	// The server hears the client hang up in its own time.
+	await until(() => closed);
 	check('and the server is not read from any further', closed && sent < 8 * 1024 * 1024, `closed ${closed}, sent ${sent}`);
 }
 

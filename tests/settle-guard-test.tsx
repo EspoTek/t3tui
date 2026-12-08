@@ -9,7 +9,7 @@ import {PassThrough} from 'node:stream';
 import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {render, type Key} from 'ink';
+import {render, type Instance, type Key} from 'ink';
 import stringWidth from 'string-width';
 import xterm from '@xterm/headless';
 import {askIfFinished, conversationTail, type Said} from '../src/t3/finished.ts';
@@ -18,6 +18,8 @@ import {Workspace} from '../src/ui/Workspace.tsx';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
 import type {Backend, FinishedCheck, Snapshot, Thread} from '../src/ui/model.ts';
+import {acted} from './acted.mts';
+import {until} from './until.mts';
 
 let failures = 0;
 let lastFrame = '';
@@ -27,7 +29,6 @@ const check = (name: string, ok: boolean, detail = '') => {
 	console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : detail);
 };
 const same = (name: string, got: unknown, want: unknown) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 // ---- 1. the end of the conversation Claude reads ------------------------------
 
@@ -107,6 +108,10 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	// The banner may sit still for the hold and about three frames more; any
 	// longer and the animation is over before it ends.
 	let stillProblem = '';
+	// The same few glyphs fill every frame of every animation, so each is
+	// measured once, where it is first drawn. (Measuring every cell took most of
+	// this file's time.)
+	const measured = new Set<string>();
 
 	for (const w of testWidths) {
 		const wantBanner = JSON.stringify(settledBanner(w, h));
@@ -130,11 +135,13 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 					const row = grid[y]!;
 					for (let x = 0; x < w; x++) {
 						const cell = row[x];
-						if (cell && stringWidth(cell.ch) !== 1) {
+						if (!cell || measured.has(cell.ch)) continue;
+						measured.add(cell.ch);
+						if (stringWidth(cell.ch) !== 1) {
 							width1Ok = false;
 							problem ||= `${anim.name}@${w} f=${f} (${x},${y}): glyph "${cell.ch}" has width ${stringWidth(cell.ch)}`;
 						}
-						if (cell && /\p{Extended_Pictographic}/u.test(cell.ch)) {
+						if (/\p{Extended_Pictographic}/u.test(cell.ch)) {
 							pictographicProblem ||= `${anim.name}@${w} f=${f} (${x},${y}): glyph "${cell.ch}" is an emoji codepoint`;
 						}
 					}
@@ -143,11 +150,12 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 					visibleStartOk = false;
 					problem ||= `${anim.name}@${w}: frame 0 is empty`;
 				}
-				if (f >= len - holdCount && JSON.stringify(grid) !== wantBanner) {
+				const isBanner = JSON.stringify(grid) === wantBanner;
+				if (f >= len - holdCount && !isBanner) {
 					holdOk = false;
 					problem ||= `${anim.name}@${w} f=${f}: hold frame does not match settledBanner`;
 				}
-				stillRun = JSON.stringify(grid) === wantBanner ? stillRun + 1 : 0;
+				stillRun = isBanner ? stillRun + 1 : 0;
 			}
 			if (stillRun * anim.frameMs > 700) {
 				stillProblem ||= `${anim.name}@${w}: the finished banner sits still for the last ${stillRun} frames (${stillRun * anim.frameMs} ms)`;
@@ -228,12 +236,15 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 	cwd: '/w',
 	pr: null,
 });
-// A backend whose threads' checks come back after `ms` with `verdicts` (an
-// Error makes the check fail). It records every check and every settle.
-const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck | Error>, ms = 100) => {
+// A backend whose threads' checks come back with `verdicts` (an Error makes
+// the check fail) when the test answers them, so what shows while one is out
+// and what happens once it is back are each read at a known point. It records
+// every check and every settle.
+const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck | Error>) => {
 	const settled: string[] = [];
 	const checked: string[] = [];
 	const kicks: string[] = [];
+	const waiting: (() => void)[] = [];
 	const snap: Snapshot = {
 		connection: {state: 'ready', detail: null},
 		machines: [{id: 'm', name: 'Mac', local: true, online: true}],
@@ -254,7 +265,7 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		agentCommands: () => [],
 		checkFinished: async id => {
 			checked.push(id);
-			await sleep(ms);
+			await new Promise<void>(done => waiting.push(done));
 			const v = verdicts[id]!;
 			if (v instanceof Error) throw v;
 			return v;
@@ -269,7 +280,12 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 	const backend = new Proxy(known, {
 		get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`))),
 	}) as Backend;
-	return {backend, settled, checked, kicks};
+	// Brings back the oldest check still out.
+	const answer = async () => {
+		if (!(await until(() => waiting.length > 0))) throw new Error('no check came to answer');
+		await acted(() => waiting.shift()!());
+	};
+	return {backend, settled, checked, kicks, answer};
 };
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
@@ -279,37 +295,51 @@ const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], es
 const W = 110;
 const H = 40;
 // Renders the workspace and returns a way to press keys and read the screen.
+// Each step waits for what it changed to be drawn (acted.mts).
 const start = async (backend: Backend) => {
 	const {bus, dispatch} = createBus();
 	const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
-	const chunks: string[] = [];
-	out.on('data', (d: Buffer) => chunks.push(d.toString()));
-	const app = render(
-		<KeyBusContext.Provider value={bus}>
-			<BackendContext.Provider value={backend}>
-				<Workspace width={W} height={H} session={{resume: null, release: null, leftover: null}} />
-			</BackendContext.Provider>
-		</KeyBusContext.Provider>,
-		{stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false},
-	);
-	await sleep(300);
+	// Ink redraws only what changed, so the screen is read from a terminal
+	// given everything it writes.
+	const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
+	out.on('data', (d: Buffer) => term.write(d));
+	let app!: Instance;
+	await acted(() => {
+		app = render(
+			<KeyBusContext.Provider value={bus}>
+				<BackendContext.Provider value={backend}>
+					<Workspace width={W} height={H} session={{resume: null, release: null, leftover: null}} />
+				</BackendContext.Provider>
+			</KeyBusContext.Provider>,
+			{stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false},
+		);
+	});
+	await app.waitUntilRenderFlush();
+	const screen = async () => {
+		await app.waitUntilRenderFlush();
+		await new Promise<void>(done => term.write('', done));
+		const lines: string[] = [];
+		for (let y = 0; y < term.buffer.active.length; y++) lines.push(term.buffer.active.getLine(y)!.translateToString(true));
+		lastFrame = lines.slice(-H).join('\n');
+		return lastFrame;
+	};
 	return {
 		press: async (...keys: string[]) => {
 			for (const k of keys) {
 				const [input, key] = keyOf[k]!;
-				dispatch(input, key, () => {});
-				await sleep(60);
+				await acted(() => dispatch(input, key, () => {}));
+				await app.waitUntilRenderFlush();
 			}
 		},
-		// Ink redraws only what changed, so the screen is read from a terminal.
-		screen: async () => {
-			const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
-			await new Promise<void>(done => term.write(chunks.join(''), done));
-			const lines: string[] = [];
-			for (let y = 0; y < term.buffer.active.length; y++) lines.push(term.buffer.active.getLine(y)!.translateToString(true));
-			lastFrame = lines.slice(-H).join('\n');
-			return lastFrame;
+		screen,
+		// The screen once `shows` holds of it, for what the app does in its own
+		// time (a celebration ending), or as it is when the wait runs out; the
+		// checks after it judge it.
+		screenWhen: async (shows: (screen: string) => boolean) => {
+			let last = '';
+			await until(async () => shows((last = await screen())));
+			return last;
 		},
 		stop: () => app.unmount(),
 	};
@@ -326,7 +356,7 @@ const sparked = (screen: string) => {
 };
 
 {
-	const {backend, settled, checked, kicks} = fakeBackend([thread('t1', 'Queue change', 1)], {t1: {finished: false, why: OPEN}}, 400);
+	const {backend, settled, checked, kicks, answer} = fakeBackend([thread('t1', 'Queue change', 1)], {t1: {finished: false, why: OPEN}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
 	let screen = await ws.screen();
@@ -335,7 +365,7 @@ const sparked = (screen: string) => {
 	screen = await ws.screen();
 	same('open: settling again while it checks does nothing', checked, ['t1']);
 	check('open: nor does any other shortcut or key', screen.includes(CHECKING) && kicks.length === 0);
-	await sleep(400);
+	await answer();
 	screen = await ws.screen();
 	check('open: it asks, with the two sentences on why', screen.includes(ASKED) && screen.includes('The change is not deployed yet.') && screen.includes('would leave it uncommitted.') && screen.includes('Queue change'));
 	same('open: nothing is settled while it asks', settled, []);
@@ -346,25 +376,24 @@ const sparked = (screen: string) => {
 	same('open: Enter on the first choice leaves it as it is', settled, []);
 	check('open: and the panel is gone', !bottom(screen).includes(ASKED) && !bottom(screen).includes(CHECKING));
 	await ws.press('opt+s');
-	await sleep(500);
+	await answer();
 	await ws.press('esc');
 	same('open: Esc leaves it as it is', settled, []);
 	await ws.press('opt+s');
-	await sleep(500);
+	await answer();
 	await ws.press('down', 'enter');
-	await sleep(150);
 	screen = await ws.screen();
 	same('open: "Yes, settle it" settles it', settled, ['t1']);
 	check('open: and sets off a celebration over what was settled', sparked(screen) && bottom(screen).includes('Settled "Queue change"'));
-	await sleep(3500);
-	check('open: which ends by itself after a couple of seconds', !bottom(await ws.screen()).includes('Settled "Queue change"'));
+	screen = await ws.screenWhen(s => !bottom(s).includes('Settled "Queue change"'));
+	check('open: which ends by itself after a couple of seconds', !bottom(screen).includes('Settled "Queue change"'));
 	ws.stop();
 }
 {
-	const {backend, settled} = fakeBackend([thread('t2', 'Finished change', 1)], {t2: {finished: true, why: ''}});
+	const {backend, settled, answer} = fakeBackend([thread('t2', 'Finished change', 1)], {t2: {finished: true, why: ''}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
-	await sleep(250);
+	await answer();
 	const screen = await ws.screen();
 	same('finished: a finished thread is settled without asking', settled, ['t2']);
 	check('finished: with fireworks', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Finished change"'));
@@ -373,20 +402,20 @@ const sparked = (screen: string) => {
 	ws.stop();
 }
 {
-	const {backend, settled} = fakeBackend([thread('t5', 'Slow check', 1)], {t5: {finished: true, why: ''}}, 400);
+	const {backend, settled, answer} = fakeBackend([thread('t5', 'Slow check', 1)], {t5: {finished: true, why: ''}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s', 'esc');
-	await sleep(500);
+	await answer();
 	const screen = await ws.screen();
 	same('cancel: Esc while it checks leaves the thread as it is', settled, []);
 	check('cancel: and nothing opens when the check comes back', !bottom(screen).includes(CHECKING) && !sparked(screen));
 	ws.stop();
 }
 {
-	const {backend, settled} = fakeBackend([thread('t3', 'Offline thread', 1)], {t3: new Error('MacBook Pro is not connected')});
+	const {backend, settled, answer} = fakeBackend([thread('t3', 'Offline thread', 1)], {t3: new Error('MacBook Pro is not connected')});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
-	await sleep(250);
+	await answer();
 	const screen = await ws.screen();
 	check('failed: a check that fails asks, saying what went wrong', screen.includes(UNKNOWN) && screen.includes('The check failed: MacBook Pro is not connected'));
 	same('failed: and settles nothing by itself', settled, []);
@@ -395,14 +424,14 @@ const sparked = (screen: string) => {
 	ws.stop();
 }
 {
-	const {backend, settled} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}, b: {finished: true, why: ''}});
+	const {backend, settled, answer} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}, b: {finished: true, why: ''}});
 	const ws = await start(backend);
 	await ws.press('opt+f', 'opt+s');
-	await sleep(250);
+	await answer();
 	let screen = await ws.screen();
 	check('search: settling from Search asks under the search screen', screen.includes(ASKED) && screen.includes('Type to search') && screen.includes('First is open.'));
 	await ws.press('enter', 'down', 'opt+s');
-	await sleep(250);
+	await answer();
 	screen = await ws.screen();
 	same('search: the next thread down settles on its own', settled, ['b']);
 	check('search: with fireworks under the search screen', sparked(screen) && screen.includes('Settled "Second thread"') && screen.includes('Type to search'));
@@ -417,7 +446,6 @@ const sparked = (screen: string) => {
 	const ws = await start(backend);
 	// Search covers the line toasts are drawn on, so it is closed to read it.
 	await ws.press('opt+f', 'opt+k', 'esc');
-	await sleep(100);
 	same('kick: a settled thread is not kicked', kicks, []);
 	check('kick: and it says to unsettle it first', (await ws.screen()).includes('"Done thread" is settled, so unsettle it before kicking it'));
 	ws.stop();

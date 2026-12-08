@@ -5,12 +5,13 @@
 // for a drag, and that "Shifting" is one of the spinner's verbs.
 //   npx tsx tests/tapir-test.tsx
 import {PassThrough} from 'node:stream';
-import {Box, render} from 'ink';
+import {Box, render, type Instance} from 'ink';
 import xterm from '@xterm/headless';
 import {Tapir} from '../src/ui/Tapir.tsx';
 import {TAPIR_EYE, TAPIR_PALETTE} from '../src/ui/tapir-pixels.ts';
-import {mouseStdin, onButton, type Button} from '../src/ui/mouse.ts';
+import {mouseStdin, onButton, onPointer, type Button} from '../src/ui/mouse.ts';
 import {copy} from '../src/ui/copy.ts';
+import {acted} from './acted.mts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -18,7 +19,6 @@ const check = (name: string, ok: boolean, detail = '') => {
 	console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : detail);
 };
 const same = (name: string, got: unknown, want: unknown) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const W = 80;
 const H = 20;
@@ -33,8 +33,12 @@ const at = (left: number) => (
 	</Box>
 );
 let left = 30;
-const app = render(at(left), {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream), patchConsole: false, exitOnCtrlC: false});
-await sleep(200);
+// Each step waits for what it changed to be drawn (acted.mts).
+let app!: Instance;
+await acted(() => {
+	app = render(at(left), {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream), patchConsole: false, exitOnCtrlC: false});
+});
+await app.waitUntilRenderFlush();
 
 // The eye's two cells, front then back, as the colours of their lower halves
 // (the eye is on the lower pixel row of its cell).
@@ -55,10 +59,21 @@ const BACK = [GLINT, PUPIL];
 const AHEAD = [PUPIL, GLINT];
 
 // SGR reports count cells from 1; button 35 is moving with none held, 32
-// moving with the left one held, 64 the wheel going up.
+// moving with the left one held, 64 the wheel going up. A report reaches him
+// through a stream a tick or two later, so the step lasts until it has (his
+// listener comes before this one).
 const report = async (button: number, col: number, row: number) => {
-	source.write(`\u001b[<${button};${col + 1};${row + 1}M`);
-	await sleep(60);
+	const heard = new Promise<void>(done => {
+		const stop = onPointer(() => {
+			stop();
+			done();
+		});
+	});
+	await acted(async () => {
+		source.write(`\u001b[<${button};${col + 1};${row + 1}M`);
+		await heard;
+	});
+	await app.waitUntilRenderFlush();
 };
 const buttons: Button[] = [];
 const stopButtons = onButton(b => buttons.push(b));
@@ -84,8 +99,8 @@ same('a drag is still reported as one', buttons.map(b => b.type), ['drag']);
 await report(35, 40, 3);
 same('pointer at column 40 with him at 30: back', await eye(), BACK);
 left = 45;
-app.rerender(at(left));
-await sleep(100);
+await acted(() => app.rerender(at(left)));
+await app.waitUntilRenderFlush();
 await report(35, 40, 3);
 same('the same pointer with him moved to 45: ahead', await eye(), AHEAD);
 

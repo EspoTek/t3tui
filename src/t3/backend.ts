@@ -632,15 +632,24 @@ const kept = <T extends object>(old: T[], fresh: T[], idOf: (x: T) => string): T
 		return before && textOf(before) === textOf(x) ? before : x;
 	});
 };
-const settled = (old: Projection | undefined, fresh: Projection): Projection => {
+//
+// Only opening a thread (subscribeThread) gets all of it. Reading it again
+// (getThreadProjection) gets its newest part only, the last 77 items in T3
+// Code 0.1.12, so the items held from before that part's first item are kept
+// ahead of it. They are still the thread's: T3 always leaves out the oldest
+// items and never the ones between, and a rewind, the one thing that removes
+// items, cuts the newest end.
+export const settled = (old: Projection | undefined, fresh: Projection): Projection => {
 	if (!old) return fresh;
+	const first = fresh.visibleTurnItems[0]?.item.id;
+	const older = old.visibleTurnItems.slice(0, Math.max(0, old.visibleTurnItems.findIndex(v => v.item.id === first)));
 	const items = kept(old.visibleTurnItems.map(v => v.item), fresh.visibleTurnItems.map(v => v.item), x => x.id);
 	return {
 		...fresh,
 		runs: kept(old.runs, fresh.runs, x => x.id),
 		messages: kept(old.messages, fresh.messages, x => x.id),
 		runtimeRequests: kept(old.runtimeRequests, fresh.runtimeRequests, x => x.id),
-		visibleTurnItems: fresh.visibleTurnItems.map((v, i) => (v.item === items[i] ? v : {...v, item: items[i]!})),
+		visibleTurnItems: [...older, ...fresh.visibleTurnItems.map((v, i) => (v.item === items[i] ? v : {...v, item: items[i]!}))],
 	};
 };
 
@@ -1521,8 +1530,9 @@ export const createT3Backend = (): Backend => {
 
 	// Events only add or replace records. What they can't say (a queued message
 	// cancelled, a rewind) comes from reading the open thread again once it has
-	// been quiet for a moment. A read that newer events overtook is dropped,
-	// because those events have already asked for another.
+	// been quiet for a moment; that read has only the newest part of a long
+	// thread, and settled keeps the rest. A read that newer events overtook is
+	// dropped, because those events have already asked for another.
 	const QUIET_MS = 600;
 	let events = 0;
 	let rereadTimer: NodeJS.Timeout | null = null;

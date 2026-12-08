@@ -68,7 +68,12 @@ export const copy = {
 	interrupt: 'esc to interrupt',
 	threadsHint: '← for threads',
 	// The spinner while the agent works, and the line when it finishes. Tapirs
-	// forage, wallow and swim with their snouts up like snorkels.
+	// forage, wallow and swim with their snouts up like snorkels. The past
+	// tense is read as "Wallowed for 3m 12s", so every pair has to make sense
+	// that way, and none may sound like a failure ("Crashed", "Flopped") or
+	// like the sidebar's Kicked and Settled. Each is one word, as Claude Code's
+	// are, and something a tapir really does, rather than a person
+	// ("Promenading") or another animal ("Skulking").
 	verbs: [
 		['Foraging', 'Foraged'],
 		['Snuffling', 'Snuffled'],
@@ -83,6 +88,63 @@ export const copy = {
 		['Wading', 'Waded'],
 		['Ambling', 'Ambled'],
 		['Munching', 'Munched'],
+		['Tapiring', 'Tapired'],
+		// In the mud, where a tapir cools off and gets rid of ticks.
+		['Squelching', 'Squelched'], ['Squishing', 'Squished'], ['Squidging', 'Squidged'], ['Squooshing', 'Squooshed'],
+		['Smooshing', 'Smooshed'], ['Mudlarking', 'Mudlarked'], ['Mudding', 'Mudded'], ['Rolling', 'Rolled'],
+		['Soaking', 'Soaked'], ['Marinating', 'Marinated'], ['Basking', 'Basked'], ['Sunbathing', 'Sunbathed'],
+		['Bathing', 'Bathed'],
+		// In the river, where a tapir walks along the bottom, hides from jaguars
+		// with only its snout showing, and bolts into the water when startled.
+		['Swimming', 'Swam'], ['Periscoping', 'Periscoped'], ['Submarining', 'Submarined'], ['Riverwalking', 'Riverwalked'],
+		['Splashing', 'Splashed'], ['Sploshing', 'Sploshed'], ['Splooshing', 'Splooshed'], ['Plopping', 'Plopped'],
+		['Bellyflopping', 'Bellyflopped'], ['Dipping', 'Dipped'], ['Dunking', 'Dunked'], ['Diving', 'Dived'],
+		['Surfacing', 'Surfaced'], ['Submerging', 'Submerged'], ['Bobbing', 'Bobbed'], ['Floating', 'Floated'],
+		['Drifting', 'Drifted'], ['Dripping', 'Dripped'], ['Puddling', 'Puddled'], ['Frolicking', 'Frolicked'],
+		['Burbling', 'Burbled'], ['Gurgling', 'Gurgled'], ['Bubbling', 'Bubbled'], ['Lurking', 'Lurked'],
+		// Eating, which is most of what a tapir does: leaves, twigs, fruit and
+		// water plants, pulled in with the snout.
+		['Chomping', 'Chomped'], ['Champing', 'Champed'], ['Chewing', 'Chewed'], ['Crunching', 'Crunched'],
+		['Nibbling', 'Nibbled'], ['Nomming', 'Nommed'], ['Noshing', 'Noshed'], ['Snacking', 'Snacked'],
+		['Gobbling', 'Gobbled'], ['Guzzling', 'Guzzled'], ['Gorging', 'Gorged'], ['Feasting', 'Feasted'],
+		['Hoovering', 'Hoovered'], ['Snarfing', 'Snarfed'], ['Slurping', 'Slurped'], ['Gulping', 'Gulped'],
+		['Glugging', 'Glugged'], ['Slobbering', 'Slobbered'], ['Leafing', 'Leafed'], ['Twigging', 'Twigged'],
+		['Defoliating', 'Defoliated'], ['Pruning', 'Pruned'], ['Mulching', 'Mulched'],
+		// Looking for food. Tapirs spread so many seeds in their dung that they
+		// are called the gardeners of the forest.
+		['Grubbing', 'Grubbed'], ['Scrounging', 'Scrounged'], ['Fossicking', 'Fossicked'], ['Gardening', 'Gardened'],
+		['Reforesting', 'Reforested'], ['Rewilding', 'Rewilded'],
+		// The snout, which grips like a hand, and the lip curl a tapir pulls to
+		// smell something properly (the flehmen response).
+		['Sniffing', 'Sniffed'], ['Whiffling', 'Whiffled'], ['Whuffling', 'Whuffled'], ['Snorfling', 'Snorfled'],
+		['Schnozzling', 'Schnozzled'], ['Snouting', 'Snouted'], ['Proboscising', 'Proboscised'], ['Flehmening', 'Flehmened'],
+		['Booping', 'Booped'], ['Nuzzling', 'Nuzzled'], ['Nosing', 'Nosed'], ['Rootling', 'Rootled'],
+		['Wiggling', 'Wiggled'], ['Waggling', 'Waggled'], ['Twiddling', 'Twiddled'], ['Twitching', 'Twitched'],
+		// Tapirs talk to each other in whistles and squeaks.
+		['Whistling', 'Whistled'], ['Squeaking', 'Squeaked'], ['Squealing', 'Squealed'], ['Chirping', 'Chirped'],
+		['Chuffing', 'Chuffed'], ['Harrumphing', 'Harrumphed'], ['Grumbling', 'Grumbled'], ['Snoring', 'Snored'],
+		// Resting through the day in a thicket, where a striped calf passes for
+		// dappled light, and toppling over sideways to have a belly scratched.
+		['Napping', 'Napped'], ['Dozing', 'Dozed'], ['Snoozing', 'Snoozed'], ['Kipping', 'Kipped'],
+		['Drowsing', 'Drowsed'], ['Slumbering', 'Slumbered'], ['Resting', 'Rested'], ['Yawning', 'Yawned'],
+		['Stretching', 'Stretched'], ['Lolling', 'Lolled'], ['Lounging', 'Lounged'], ['Loafing', 'Loafed'],
+		['Lazing', 'Lazed'], ['Vegging', 'Vegged'], ['Sprawling', 'Sprawled'], ['Flumping', 'Flumped'],
+		['Nestling', 'Nestled'], ['Hunkering', 'Hunkered'], ['Hiding', 'Hid'], ['Camouflaging', 'Camouflaged'],
+		['Scratching', 'Scratched'],
+		// Getting about at a tapir's pace, on hooves, like its cousins the horse and rhino.
+		['Plodding', 'Plodded'], ['Lumbering', 'Lumbered'], ['Shambling', 'Shambled'], ['Shuffling', 'Shuffled'],
+		['Clomping', 'Clomped'], ['Clopping', 'Clopped'], ['Stomping', 'Stomped'], ['Tromping', 'Tromped'],
+		['Tramping', 'Tramped'], ['Thudding', 'Thudded'], ['Trudging', 'Trudged'], ['Slogging', 'Slogged'],
+		['Toddling', 'Toddled'], ['Waddling', 'Waddled'], ['Swaying', 'Swayed'], ['Bumbling', 'Bumbled'],
+		['Rustling', 'Rustled'], ['Wriggling', 'Wriggled'], ['Meandering', 'Meandered'], ['Wandering', 'Wandered'],
+		['Roaming', 'Roamed'], ['Ungulating', 'Ungulated'],
+		// Getting about in a hurry. A startled tapir bolts headlong through the
+		// undergrowth, leaving tunnels in it, and can climb a steep riverbank.
+		['Trotting', 'Trotted'], ['Cantering', 'Cantered'], ['Galloping', 'Galloped'], ['Lolloping', 'Lolloped'],
+		['Galumphing', 'Galumphed'], ['Hoofing', 'Hoofed'], ['Bolting', 'Bolted'], ['Hightailing', 'Hightailed'],
+		['Barrelling', 'Barrelled'], ['Barging', 'Barged'], ['Bulldozing', 'Bulldozed'], ['Ploughing', 'Ploughed'],
+		['Bushwhacking', 'Bushwhacked'], ['Bushbashing', 'Bushbashed'], ['Trailblazing', 'Trailblazed'], ['Tunnelling', 'Tunnelled'],
+		['Scrambling', 'Scrambled'], ['Clambering', 'Clambered'],
 	] as [string, string][],
 	working: (verb: string) => `${verb}…`,
 	turn: (verb: string, duration: string, when: string) => `${verb} for ${duration} · done ${when}`,

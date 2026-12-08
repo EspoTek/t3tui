@@ -1,15 +1,17 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 
-// The mouse: the wheel, clicks and drags. t3tui draws on the terminal's
-// alternate screen, where Terminal.app and Alacritty turn the wheel into ↑/↓
-// key presses unless the program asks for mouse reports, and those fake arrows
-// would scroll through your old prompts in the input box. So t3tui turns mouse
-// reporting on (SGR encoding, with movement reported while a button is held)
+// The mouse: the wheel, clicks, drags and where the pointer is. t3tui draws on
+// the terminal's alternate screen, where Terminal.app and Alacritty turn the
+// wheel into ↑/↓ key presses unless the program asks for mouse reports, and
+// those fake arrows would scroll through your old prompts in the input box. So
+// t3tui turns mouse reporting on (SGR encoding, with every movement reported)
 // and takes the reports out of stdin before Ink reads it. The wheel then
 // arrives here as its own event with the cell it happened over, and so do the
 // left button going down, moving while held and coming up, which the
-// workspace reads as a click on a link or a drag that selects text.
+// workspace reads as a click on a link or a drag that selects text. Every
+// report also says which cell the pointer is over, which Shifty's eye follows
+// on the new-thread screen (Tapir.tsx).
 //
 // While reporting is on, the terminal's own selection needs a modifier: hold
 // Shift (Alacritty and the Dock app) or Fn (Terminal.app) while dragging.
@@ -27,10 +29,10 @@ export type Wheel = {
 // moves three lines, as its native scrolling does.
 export const WHEEL_LINES = 3;
 
-// 1002 reports presses, releases and movement while a button is held; 1006 is
-// the SGR encoding, which has no limit on the column.
-export const ENABLE_MOUSE = '\u001b[?1002h\u001b[?1006h';
-export const DISABLE_MOUSE = '\u001b[?1002l\u001b[?1006l';
+// 1003 reports presses, releases and every movement, with a button held or
+// not; 1006 is the SGR encoding, which has no limit on the column.
+export const ENABLE_MOUSE = '\u001b[?1003h\u001b[?1006h';
+export const DISABLE_MOUSE = '\u001b[?1003l\u001b[?1006l';
 
 // What the left button did, on the cell it happened over (counted as Wheel's
 // are): went down, moved to another cell while held, or came up, and whether
@@ -39,7 +41,17 @@ export const DISABLE_MOUSE = '\u001b[?1002l\u001b[?1006l';
 // selection and never reports it; Terminal.app reports it.
 export type Button = {type: 'press' | 'drag' | 'release'; x: number; y: number; shift: boolean; alt: boolean};
 
-const events = new EventEmitter<{wheel: [Wheel]; button: [Button]}>();
+// The cell the pointer is over, counted as Wheel's are.
+export type Pointer = {x: number; y: number};
+
+const events = new EventEmitter<{wheel: [Wheel]; button: [Button]; pointer: [Pointer]}>();
+
+export const onPointer = (fn: (pointer: Pointer) => void) => {
+	events.on('pointer', fn);
+	return () => {
+		events.off('pointer', fn);
+	};
+};
 
 export const onWheel = (fn: (w: Wheel) => void) => {
 	events.on('wheel', fn);
@@ -71,7 +83,11 @@ const LEFT_BUTTON = 0;
 // Added to the button number of a report made by moving with the button held.
 const MOVED = 32;
 
+// Every report says where the pointer is. Moving with no button held (button
+// 3 plus MOVED) is reported for that alone; the wheel and the left button go
+// on to their own events too.
 const report = (button: number, column: number, row: number, pressed: boolean) => {
+	events.emit('pointer', {x: column - 1, y: row - 1});
 	const b = button & ~MODIFIERS;
 	if (b === WHEEL_UP || b === WHEEL_DOWN) return void events.emit('wheel', {delta: b === WHEEL_UP ? -1 : 1, x: column - 1, y: row - 1});
 	// Ctrl+click is the Mac's right click, which t3tui has no use for.

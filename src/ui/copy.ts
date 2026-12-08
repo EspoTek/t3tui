@@ -89,6 +89,8 @@ export const copy = {
 		['Ambling', 'Ambled'],
 		['Munching', 'Munched'],
 		['Tapiring', 'Tapired'],
+		// For Shifty, the tapir on the new-thread screen.
+		['Shifting', 'Shifted'],
 		// In the mud, where a tapir cools off and gets rid of ticks.
 		['Squelching', 'Squelched'], ['Squishing', 'Squished'], ['Squidging', 'Squidged'], ['Squooshing', 'Squooshed'],
 		['Smooshing', 'Smooshed'], ['Mudlarking', 'Mudlarked'], ['Mudding', 'Mudded'], ['Rolling', 'Rolled'],

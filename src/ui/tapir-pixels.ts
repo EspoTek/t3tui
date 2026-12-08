@@ -1,4 +1,4 @@
-// The t3tui tapir: a Malayan tapir (dark head, shoulders and legs, white
+// The t3tui tapir, Shifty: a Malayan tapir (dark head, shoulders and legs, white
 // saddle over the back and rump) facing left, as two-colour pixel art. Drawn
 // from a generated reference (dock/tapir-reference.png), shrunk and finished by
 // hand. Shared by the terminal (Tapir.tsx) and the Dock icon (dock/make-icon.ts).
@@ -23,6 +23,12 @@ export const TAPIR_PIXELS = [
 	'........DhDD.ddd..ddd.hDD....',
 	'........DDs..sss..sdd.Dsss...',
 ];
+
+// Where the eye is: a glint and a pupil side by side on one row, at x and
+// x + 1. As drawn, the pupil is at the back of the eye, so Shifty is glancing
+// over his shoulder; on the new-thread screen it moves to the front while the
+// mouse pointer is ahead of him (see Tapir.tsx).
+export const TAPIR_EYE = {x: 6, y: 7};
 
 // Fixed greys rather than theme colours: a mascot is artwork, and these read
 // on both dark and light terminal profiles.

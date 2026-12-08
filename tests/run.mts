@@ -11,6 +11,7 @@ const tests = [
 	'selection-test.mts',
 	'requests-test.tsx',
 	'settle-guard-test.tsx',
+	'tapir-test.tsx',
 	'update-policy-test.mts',
 	'update-test.mts',
 	'install-self-test.mts',

@@ -6,7 +6,6 @@
 //   npx tsx tests/settings-test.tsx
 import {PassThrough} from 'node:stream';
 import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
@@ -16,7 +15,10 @@ import {until} from './until.mts';
 
 // The settings file is found when settings.ts loads, so the scratch one is
 // named first and the modules are loaded after.
-const dir = mkdtempSync(join(tmpdir(), 't3tui-settings-ui-'));
+// In /tmp rather than the system's temporary folder: the checks read the
+// file's path off the screen, and macOS's long /var/folders/… path wraps in
+// the panel and runs off the end of a note.
+const dir = mkdtempSync('/tmp/t3tui-settings-ui-');
 const FILE = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = FILE;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');

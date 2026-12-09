@@ -16,6 +16,8 @@ const tests = [
 	'selection-test.mts',
 	'markdown-test.mts',
 	'requests-test.tsx',
+	'prompt-mouse-test.tsx',
+	'programs-test.mts',
 	'settle-guard-test.tsx',
 	'kitty-keys-test.tsx',
 	'tapir-test.tsx',

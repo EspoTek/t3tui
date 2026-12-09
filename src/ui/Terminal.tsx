@@ -219,6 +219,7 @@ export const TerminalPane = ({
 			entry.emulator.scrollLines(rows);
 			redraw();
 		},
+		link: null,
 	});
 
 	useEffect(() => {

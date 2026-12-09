@@ -131,6 +131,7 @@ export const ComposerView = ({
 		},
 		// The input's window follows the cursor, so a drag can't move it.
 		scroll: null,
+		link: null,
 	});
 	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
 	const promptColour = focused && !dim ? c.text : c.muted;

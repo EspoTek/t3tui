@@ -1,10 +1,14 @@
 import {useEffect, useReducer, useRef, useState} from 'react';
-import {Box, Text, type Key} from 'ink';
+import {Box, Text, type DOMElement, type Key} from 'ink';
+import stringWidth from 'string-width';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMessage, LinkAnswer, LinkCandidate, LinkRequest, PlanReady, Question, QuestionItem, SecretRequest} from './model.ts';
-import {PlanBox} from './Transcript.tsx';
+import {RowView, plainRows, planBoxRows} from './Transcript.tsx';
 import {isCtrl, isText, useKeys, type Handler, type PasteHandler} from './keys.tsx';
+import {markdownOpens} from './links.ts';
+import {columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import type {Row, Span} from './rows.ts';
 import {trunc, wrapText} from './ui.tsx';
 import * as ed from './editor.ts';
 
@@ -75,40 +79,88 @@ const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: strin
 // is being asked, numbered options. Keys a prompt doesn't use (⌘K, ⌘S,
 // shift+arrows…) go back to the workspace through onOther, so a waiting
 // thread never traps you.
+//
+// Every prompt is laid out as rows of spans (rows.ts), as the conversation
+// is, and drawn by PromptRows as a pane of its own (selection.ts). So the
+// mouse does in a prompt what it does in the conversation, by the same code:
+// a drag selects its text for ⌘C, and a click opens a link. A span marked
+// `chrome` is drawn but isn't text: the margin, a rule, the ❯ beside the row
+// the keys are on, a placeholder.
 
-const Option = ({selected, n, label, width, check}: {selected: boolean; n: number; label: string; width: number; check?: boolean}) => (
-	<Text wrap="truncate-end">
-		<Text color={c.accent}>{selected ? ` ${g.prompt} ` : '   '}</Text>
-		<Text color={c.muted}>{`${n}. `}</Text>
-		{check === undefined ? null : <Text color={check ? c.ok : c.muted}>{check ? '[✓] ' : '[ ] '}</Text>}
-		<Text color={selected ? c.accent : undefined}>{trunc(label, width - 7 - (check === undefined ? 0 : 4))}</Text>
-	</Text>
-);
+// How a prompt is selected in and clicked on: the workspace's handle for the
+// prompt on screen, the range selected in it, and what to call when what the
+// prompt says has changed, so a selection of text that changed is dropped.
+export type PromptMouse = {pane: {current: PaneHandle | null}; selected: Range | null; onChanged: () => void};
 
-// The top of every prompt: the rule, the title, and on the right whether it
-// came from a subagent and how many more requests wait behind it.
-const Head = ({title, from, more, width}: {title: string; from: string | null; more: number; width: number}) => {
-	const right = [from ? copy.fromSubagent(from) : '', more ? copy.moreWaiting(more) : ''].filter(Boolean).join(` ${g.dot} `);
-	// The title keeps its room; what is said on the right is cut instead.
-	const shown = trunc(title, width - 2);
+// What every prompt is given: how many more requests wait behind it, its
+// width, whether it has the keyboard, where the keys it doesn't use go, and
+// the mouse.
+type Common = {more: number; width: number; active: boolean; onOther: (input: string, key: Key) => boolean; mouse: PromptMouse};
+
+const PromptRows = ({rows, width, mouse}: {rows: Row[]; width: number; mouse: PromptMouse}) => {
+	const box = useRef<DOMElement>(null);
+	usePane(mouse.pane, {
+		rect: () => screenRect(box.current!),
+		top: () => 0,
+		line: r => rowLine(rows[r]),
+		// A prompt is drawn whole, so there is nothing to scroll.
+		scroll: null,
+		link: cell => linkIn(rows[cell.row], cell.col),
+	});
+	const said = rows.map(row => row.map(s => s.text).join('')).join('\n');
+	const changed = useRef(mouse.onChanged);
+	changed.current = mouse.onChanged;
+	useEffect(() => changed.current(), [said]);
 	return (
-		<>
-			<Text color={c.accent}>{'─'.repeat(width)}</Text>
-			<Text wrap="truncate-end">
-				<Text color={c.accent} bold>
-					{` ${shown}`}
-				</Text>
-				{right ? <Text color={c.muted}>{`  ${trunc(right, Math.max(0, width - shown.length - 4))}`}</Text> : null}
-			</Text>
-		</>
+		<Box ref={box} width={width} flexShrink={0} flexDirection="column">
+			{rows.map((row, i) => {
+				const columns = columnsOf(mouse.selected, i);
+				return <RowView key={i} row={columns ? highlighted(row, columns, width) : row} />;
+			})}
+		</Box>
 	);
 };
 
-const Footer = ({text}: {text: string}) => (
-	<Box marginTop={1}>
-		<Text color={c.muted} wrap="truncate-end">{` ${text}`}</Text>
-	</Box>
-);
+const gap = (n: number): Span => ({text: ' '.repeat(n), chrome: true});
+// A blank row between two parts of a prompt.
+const BLANK: Row = [];
+// Rows set in from the prompt's left edge.
+const inset = (rows: Row[], by = 1): Row[] => rows.map(row => [gap(by), ...row]);
+// Text wrapped to the prompt's width inside its one-column margin. No row is
+// cut: a long address goes on to the next row, and is copied as the one line
+// it is.
+const textRows = (text: string, width: number, style: Omit<Span, 'text'> = {}): Row[] => inset(plainRows(text, width - 2, style));
+const dashRule = (width: number): Row => [{text: g.dash.repeat(width), color: c.subtle, chrome: true}];
+
+const optionRow = ({selected, n, label, width, check}: {selected: boolean; n: number; label: string; width: number; check?: boolean}): Row => [
+	{text: selected ? ` ${g.prompt} ` : '   ', color: c.accent, chrome: true},
+	{text: `${n}. `, color: c.muted},
+	...(check === undefined ? [] : [{text: check ? '[✓] ' : '[ ] ', color: check ? c.ok : c.muted}]),
+	{text: trunc(label, width - 7 - (check === undefined ? 0 : 4)), color: selected ? c.accent : undefined},
+];
+
+// The top of every prompt: the rule, the title, and on the right whether it
+// came from a subagent and how many more requests wait behind it.
+const headRows = (title: string, from: string | null, more: number, width: number): Row[] => {
+	const right = [from ? copy.fromSubagent(from) : '', more ? copy.moreWaiting(more) : ''].filter(Boolean).join(` ${g.dot} `);
+	// The title keeps its room; what is said on the right is cut instead.
+	const shown = trunc(title, width - 2);
+	return [
+		[{text: '─'.repeat(width), color: c.accent, chrome: true}],
+		[gap(1), {text: shown, color: c.accent, bold: true}, ...(right ? [gap(2), {text: trunc(right, Math.max(0, width - shown.length - 4)), color: c.muted}] : [])],
+	];
+};
+
+const footerRows = (text: string): Row[] => [BLANK, [gap(1), {text, color: c.muted}]];
+
+// Two columns of rows side by side: the left one `width` columns wide, a
+// column between them, then the right one.
+const beside = (left: Row[], width: number, right: Row[]): Row[] =>
+	Array.from({length: Math.max(left.length, right.length)}, (_, i): Row => {
+		const row = left[i] ?? [];
+		const used = row.reduce((n, span) => n + stringWidth(span.text), 0);
+		return [...row, gap(Math.max(0, width - used) + 1), ...(right[i] ?? [])];
+	});
 
 // A line of text typed inside a prompt: it goes in at the end, Backspace takes
 // a character back, ⌥⌫ or Ctrl+W a word, Ctrl+U the lot, and a paste goes in
@@ -141,27 +193,20 @@ export const editField = (line: Line, input: string, key: Key): Line | null => {
 
 // The text of a field as drawn, or its placeholder. With a `cursor` (an
 // offset into the value) the cursor is drawn there and kept in view; without
-// one the field's end is in view with the cursor after it.
-const Field = ({value, cursor, placeholder, focused, width, mask}: {value: string; cursor?: number; placeholder: string; focused: boolean; width: number; mask?: boolean}) => {
+// one the field's end is in view with the cursor after it. A field that hides
+// its text is drawn, and so copied, as dots.
+const fieldSpans = ({value, cursor, placeholder, focused, width, mask}: {value: string; cursor?: number; placeholder: string; focused: boolean; width: number; mask?: boolean}): Span[] => {
 	const room = Math.max(4, width);
 	const shown = mask ? '•'.repeat(value.length) : value;
 	const at = cursor ?? value.length;
 	const start = Math.max(0, at >= value.length ? value.length - (room - 1) : at - (room - 2));
 	const next = ed.nextGrapheme(value, at);
-	return value ? (
-		<>
-			<Text>{shown.slice(start, at)}</Text>
-			{focused ? <Text inverse>{at < value.length ? shown.slice(at, next) : ' '}</Text> : <Text>{shown.slice(at, next)}</Text>}
-			<Text>{shown.slice(next, start + room - 1)}</Text>
-		</>
-	) : (
-		<>
-			<Text inverse={focused} dimColor>
-				{placeholder[0]}
-			</Text>
-			<Text dimColor>{trunc(placeholder.slice(1), room - 1)}</Text>
-		</>
-	);
+	// The cursor after the last character sits on a cell of its own.
+	const under: Span = at < value.length ? {text: shown.slice(at, next), inverse: focused} : {text: focused ? ' ' : '', inverse: focused, chrome: true};
+	const spans: Span[] = value
+		? [{text: shown.slice(start, at)}, under, {text: shown.slice(next, start + room - 1)}]
+		: [{text: placeholder.slice(0, 1), inverse: focused, dimColor: true, chrome: true}, {text: trunc(placeholder.slice(1), room - 1), dimColor: true, chrome: true}];
+	return spans.filter(s => s.text);
 };
 
 // ---------------------------------------------------------------- approvals
@@ -178,18 +223,15 @@ export const ApprovalPrompt = ({
 	more,
 	width,
 	active,
+	mouse,
 	onAnswer,
 	onRedirect,
 	onOther,
-}: {
+}: Common & {
 	request: Approval;
-	more: number;
-	width: number;
-	active: boolean;
 	onAnswer: (decision: ApprovalDecision, feedback: string | null) => void;
 	// Decline, then send `text` as a message: for a request that takes no feedback.
 	onRedirect: (text: string) => void;
-	onOther: (input: string, key: Key) => boolean;
 }) => {
 	// The agent's own choices in its order; T3's own in Claude Code's order.
 	const choices = request.options.some(o => o.label !== null) ? request.options : [...request.options].sort((a, b) => DECISION_ORDER.indexOf(a.decision) - DECISION_ORDER.indexOf(b.decision));
@@ -223,39 +265,25 @@ export const ApprovalPrompt = ({
 		pasted => typing() && text.set(t => t + oneLine(pasted)),
 	);
 	const title = copy.approval.titles[request.requestKind] ?? copy.approval.titleOther;
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={title} from={request.from} more={more} width={width} />
-			{request.reason ? <Text color={c.muted}>{` ${trunc(request.reason, width - 2)}`}</Text> : null}
-			{/* What is asked for, between dashed rules, as Claude Code shows the command. */}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{wrapText(request.prompt, width - 2)
-				.slice(0, 6)
-				.map((l, i) => (
-					<Text key={i}>{` ${l}`}</Text>
-				))}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{request.whyAsked
-				? wrapText(request.whyAsked, width - 2).map((l, i) => (
-						<Text key={`why${i}`} color={c.muted}>{` ${l}`}</Text>
-					))
-				: null}
-			<Text>{` ${copy.approval.question}`}</Text>
-			{choices.map((o, i) => (
-				<Box key={o.decision} flexDirection="column" flexShrink={0}>
-					<Option selected={i === sel.get()} n={i + 1} label={o.label ?? copy.approval.choices[o.decision]!} width={width} />
-					{o.warning ? <Text color={c.warn}>{`      ${trunc(o.warning, width - 7)}`}</Text> : null}
-					{o.decision === 'decline' && i === sel.get() ? (
-						<Text wrap="truncate-end">
-							{'      '}
-							<Field value={text.get()} placeholder={request.feedback ? copy.approval.feedbackPlaceholder : copy.approval.redirectPlaceholder} focused={active} width={width - 8} />
-						</Text>
-					) : null}
-				</Box>
-			))}
-			<Footer text={typing() ? copy.approval.footerTyping : copy.approval.footer} />
-		</Box>
-	);
+	const rows: Row[] = [
+		...headRows(title, request.from, more, width),
+		...(request.reason ? [[gap(1), {text: trunc(request.reason, width - 2), color: c.muted}]] : []),
+		// What is asked for, between dashed rules, as Claude Code shows the command.
+		dashRule(width),
+		...textRows(request.prompt, width).slice(0, 6),
+		dashRule(width),
+		...(request.whyAsked ? textRows(request.whyAsked, width, {color: c.muted}) : []),
+		[gap(1), {text: copy.approval.question}],
+		...choices.flatMap((o, i): Row[] => [
+			optionRow({selected: i === sel.get(), n: i + 1, label: o.label ?? copy.approval.choices[o.decision]!, width}),
+			...(o.warning ? [[gap(6), {text: trunc(o.warning, width - 7), color: c.warn}]] : []),
+			...(o.decision === 'decline' && i === sel.get()
+				? [[gap(6), ...fieldSpans({value: text.get(), placeholder: request.feedback ? copy.approval.feedbackPlaceholder : copy.approval.redirectPlaceholder, focused: active, width: width - 8})]]
+				: []),
+		]),
+		...footerRows(typing() ? copy.approval.footerTyping : copy.approval.footer),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- questions
@@ -284,17 +312,14 @@ export const QuestionPrompt = ({
 	more,
 	width,
 	active,
+	mouse,
 	onSubmit,
 	onCancel,
 	onOther,
-}: {
+}: Common & {
 	request: Question;
-	more: number;
-	width: number;
-	active: boolean;
 	onSubmit: (answers: Record<string, string | string[]>) => void;
 	onCancel: () => void;
-	onOther: (input: string, key: Key) => boolean;
 }) => {
 	const items = request.items;
 	// A review tab when there is more than one question, or choices to tick.
@@ -405,44 +430,36 @@ export const QuestionPrompt = ({
 		return a !== null && !(Array.isArray(a) && !a.length);
 	};
 
-	const tabBar =
-		tabs > 1 ? (
-			<Text wrap="truncate-end">
-				<Text color={c.muted}>{' ← '}</Text>
-				{items.map((x, i) => (
-					<Text key={x.id} inverse={i === tabNow} color={i === tabNow ? undefined : answered(x) ? c.ok : c.muted}>
-						{` ${answered(x) ? '☒' : '☐'} ${trunc(x.header || x.question, 20)} `}
-					</Text>
-				))}
-				{review ? (
-					<Text inverse={tabNow === items.length} color={tabNow === items.length ? undefined : c.muted}>
-						{` ✔ ${copy.question.submitTab} `}
-					</Text>
-				) : null}
-				<Text color={c.muted}>{' →'}</Text>
-			</Text>
-		) : null;
+	const tabBar: Row[] =
+		tabs > 1
+			? [
+					[
+						{text: ' ← ', color: c.muted, chrome: true},
+						...items.map((x, i): Span => ({text: ` ${answered(x) ? '☒' : '☐'} ${trunc(x.header || x.question, 20)} `, inverse: i === tabNow, color: i === tabNow ? undefined : answered(x) ? c.ok : c.muted})),
+						...(review ? [{text: ` ✔ ${copy.question.submitTab} `, inverse: tabNow === items.length, color: tabNow === items.length ? undefined : c.muted}] : []),
+						{text: ' →', color: c.muted, chrome: true},
+					],
+				]
+			: [];
 
 	if (!q || !draft) {
 		// The review: every answer, then the one choice of sending them.
-		return (
-			<Box width={width} flexShrink={0} flexDirection="column">
-				<Head title={copy.question.review} from={request.from} more={more} width={width} />
-				{tabBar}
-				<Box flexDirection="column" marginTop={1}>
-					{items.map(x => (
-						<Box key={x.id} flexDirection="column" flexShrink={0}>
-							<Text wrap="truncate-end">{` ${g.attention} ${trunc(x.question, width - 4)}`}</Text>
-							<Text wrap="truncate-end" color={answers[x.id] === null ? c.warn : c.accent}>{`   → ${trunc(shownAnswer(answers[x.id]!) ?? copy.question.notAnswered, width - 6)}`}</Text>
-						</Box>
-					))}
-				</Box>
-				<Box marginTop={1}>
-					<Option selected n={1} label={copy.question.submit} width={width} />
-				</Box>
-				<Footer text={[copy.question.footer.send, copy.question.footer.tabs, request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel].join(' · ')} />
-			</Box>
-		);
+		const reviewRows: Row[] = [
+			...headRows(copy.question.review, request.from, more, width),
+			...tabBar,
+			BLANK,
+			...items.flatMap((x): Row[] => {
+				const color = answers[x.id] === null ? c.warn : c.accent;
+				return [
+					[{text: ` ${g.attention} `, chrome: true}, {text: trunc(x.question, width - 4)}],
+					[{text: '   → ', color, chrome: true}, {text: trunc(shownAnswer(answers[x.id]!) ?? copy.question.notAnswered, width - 6), color}],
+				];
+			}),
+			BLANK,
+			optionRow({selected: true, n: 1, label: copy.question.submit, width}),
+			...footerRows([copy.question.footer.send, copy.question.footer.tabs, request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel].join(' · ')),
+		];
+		return <PromptRows rows={reviewRows} width={width} mouse={mouse} />;
 	}
 
 	const highlighted = row < q.options.length ? q.options[row]! : null;
@@ -451,96 +468,78 @@ export const QuestionPrompt = ({
 	const side = preview !== null && width >= 100;
 	const listW = side ? Math.floor(width * 0.45) : width;
 	const previewW = side ? width - listW - 1 : width - 2;
-	const list = (
-		<Box flexDirection="column" width={listW} flexShrink={0}>
-			{q.options.map((o, i) => (
-				<Box key={o.value} flexDirection="column" flexShrink={0}>
-					<Option selected={i === row} n={i + 1} label={o.label} width={listW} check={q.multiSelect ? draft.selected.includes(o.value) : undefined} />
-					{o.description ? <Text color={c.muted}>{`      ${trunc(o.description, listW - 7)}`}</Text> : null}
-				</Box>
-			))}
-			{q.allowCustom ? (
-				<Text wrap="truncate-end">
-					<Text color={c.accent}>{onCustom ? ` ${g.prompt} ` : '   '}</Text>
-					<Text color={c.muted}>{`${q.options.length + 1}. `}</Text>
-					{onCustom || draft.custom ? (
-						<Field value={lines.get()[q.id]!.value} cursor={lines.get()[q.id]!.cursor} placeholder={copy.question.otherPlaceholder} focused={onCustom && active} width={listW - 8} />
-					) : (
-						<Text>{copy.question.other}</Text>
-					)}
-				</Text>
-			) : null}
-		</Box>
-	);
-	const previewBox =
-		preview !== null ? (
-			<Box flexDirection="column" width={previewW + (side ? 0 : 2)} flexShrink={0} marginLeft={side ? 1 : 2} marginTop={side ? 0 : 1}>
-				<Text color={c.muted}>{`╭─ ${copy.question.preview} ${'─'.repeat(Math.max(0, previewW - copy.question.preview.length - 5))}╮`}</Text>
-				{preview
-					.split('\n')
-					.slice(0, 14)
-					.map((l, i) => (
-						<Text key={i} wrap="truncate-end">
-							<Text color={c.muted}>{'│ '}</Text>
-							<Text>{trunc(l.replace(/\t/g, '    '), previewW - 4).padEnd(previewW - 4)}</Text>
-							<Text color={c.muted}>{' │'}</Text>
-						</Text>
-					))}
-				<Text color={c.muted}>{`╰${'─'.repeat(Math.max(0, previewW - 2))}╯`}</Text>
-			</Box>
-		) : null;
+	const typed = lines.get()[q.id]!;
+	const list: Row[] = [
+		...q.options.flatMap((o, i): Row[] => [
+			optionRow({selected: i === row, n: i + 1, label: o.label, width: listW, check: q.multiSelect ? draft.selected.includes(o.value) : undefined}),
+			...(o.description ? [[gap(6), {text: trunc(o.description, listW - 7), color: c.muted}]] : []),
+		]),
+		...(q.allowCustom
+			? [
+					[
+						{text: onCustom ? ` ${g.prompt} ` : '   ', color: c.accent, chrome: true},
+						{text: `${q.options.length + 1}. `, color: c.muted},
+						...(onCustom || draft.custom
+							? fieldSpans({value: typed.value, cursor: typed.cursor, placeholder: copy.question.otherPlaceholder, focused: onCustom && active, width: listW - 8})
+							: [{text: copy.question.other}]),
+					],
+				]
+			: []),
+	];
+	const border = (text: string): Row => [{text, color: c.muted, chrome: true}];
+	const previewBox: Row[] =
+		preview !== null
+			? [
+					border(`╭─ ${copy.question.preview} ${'─'.repeat(Math.max(0, previewW - copy.question.preview.length - 5))}╮`),
+					...preview
+						.split('\n')
+						.slice(0, 14)
+						.map((l): Row => [{text: '│ ', color: c.muted, chrome: true}, {text: trunc(l.replace(/\t/g, '    '), previewW - 4).padEnd(previewW - 4)}, {text: ' │', color: c.muted, chrome: true}]),
+					border(`╰${'─'.repeat(Math.max(0, previewW - 2))}╯`),
+				]
+			: [];
 	const footer = [
 		q.multiSelect ? copy.question.footer.toggle : copy.question.footer.select,
 		...(tabs > 1 ? [copy.question.footer.tabs] : []),
 		request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel,
 	].join(' · ');
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={q.header || q.question} from={request.from} more={more} width={width} />
-			{tabBar}
-			{q.header || tabs > 1 ? (
-				<Box flexDirection="column" marginTop={1}>
-					{wrapText(q.question, width - 2).map((l, i) => (
-						<Text key={i}>{` ${l}`}</Text>
-					))}
-				</Box>
-			) : null}
-			<Box flexDirection={side ? 'row' : 'column'} marginTop={1} flexShrink={0}>
-				{list}
-				{previewBox}
-			</Box>
-			<Footer text={footer} />
-		</Box>
-	);
+	const drawn: Row[] = [
+		...headRows(q.header || q.question, request.from, more, width),
+		...tabBar,
+		...(q.header || tabs > 1 ? [BLANK, ...textRows(q.question, width)] : []),
+		BLANK,
+		...(side ? beside(list, listW, previewBox) : [...list, ...(previewBox.length ? [BLANK, ...inset(previewBox, 2)] : [])]),
+		...footerRows(footer),
+	];
+	return <PromptRows rows={drawn} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- secrets
 
+// A field of the secret prompt is edited as the input is (editField), with
+// two differences. What its cutting keys take (Ctrl+K, Ctrl+U, Ctrl+W, ⌥⌫)
+// stays out of the kill ring, which the input shares: Ctrl+Y there would put
+// a secret into a message. And a secret is one line, so line breaks in what
+// arrives are dropped, where any other field turns them into spaces.
+const unbroken = (text: string) => text.replace(/[\r\n]+/g, '');
+const editSecret = (line: Line, input: string, key: Key): Line | null => {
+	const ring = [...ed.killRing];
+	const edited = editField(line, unbroken(input), key);
+	ed.killRing.splice(0, ed.killRing.length, ...ring);
+	return edited;
+};
+
 // T3 asking for a secret on the agent's behalf (an API token, a password). It
 // is typed here and sent straight to T3: it is drawn as dots, and it never
 // goes into the conversation, the input's history or anything t3tui keeps.
-// Esc declines, and the agent is told.
-export const SecretPrompt = ({
-	request,
-	more,
-	width,
-	active,
-	onAnswer,
-	onOther,
-}: {
-	request: SecretRequest;
-	more: number;
-	width: number;
-	active: boolean;
-	onAnswer: (values: Record<string, string> | null) => void;
-	onOther: (input: string, key: Key) => boolean;
-}) => {
-	const values = useLive<string[]>(() => request.fields.map(() => ''));
+// A web address the agent gave with the request (a page to sign in on) is a
+// link: a click opens it. What is sent has the blanks around it taken off, as
+// T3's own card sends it. Esc declines, and the agent is told.
+export const SecretPrompt = ({request, more, width, active, mouse, onAnswer, onOther}: Common & {request: SecretRequest; onAnswer: (values: Record<string, string> | null) => void}) => {
+	const lines = useLive<Line[]>(() => request.fields.map(() => newLine()));
 	const at = useLive(() => 0);
 	const n = request.fields.length;
-	const change = (fn: (v: string) => string) => values.set(vs => vs.map((v, i) => (i === at.get() ? fn(v) : v)));
-	// A secret is one line, so line breaks around a pasted one are dropped.
-	const add = (text: string) => change(v => v + text.replace(/[\r\n]+/g, ''));
+	const change = (fn: (line: Line) => Line) => lines.set(ls => ls.map((l, i) => (i === at.get() ? fn(l) : l)));
 	usePromptKeys(
 		(input, key) => {
 			if (key.escape) return onAnswer(null);
@@ -548,39 +547,40 @@ export const SecretPrompt = ({
 			if (key.upArrow) return at.set(i => (i + n - 1) % n);
 			if (key.return) {
 				// Enter moves to the first field still empty, and saves once none is.
-				const empty = values.get().findIndex(v => !v);
+				const values = lines.get().map(l => lineText(l).trim());
+				const empty = values.findIndex(v => !v);
 				if (empty !== -1) return at.set(empty);
-				return onAnswer(Object.fromEntries(request.fields.map((f, i) => [f.name, values.get()[i]!])));
+				return onAnswer(Object.fromEntries(request.fields.map((f, i) => [f.name, values[i]!])));
 			}
-			if (isCtrl(input, key, 'u') || (key.backspace && (key.meta || key.ctrl))) return change(() => '');
-			if (key.backspace) return change(v => v.slice(0, -1));
-			if (input && !key.ctrl && !key.meta && !key.super) add(input);
+			const edited = editSecret(lines.get()[at.get()]!, input, key);
+			if (edited) change(() => edited);
 		},
 		active,
 		onOther,
-		add,
+		pasted => change(l => pasteLine(l, unbroken(pasted))),
 	);
-	const labelW = n > 1 ? Math.max(...request.fields.map(f => f.label.length)) + 2 : 0;
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={request.label} from={request.from} more={more} width={width} />
-			{wrapText(request.reason, width - 2).map((l, i) => (
-				<Text key={i} color={c.muted}>{` ${l}`}</Text>
-			))}
-			{request.url ? <Text wrap="truncate-end">{` ${request.url}`}</Text> : null}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{request.fields.map((f, i) => (
-				<Text key={f.name} wrap="truncate-end">
-					<Text color={c.accent}>{i === at.get() ? ` ${g.prompt} ` : '   '}</Text>
-					{n > 1 ? <Text color={i === at.get() ? undefined : c.muted}>{f.label.padEnd(labelW)}</Text> : null}
-					<Field value={values.get()[i]!} placeholder={f.placeholder || copy.secret.placeholder} focused={active && i === at.get()} width={width - 4 - labelW} mask={f.secret} />
-				</Text>
-			))}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			<Text color={c.muted} wrap="truncate-end">{` ${copy.secret.kept}`}</Text>
-			<Footer text={n > 1 ? copy.secret.footerFields : copy.secret.footer} />
-		</Box>
-	);
+	// A request with fields of its own names each one, however many there are.
+	const labelW = request.single ? 0 : Math.max(...request.fields.map(f => f.label.length)) + 2;
+	// The address is a link under the rule for links an agent writes (links.ts).
+	const address: Omit<Span, 'text'> = request.url !== null && markdownOpens(request.url) ? {color: c.accent, underline: true, link: request.url} : {};
+	const rows: Row[] = [
+		...headRows(request.label, request.from, more, width),
+		...textRows(request.reason, width, {color: c.muted}),
+		...(request.url !== null ? textRows(request.url, width, address) : []),
+		dashRule(width),
+		...request.fields.map((f, i): Row => {
+			const line = lines.get()[i]!;
+			return [
+				{text: i === at.get() ? ` ${g.prompt} ` : '   ', color: c.accent, chrome: true},
+				...(request.single ? [] : [{text: f.label.padEnd(labelW), color: i === at.get() ? undefined : c.muted}]),
+				...fieldSpans({value: line.value, cursor: line.cursor, placeholder: f.placeholder || copy.secret.placeholder, focused: active && i === at.get(), width: width - 4 - labelW, mask: f.secret}),
+			];
+		}),
+		dashRule(width),
+		[gap(1), {text: copy.secret.kept, color: c.muted}],
+		...footerRows(n > 1 ? copy.secret.footerFields : copy.secret.footer),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- linking a machine
@@ -597,17 +597,14 @@ export const LinkPrompt = ({
 	more,
 	width,
 	active,
+	mouse,
 	load,
 	onAnswer,
 	onOther,
-}: {
+}: Common & {
 	request: LinkRequest;
-	more: number;
-	width: number;
-	active: boolean;
 	load: () => Promise<LinkCandidate[]>;
 	onAnswer: (answer: LinkAnswer, target: string) => void;
-	onOther: (input: string, key: Key) => boolean;
 }) => {
 	const candidates = useLive<LinkCandidate[] | null>(() => null);
 	const [failed, setFailed] = useState<string | null>(null);
@@ -700,63 +697,41 @@ export const LinkPrompt = ({
 	const accessNow = access.get();
 	const fieldNow = field.get();
 	const named0 = request.environmentId ? machines.find(m => m.environmentId === request.environmentId)?.label : null;
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={copy.link.title(named0 ?? request.hint ?? request.url)} from={request.from} more={more} width={width} />
-			{wrapText(request.reason, width - 2).map((l, i) => (
-				<Text key={i} color={c.muted}>{` ${l}`}</Text>
-			))}
-			<Text color={c.muted} wrap="truncate-end">{` ${copy.link.subtitle}`}</Text>
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{stepNow === 'machine' ? (
-				<>
-					<Text bold>{` ${copy.link.machine}`}</Text>
-					{list === null ? <Text color={c.muted}>{`   ${copy.link.loading}`}</Text> : null}
-					{failed ? <Text color={c.err}>{`   ${trunc(failed, width - 4)}`}</Text> : null}
-					{list !== null && !machines.length && !failed ? <Text color={c.muted}>{`   ${copy.link.none}`}</Text> : null}
-					{machines.map((m, i) => (
-						<Option
-							key={m.environmentId}
-							selected={i === pickedRow}
-							n={i + 1}
-							label={`${m.label}  ${g.dot} ${m.linked ? copy.link.linked : m.connected ? copy.link.connected : copy.link.notConnected}`}
-							width={width}
-						/>
-					))}
-					{list !== null ? <Option selected={pickedRow === another} n={another + 1} label={copy.link.another} width={width} /> : null}
-				</>
-			) : null}
-			{stepNow === 'access' ? (
-				<>
-					<Text bold wrap="truncate-end">{` ${copy.link.accessStep} ${g.dot} ${targetName}`}</Text>
-					{ACCESS.map((a, i) => (
-						<Box key={a} flexDirection="column" flexShrink={0}>
-							<Option selected={i === accessNow} n={i + 1} label={copy.link.access[a]!.name} width={width} />
-							<Text color={c.muted}>{`      ${trunc(copy.link.access[a]!.hint, width - 7)}`}</Text>
-						</Box>
-					))}
-				</>
-			) : null}
-			{stepNow === 'fields' ? (
-				<>
-					<Text bold wrap="truncate-end">{` ${targetName} ${g.dot} ${copy.link.access[ACCESS[accessNow]!]!.name}`}</Text>
-					{fields.map((f, i) => (
-						<Text key={f} wrap="truncate-end">
-							<Text color={c.accent}>{i === fieldNow ? ` ${g.prompt} ` : '   '}</Text>
-							<Text color={i === fieldNow ? undefined : c.muted}>{(f === 'code' ? copy.link.code : copy.link.address).padEnd(14)}</Text>
-							<Field
-								value={(f === 'code' ? code : address).get()}
-								placeholder={f === 'code' ? copy.link.codePlaceholder : copy.link.addressPlaceholder}
-								focused={active && i === fieldNow}
-								width={width - 20}
-							/>
-						</Text>
-					))}
-				</>
-			) : null}
-			<Footer text={stepNow === 'machine' ? copy.link.footer : stepNow === 'access' ? copy.link.footerAccess : copy.link.footerFields} />
-		</Box>
-	);
+	const note = (text: string, color: string): Row => [gap(3), {text, color}];
+	const rows: Row[] = [
+		...headRows(copy.link.title(named0 ?? request.hint ?? request.url), request.from, more, width),
+		...textRows(request.reason, width, {color: c.muted}),
+		[gap(1), {text: copy.link.subtitle, color: c.muted}],
+		dashRule(width),
+		...(stepNow === 'machine'
+			? [
+					[gap(1), {text: copy.link.machine, bold: true}],
+					...(list === null ? [note(copy.link.loading, c.muted)] : []),
+					...(failed ? [note(trunc(failed, width - 4), c.err)] : []),
+					...(list !== null && !machines.length && !failed ? [note(copy.link.none, c.muted)] : []),
+					...machines.map((m, i) => optionRow({selected: i === pickedRow, n: i + 1, label: `${m.label}  ${g.dot} ${m.linked ? copy.link.linked : m.connected ? copy.link.connected : copy.link.notConnected}`, width})),
+					...(list !== null ? [optionRow({selected: pickedRow === another, n: another + 1, label: copy.link.another, width})] : []),
+				]
+			: []),
+		...(stepNow === 'access'
+			? [
+					[gap(1), {text: `${copy.link.accessStep} ${g.dot} ${targetName}`, bold: true}],
+					...ACCESS.flatMap((a, i): Row[] => [optionRow({selected: i === accessNow, n: i + 1, label: copy.link.access[a]!.name, width}), [gap(6), {text: trunc(copy.link.access[a]!.hint, width - 7), color: c.muted}]]),
+				]
+			: []),
+		...(stepNow === 'fields'
+			? [
+					[gap(1), {text: `${targetName} ${g.dot} ${copy.link.access[ACCESS[accessNow]!]!.name}`, bold: true}],
+					...fields.map((f, i): Row => [
+						{text: i === fieldNow ? ` ${g.prompt} ` : '   ', color: c.accent, chrome: true},
+						{text: (f === 'code' ? copy.link.code : copy.link.address).padEnd(14), color: i === fieldNow ? undefined : c.muted},
+						...fieldSpans({value: (f === 'code' ? code : address).get(), placeholder: f === 'code' ? copy.link.codePlaceholder : copy.link.addressPlaceholder, focused: active && i === fieldNow, width: width - 20}),
+					]),
+				]
+			: []),
+		...footerRows(stepNow === 'machine' ? copy.link.footer : stepNow === 'access' ? copy.link.footerAccess : copy.link.footerFields),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- feedback for the T3 team
@@ -764,21 +739,7 @@ export const LinkPrompt = ({
 // A report an agent wrote for the T3 team when you asked it to. T3 sends it
 // only once you say so, with an outline of the conversation or, if you choose,
 // its text. Esc doesn't send it.
-export const FeedbackPrompt = ({
-	request,
-	more,
-	width,
-	active,
-	onAnswer,
-	onOther,
-}: {
-	request: FeedbackRequest;
-	more: number;
-	width: number;
-	active: boolean;
-	onAnswer: (send: boolean, includeConversation: boolean) => void;
-	onOther: (input: string, key: Key) => boolean;
-}) => {
+export const FeedbackPrompt = ({request, more, width, active, mouse, onAnswer, onOther}: Common & {request: FeedbackRequest; onAnswer: (send: boolean, includeConversation: boolean) => void}) => {
 	const choices: [string, () => void][] = [
 		[copy.report.send, () => onAnswer(true, false)],
 		...(request.canIncludeConversation ? ([[copy.report.sendWithConversation, () => onAnswer(true, true)]] as [string, () => void][]) : []),
@@ -798,55 +759,33 @@ export const FeedbackPrompt = ({
 	);
 	const r = request.report;
 	const labelW = Math.max(...Object.values(copy.report.fields).map(l => l.length)) + 2;
-	const field = (name: keyof typeof r & string, value: string) =>
-		wrapText(value, width - labelW - 2)
+	// A part of the report under its name: the name beside its first row, and
+	// at most three rows of it.
+	const field = (name: keyof typeof r & string, value: string): Row[] =>
+		plainRows(value, width - labelW - 2)
 			.slice(0, 3)
-			.map((l, i) => (
-				<Text key={`${name}${i}`} wrap="truncate-end">
-					<Text color={c.muted}>{` ${(i === 0 ? copy.report.fields[name]! : '').padEnd(labelW)}`}</Text>
-					<Text>{l}</Text>
-				</Text>
-			));
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={copy.report.title} from={request.from} more={more} width={width} />
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{field('kind', r.kind)}
-			{field('subject', r.subject)}
-			{field('expected', r.expected)}
-			{field('actual', r.actual)}
-			{field('workaround', r.workaround)}
-			{r.turns !== null ? <Text color={c.muted}>{` ${copy.report.outline(r.turns)}`}</Text> : null}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{choices.map(([label], i) => (
-				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
-			))}
-			<Footer text={copy.report.footer} />
-		</Box>
-	);
+			.map((row, i) => [...(i === 0 ? [gap(1), {text: copy.report.fields[name]!.padEnd(labelW), color: c.muted}] : [gap(labelW + 1)]), ...row]);
+	const rows: Row[] = [
+		...headRows(copy.report.title, request.from, more, width),
+		dashRule(width),
+		...field('kind', r.kind),
+		...field('subject', r.subject),
+		...field('expected', r.expected),
+		...field('actual', r.actual),
+		...field('workaround', r.workaround),
+		...(r.turns !== null ? textRows(copy.report.outline(r.turns), width, {color: c.muted}) : []),
+		dashRule(width),
+		...choices.map(([label], i) => optionRow({selected: i === sel.get(), n: i + 1, label, width})),
+		...footerRows(copy.report.footer),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- a guest's message
 
 // A message a guest watching the thread through T3 Connect suggested. It
 // reaches the agent only if you send it. Esc leaves it waiting.
-export const GuestPrompt = ({
-	request,
-	more,
-	width,
-	active,
-	onAnswer,
-	onLater,
-	onOther,
-}: {
-	request: GuestMessage;
-	more: number;
-	width: number;
-	active: boolean;
-	onAnswer: (send: boolean) => void;
-	onLater: () => void;
-	onOther: (input: string, key: Key) => boolean;
-}) => {
+export const GuestPrompt = ({request, more, width, active, mouse, onAnswer, onLater, onOther}: Common & {request: GuestMessage; onAnswer: (send: boolean) => void; onLater: () => void}) => {
 	const sel = useLive(() => 0);
 	const choices = [copy.guest.send, copy.guest.dismiss];
 	usePromptKeys(
@@ -860,22 +799,15 @@ export const GuestPrompt = ({
 		active,
 		onOther,
 	);
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={copy.guest.title(request.guest)} from={request.from} more={more} width={width} />
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{wrapText(request.text, width - 2)
-				.slice(0, 8)
-				.map((l, i) => (
-					<Text key={i}>{` ${l}`}</Text>
-				))}
-			<Text color={c.subtle}>{g.dash.repeat(width)}</Text>
-			{choices.map((label, i) => (
-				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
-			))}
-			<Footer text={copy.guest.footer} />
-		</Box>
-	);
+	const rows: Row[] = [
+		...headRows(copy.guest.title(request.guest), request.from, more, width),
+		dashRule(width),
+		...textRows(request.text, width).slice(0, 8),
+		dashRule(width),
+		...choices.map((label, i) => optionRow({selected: i === sel.get(), n: i + 1, label, width})),
+		...footerRows(copy.guest.footer),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- a plan ready in plan mode
@@ -889,20 +821,17 @@ export const PlanPrompt = ({
 	more,
 	width,
 	active,
+	mouse,
 	maxRows,
 	onImplement,
 	onKeepPlanning,
 	onOther,
-}: {
+}: Common & {
 	request: PlanReady;
-	more: number;
-	width: number;
-	active: boolean;
 	// How many rows of the plan fit above the choices.
 	maxRows: number;
 	onImplement: () => void;
 	onKeepPlanning: () => void;
-	onOther: (input: string, key: Key) => boolean;
 }) => {
 	const sel = useLive(() => 0);
 	const choices = [copy.plan.implement, copy.plan.keepPlanning];
@@ -918,17 +847,14 @@ export const PlanPrompt = ({
 		active,
 		onOther,
 	);
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Head title={copy.plan.title} from={request.from} more={more} width={width} />
-			<PlanBox markdown={request.markdown} width={width} maxRows={maxRows} />
-			<Text>{` ${copy.plan.question}`}</Text>
-			{choices.map((label, i) => (
-				<Option key={label} selected={i === sel.get()} n={i + 1} label={label} width={width} />
-			))}
-			<Footer text={copy.plan.footer} />
-		</Box>
-	);
+	const rows: Row[] = [
+		...headRows(copy.plan.title, request.from, more, width),
+		...planBoxRows(request.markdown, width, maxRows),
+		[gap(1), {text: copy.plan.question}],
+		...choices.map((label, i) => optionRow({selected: i === sel.get(), n: i + 1, label, width})),
+		...footerRows(copy.plan.footer),
+	];
+	return <PromptRows rows={rows} width={width} mouse={mouse} />;
 };
 
 // ---------------------------------------------------------------- slash commands

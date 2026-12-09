@@ -9,7 +9,7 @@ import {assetLink} from './links.ts';
 import {useTick} from './keys.tsx';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
 import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
-import {columnsOf, highlighted, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import {columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {keywordColours} from './keywords.ts';
 import {expandRowTabs, expandTabs, type Row, type Span} from './rows.ts';
 import {shortPath, trunc} from './ui.tsx';
@@ -63,8 +63,9 @@ const result = (lines: Row[]): Row[] => lines.map((l, i) => [{text: i === 0 ? ` 
 
 // Plain text wrapped to a width in one look, each row marked with how it was
 // broken, so a selection copies the rows as the one line they were and a
-// triple-click takes all of them (see selection.ts).
-const plainRows = (text: string, width: number, style: Omit<Span, 'text'> = {}): Row[] => wrapMarked(text, [], width).map(l => wrapping([{...style, text: l.text}], l.wrap));
+// triple-click takes all of them (see selection.ts). The prompts lay their
+// text out with it too (prompts.tsx).
+export const plainRows = (text: string, width: number, style: Omit<Span, 'text'> = {}): Row[] => wrapMarked(text, [], width).map(l => wrapping([{...style, text: l.text}], l.wrap));
 
 // ---------------------------------------------------------------- tools
 
@@ -393,7 +394,7 @@ export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, wid
 
 // One terminal row. Rows are built once and kept, so a row that is still on
 // screen after a re-render is skipped by React altogether.
-const RowView = memo(({row}: {row: Row}) => (
+export const RowView = memo(({row}: {row: Row}) => (
 	<Text wrap="truncate-end">
 		{row.length
 			? row.map(({text, link: _link, chrome: _chrome, wrap: _wrap, ...style}, i) => (
@@ -424,17 +425,10 @@ export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}
 
 // A plan in its box, as the conversation draws it, for the prompt that asks
 // about it: at most `maxRows` of it, and a line saying how much more there is.
-export const PlanBox = ({markdown, width, maxRows}: {markdown: string; width: number; maxRows: number}) => {
+export const planBoxRows = (markdown: string, width: number, maxRows: number): Row[] => {
 	const body = markdownRows(markdown, Math.max(4, width - 6));
 	const shown = body.slice(0, maxRows);
-	return (
-		<Box flexDirection="column" flexShrink={0} width={width}>
-			{boxed(shown, width, c.plan).map((row, i) => (
-				<RowView key={i} row={row} />
-			))}
-			{body.length > shown.length ? <Text color={c.muted}>{`  ${copy.plan.more(body.length - shown.length)}`}</Text> : null}
-		</Box>
-	);
+	return [...boxed(shown, width, c.plan), ...(body.length > shown.length ? [[{text: '  ', chrome: true}, {text: copy.plan.more(body.length - shown.length), color: c.muted}]] : [])];
 };
 
 // The header on its own, for a screen that has no conversation yet (a new
@@ -457,12 +451,6 @@ export const Header = ({thread, width}: {thread: Thread; width: number}) => (
 // working line) are pinned under the rows, outside the scrolled part, where
 // Claude Code puts its spinner; while the conversation is short, blank rows
 // fill the gap between the two.
-//
-// `linkAt` is how a click finds what it landed on: the view keeps it pointing
-// at a function that takes a cell of the view (column and row from its top
-// left) and gives the target of the link drawn there, or null.
-export type LinkAt = (column: number, row: number) => string | null;
-
 export const Transcript = ({
 	thread,
 	messages,
@@ -472,7 +460,6 @@ export const Transcript = ({
 	expanded,
 	outputs,
 	onReadOutputs,
-	linkAt,
 	pane,
 	selected,
 	scrollBy,
@@ -487,10 +474,10 @@ export const Transcript = ({
 	// Tools' whole outputs read so far, and how to ask for the ones on screen.
 	outputs: ReadonlyMap<string, ToolOutput>;
 	onReadOutputs: (refs: OutputRef[]) => void;
-	linkAt: {current: LinkAt};
-	// For selecting text with the mouse (see selection.ts): the view fills in
-	// `pane`, and draws `selected`, which counts rows from the conversation's
-	// first. `scrollBy` moves the conversation, for a drag held past its edge.
+	// For selecting text with the mouse and clicking links (see selection.ts):
+	// the view fills in `pane`, and draws `selected`, which counts rows from the
+	// conversation's first. `scrollBy` moves the conversation, for a drag held
+	// past its edge.
 	pane: {current: PaneHandle | null};
 	selected: Range | null;
 	scrollBy: (rows: number) => void;
@@ -534,20 +521,10 @@ export const Transcript = ({
 	usePane(pane, {
 		rect: () => screenRect(view.current!),
 		top: () => top,
-		line: r => {
-			const row = rows[r];
-			return row && {parts: row.map(s => ({text: s.text, chrome: s.chrome})), join: row.at(-1)?.wrap ?? null};
-		},
+		line: r => rowLine(rows[r]),
 		scroll: scrollBy,
+		link: cell => linkIn(rows[cell.row], cell.col),
 	});
-	linkAt.current = (column, row) => {
-		let at = 0;
-		for (const span of shown[row] ?? []) {
-			at += stringWidth(span.text);
-			if (column < at) return span.link ?? null;
-		}
-		return null;
-	};
 	return (
 		<Box flexGrow={1} flexShrink={1} flexBasis={0} width={width} flexDirection="column">
 			<Box ref={view} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">

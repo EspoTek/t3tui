@@ -8,12 +8,14 @@ import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {buildItemMsgs, pendingRequests, PLAN_IMPLEMENTATION_PREFIX, type Projection, type RuntimeRequest, type TurnItem} from '../src/t3/backend.ts';
 import {fullOutput} from '../src/t3/toolOutput.ts';
-import {ARM_MS, ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt} from '../src/ui/prompts.tsx';
+import {ARM_MS, ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt} from '../src/ui/prompts.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
 import {transcriptRows} from '../src/ui/Transcript.tsx';
 import {linkTarget, markdownOpens} from '../src/ui/links.ts';
 import {lockDownPage} from '../src/t3/fetched.ts';
-import {outputKey, type Approval, type FeedbackRequest, type GuestMessage, type LinkCandidate, type LinkRequest, type Msg, type PlanReady, type Question, type QuestionItem, type ToolOutput} from '../src/ui/model.ts';
+import {outputKey, type Approval, type FeedbackRequest, type GuestMessage, type LinkCandidate, type LinkRequest, type Msg, type PlanReady, type Question, type QuestionItem, type SecretRequest, type ToolOutput} from '../src/ui/model.ts';
+import {killRing} from '../src/ui/editor.ts';
+import type {PaneHandle} from '../src/ui/selection.ts';
 import {acted} from './acted.mts';
 
 let failures = 0;
@@ -190,12 +192,13 @@ const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], es
 let skipped = 0;
 const realNow = Date.now;
 Date.now = () => realNow() + skipped;
-// Renders a prompt, presses `keys` (a name above, or text typed as it is),
-// and returns the last frame.
+// Renders a prompt, presses `keys` (a name above, text typed as it is, or
+// "paste:" and text pasted whole), and returns the last frame.
 // With `burst`, the keys arrive together, as one read of the terminal can
-// bring them, without a redraw between them.
-const drive = async (element: React.ReactElement, keys: string[], width = 100, burst = false) => {
-	const {bus, dispatch} = createBus();
+// bring them, without a redraw between them. `look` runs while the prompt is
+// still on screen, for a check that reads its pane.
+const drive = async (element: React.ReactElement, keys: string[], width = 100, burst = false, look?: () => void) => {
+	const {bus, dispatch, paste} = createBus();
 	const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
 	const out = Object.assign(new PassThrough(), {columns: width, rows: 60, isTTY: true});
 	// Ink redraws only what changed, so the screen is read from a terminal.
@@ -212,12 +215,14 @@ const drive = async (element: React.ReactElement, keys: string[], width = 100, b
 	const press = (k: string) => {
 		const named = keyOf[k];
 		if (named) dispatch(named[0], named[1], () => {});
+		else if (k.startsWith('paste:')) paste(k.slice('paste:'.length));
 		else for (const ch of k) dispatch(ch, noKey, () => {});
 	};
 	if (burst) await acted(() => keys.forEach(press));
 	else for (const k of keys) await acted(() => press(k));
 	await app.waitUntilRenderFlush();
 	await new Promise<void>(done => screen.write(chunks.join(''), done));
+	look?.();
 	app.unmount();
 	const lines: string[] = [];
 	for (let y = 0; y < screen.buffer.active.length; y++) lines.push(screen.buffer.active.getLine(y)!.translateToString(true));
@@ -231,7 +236,8 @@ const asked = {threadId: 'T', from: null};
 const approval: Approval = {...asked, kind: 'approval', requestId: 'r', requestKind: 'command', prompt: 'rm -rf build', reason: '', options: (['cancel', 'decline', 'acceptForSession', 'accept'] as const).map(decision => ({decision, label: null, warning: null})), feedback: true, live: true, whyAsked: null};
 const answers: unknown[] = [];
 const take = (...a: unknown[]) => answers.push(a);
-const promptProps = {more: 0, width: 100, active: true, onOther: () => false};
+// No mouse in these checks: nothing selected, and a handle nobody reads.
+const promptProps = {more: 0, width: 100, active: true, onOther: () => false, mouse: {pane: {current: null}, selected: null, onChanged: () => {}}};
 
 answers.length = 0;
 let frame = await drive(<ApprovalPrompt {...promptProps} request={approval} onAnswer={take} onRedirect={never} />, ['enter']);
@@ -338,6 +344,96 @@ same('guest: 2 dismisses it', answers, [[false]]);
 answers.length = 0;
 await drive(<GuestPrompt {...promptProps} request={guest} onAnswer={never} onLater={() => take('later')} />, ['esc']);
 same('guest: Esc leaves it for later', answers, [['later']]);
+
+// The secret prompt. Each request is a secret_request item with the fields T3
+// 0.1.12 stores (label, reason, url, delivery, then either a placeholder for
+// one value or fields with a name, a label, a placeholder and whether to hide
+// it), with made-up values, read the way a waiting one is.
+const secretOf = (extra: Record<string, unknown>) =>
+	pendingRequests({thread: {id: 'T', interactionMode: 'default', guestShare: null}, runs: [], plans: [], runtimeRequests: [], visibleTurnItems: [{item: base('secret_request', {label: 'Token for the deploy', reason: 'Used once, never printed.', delivery: 'file', secretStatus: 'pending', status: 'waiting', ...extra}, 'S'), visibility: 'local'}]} as unknown as Projection, null)[0] as SecretRequest;
+const oneValue = secretOf({placeholder: 'sk-...'});
+const confirm = secretOf({fields: [{name: 'confirm', label: 'Type done after authorising', placeholder: 'done', secret: false}]});
+const pair = secretOf({fields: [{name: 'address', label: 'Address on the pairing screen', placeholder: '192.168.1.2:4000', secret: false}, {name: 'code', label: 'Pairing code', placeholder: '123456'}]});
+Object.assign(keyOf, {'opt+backspace': ['', K({backspace: true, meta: true})], 'ctrl+u': ctrl('u'), 'ctrl+w': ctrl('w'), delete: ['', K({delete: true})]});
+answers.length = 0;
+frame = await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['hunter2']);
+check('secret: one value is typed as dots, under the request’s own words', frame.includes('Token for the deploy') && frame.includes('Used once, never printed.') && frame.includes('•••••••') && !frame.includes('hunter2'));
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['hunter2', 'enter']);
+same('secret: Enter sends the one value', answers, [[{'': 'hunter2'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['esc']);
+same('secret: Esc declines', answers, [[null]]);
+frame = await drive(<SecretPrompt {...promptProps} request={confirm} onAnswer={never} />, ['ok']);
+check('secret: a request with one field of its own names it, and shows what isn’t hidden', frame.includes('Type done after authorising') && /authorising\s+ok/.test(frame));
+frame = await drive(<SecretPrompt {...promptProps} request={pair} onAnswer={never} />, []);
+check('secret: every field is named, with its own placeholder', frame.includes('Address on the pairing screen') && frame.includes('192.168.1.2:4000') && frame.includes('Pairing code') && frame.includes('123456'));
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={pair} onAnswer={take} />, ['10.0.0.9:1', 'enter', '4242', 'enter']);
+same('secret: Enter moves to the field still empty, then sends them all', answers, [[{address: '10.0.0.9:1', code: '4242'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={pair} onAnswer={take} />, ['tab', '4242', 'up', '10.0.0.9:1', 'enter']);
+same('secret: Tab and ↑ move between the fields', answers, [[{address: '10.0.0.9:1', code: '4242'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={confirm} onAnswer={take} />, ['two three', 'ctrl+a', 'one ', 'ctrl+e', '!', 'opt+left', 'left', 'backspace', 'ctrl+a', 'delete', 'enter']);
+same('secret: a field is edited as the input is, where the cursor is', answers, [[{confirm: 'ne tw three!'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={confirm} onAnswer={take} />, ['one two', 'opt+backspace', 'three', 'enter']);
+same('secret: ⌥⌫ takes a word, not the whole field', answers, [[{confirm: 'one three'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['paste:  tok-123 \n', 'enter']);
+same('secret: a paste is sent without the blanks and line break around it (T3’s rule)', answers, [[{'': 'tok-123'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['paste:ab\ncd', 'enter']);
+same('secret: a line break inside a pasted secret is dropped', answers, [[{'': 'abcd'}]]);
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['   ', 'enter']);
+same('secret: blanks alone are no answer', answers, []);
+killRing.splice(0, killRing.length, 'cut from a message');
+answers.length = 0;
+await drive(<SecretPrompt {...promptProps} request={oneValue} onAnswer={take} />, ['hunter2 again', 'ctrl+w', 'ctrl+u', 'x', 'enter']);
+same('secret: what Ctrl+W and Ctrl+U cut never reaches the kill ring the input pastes from', [answers, killRing], [[[{'': 'x'}]], ['cut from a message']]);
+killRing.length = 0;
+// The address a request carries is a link, as wide as the prompt or wider.
+const ADDRESS = `https://dash.example.com/authorise?aud=&callback=https%3A%2F%2Flogin.example.org%2F${'k3Y'.repeat(20)}%3D`;
+const paneOf = () => ({current: null as PaneHandle | null});
+// The pane's rows as text, and the target of the link at each cell of a row.
+const paneRows = (pane: PaneHandle) => {
+	const rows: string[] = [];
+	for (let r = 0; pane.line(r); r++) rows.push(pane.line(r)!.parts.map(part => part.text).join(''));
+	return rows;
+};
+const linksOn = (pane: PaneHandle, row: number, width: number) => Array.from({length: width}, (_, col) => pane.link!({row, col}));
+{
+	const pane = paneOf();
+	let rows: string[] = [];
+	let first: (string | null)[] = [];
+	let second: (string | null)[] = [];
+	let reason: (string | null)[] = [];
+	let join: string | null | undefined;
+	frame = await drive(<SecretPrompt {...promptProps} mouse={{...promptProps.mouse, pane}} request={secretOf({url: ADDRESS, placeholder: 'done'})} onAnswer={never} />, [], 100, false, () => {
+		rows = paneRows(pane.current!);
+		const at = rows.findIndex(r => r.includes('https://dash.example.com'));
+		first = linksOn(pane.current!, at, 100);
+		second = linksOn(pane.current!, at + 1, 100);
+		reason = linksOn(pane.current!, at - 1, 100);
+		join = pane.current!.line(at)!.join;
+	});
+	const at = rows.findIndex(r => r.includes('https://dash.example.com'));
+	check('secret: the address is drawn whole, on as many rows as it takes', rows[at]!.trim() + rows[at + 1]!.trim() === ADDRESS && frame.includes(ADDRESS.slice(-20)) && !frame.includes('…'));
+	check('secret: every cell of the address, on both rows, is a link to it', first.slice(1, 99).every(t => t === ADDRESS) && second.slice(1, 1 + ADDRESS.length - 98).every(t => t === ADDRESS));
+	check('secret: nothing beside the address is a link', first[0] === null && second[1 + ADDRESS.length - 98] === null && reason.every(t => t === null));
+	same('secret: the two rows of the address copy as one line', join, '');
+}
+{
+	const pane = paneOf();
+	let links: (string | null)[] = [];
+	const asset = `t3tui-asset:${encodeURIComponent(JSON.stringify({kind: 'attachment', attachmentId: 'x', name: 'x.html'}))}`;
+	frame = await drive(<SecretPrompt {...promptProps} mouse={{...promptProps.mouse, pane}} request={secretOf({url: asset, placeholder: 'done'})} onAnswer={never} />, [], 100, false, () => {
+		const rows = paneRows(pane.current!);
+		links = rows.flatMap((_, row) => linksOn(pane.current!, row, 100));
+	});
+	check('secret: an address under t3tui’s own scheme is text, never a link', frame.includes('t3tui-asset:') && links.every(t => t === null));
+}
 
 // ---- 5. keys that arrive together, and things an agent could send to break it
 

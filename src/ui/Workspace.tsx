@@ -8,7 +8,7 @@ import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, u
 import {basename} from 'node:path';
 import {homedir} from 'node:os';
 import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
-import {Header, Transcript, WorkingLine, type LinkAt} from './Transcript.tsx';
+import {Header, Transcript, WorkingLine} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
@@ -20,7 +20,7 @@ import {imagesIn, keepImage} from './editor.ts';
 import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
-import {linkTarget, openOnThisMac} from './links.ts';
+import {linkTarget, openOnThisMachine} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
@@ -41,8 +41,10 @@ type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' 
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
-// The panes whose text can be selected with the mouse.
-type PaneName = 'conversation' | 'terminal' | 'composer';
+// The panes whose text can be selected with the mouse, and whose links a
+// click opens. A prompt takes the input's place, so only one of those two is
+// on screen at a time.
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt';
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -129,7 +131,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -139,7 +141,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Scrolls a pane while a drag is held past its top or bottom.
 	const dragScroll = useRef<NodeJS.Timeout | null>(null);
 	// Finds the link under a cell of the conversation (see Transcript).
-	const linkAt = useRef<LinkAt>(() => null);
 	const [slashSel, setSlashSel] = useState(0);
 	const [toast, setToast] = useState<{text: string; color?: string} | null>(null);
 	const [flashId, setFlashId] = useState<string | null>(null);
@@ -565,6 +566,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const requests = (detail?.requests ?? []).filter(r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)));
 	const answerable = requests.filter(r => (r.kind !== 'approval' && r.kind !== 'question') || r.live);
 	const request = current ? (answerable[0] ?? null) : null;
+	// What tells one request from another: its kind, its thread and its own id.
+	const requestKey = request && `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.kind === 'plan' ? request.planId : request.itemId}`;
+	// A selection in a prompt goes when another request takes its place.
+	useEffect(() => setSelection(s => (s?.pane === 'prompt' ? null : s)), [requestKey]);
 	const stale = requests.find(r => (r.kind === 'approval' || r.kind === 'question') && !r.live) ?? null;
 	const prompting = !!request;
 	const promptActive = prompting && !dialog && !term.focused && !sidebarFocused;
@@ -1045,8 +1050,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Claude Code's arrangement: the conversation; a line above the input with
 	// notices on the left and the effort on the right; the input between two
 	// rules; then the statusline and the mode line, which are always there. A
-	// dialog or a permission prompt takes the place of the input and the line
-	// above it. The shortcuts (?) open between the input and the statusline.
+	// dialog takes the place of the input and the line above it. A prompt takes
+	// the input's place and keeps that line, so what t3tui has to say while the
+	// prompt waits (a link that wouldn't open, an answer T3 refused) is said.
+	// The shortcuts (?) open between the input and the statusline.
 	const footerH = (help ? HELP_ROWS : 0) + STATUS_HEIGHT + 1;
 	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
@@ -1075,14 +1082,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		if (current && !draft && !searching) scrollBy(w.delta * WHEEL_LINES);
 	};
-	// A click on a link in the conversation opens it. T3 has its agents link
-	// files by their path on the thread's machine: one on this Mac opens as it
-	// is, and one on another machine is fetched through T3 and opened as a copy.
+	// A click on a link in the conversation or in a prompt opens it. T3 has its agents link
+	// files by their path on the thread's machine: one on this machine opens as
+	// it is, and one on another machine is fetched through T3 and opened as a copy.
 	// A link to a thread opens that thread here, on whichever machine it is.
 	const openLink = (t: Thread, raw: string) => {
 		const target = linkTarget(raw);
 		if (!target) return;
-		if (target.kind === 'url') return act(openOnThisMac(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
+		if (target.kind === 'url') return act(openOnThisMachine(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
 		if (target.kind === 'thread')
 			return act(
 				(async () => {
@@ -1099,7 +1106,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			const {asset} = target;
 			return act(
 				backend.fetchAsset(t.id, asset).then(async file => {
-					await openOnThisMac(file.path);
+					await openOnThisMachine(file.path);
 					showToast(file.copiedFrom ? copy.links.openedCopy(asset.name, file.copiedFrom) : copy.links.opened(asset.name));
 				}),
 			);
@@ -1107,7 +1114,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const name = basename(target.path);
 		act(
 			backend.localFile(t.id, target.path).then(async file => {
-				await openOnThisMac(file.path);
+				await openOnThisMachine(file.path);
 				showToast(file.copiedFrom ? copy.links.openedCopy(name, file.copiedFrom) : copy.links.opened(name));
 			}),
 		);
@@ -1130,8 +1137,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 							? {text: stale.kind === 'approval' ? copy.approval.ended : copy.question.ended, color: c.warn}
 							: {text: '', color: c.muted};
 	const effort = draft ? draft.effort : (view?.effort ?? null);
-	// Scrolled back, the right of this line says how much is below instead.
-	const rightText = below ? copy.scroll.below(below) : effort ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
+	// Scrolled back, the right of this line says how much is below instead. The
+	// effort and how to change it are for the input, so not said over a prompt.
+	const rightText = below ? copy.scroll.below(below) : effort && !prompting ? `${g.attention} ${effort} ${g.dot} ${copy.composer.effortHint}` : '';
 	const mode = draft ? draft.mode : (view?.mode ?? null);
 	const style = mode ? modeLook(mode) : null;
 	const modeText = style ? style.text : '';
@@ -1147,13 +1155,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
 	const shown = pseudo ?? view;
-	// The conversation is drawn from the top left of the pane beside the thread list.
-	const reading = !!view && !searching;
-	if (!reading) linkAt.current = () => null;
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['composer', 'terminal', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['composer', 'prompt', 'terminal', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -1247,8 +1252,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		held.current = null;
 		stopDragScroll();
 		if (h.making && (h.dragged || moved)) return selectText({...h.making, head: cellAt(b.x, b.y, h.making.pane)!.cell});
-		const column = b.x - (W - mainW);
-		const target = reading && column >= 0 ? linkAt.current(column, b.y) : null;
+		// A click: the link drawn under it, in whichever pane it landed in.
+		const at = cellAt(b.x, b.y);
+		const target = at && panes[at.pane].current!.link?.(at.cell);
 		if (target && view) openLink(view, target);
 	};
 	const selectedIn = (pane: PaneName) => (selection?.pane === pane ? rangeIn(selection) : null);
@@ -1266,7 +1272,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (view) {
 		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} linkAt={linkAt} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy}>
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy}>
 				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
@@ -1282,6 +1288,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	const close = () => setDialog(null);
 	let overlay = null;
+	// Whether what takes the input's place is a prompt (and not a dialog).
+	let prompted = false;
 	const listFor = snap.machines.find(m => m.id === listMachine);
 	if (dialog === 'machine') {
 		overlay = (
@@ -1444,8 +1452,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (request && current) {
 		const more = answerable.length - 1;
-		const key = `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.kind === 'plan' ? request.planId : request.itemId}`;
-		const common = {more, width: mainW, active: promptActive, onOther: globalChord};
+		const key = requestKey!;
+		prompted = true;
+		const common = {more, width: mainW, active: promptActive, onOther: globalChord, mouse: {pane: panes.prompt, selected: selectedIn('prompt'), onChanged: () => selectionGone('prompt')}};
 		if (request.kind === 'approval')
 			overlay = (
 				<ApprovalPrompt
@@ -1550,7 +1559,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	) : (
 		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onQuickSettle={() => quickSettle(settleFlow.thread)} onCancel={endSettle} />
 	);
-	if (settlePanel) overlay = settlePanel;
+	if (settlePanel) {
+		overlay = settlePanel;
+		prompted = false;
+	}
 
 	const noticeLine = (width: number) => (
 		<Text wrap="truncate-end">
@@ -1638,6 +1650,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		column = (
 			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
 				{body}
+				{prompted ? noticeLine(mainW) : null}
 				{overlay ?? (
 					<>
 						{slashItems.length ? menu(mainW) : noticeLine(mainW)}

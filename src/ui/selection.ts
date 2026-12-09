@@ -5,8 +5,9 @@ import type {Row} from './rows.ts';
 import {selectionOver} from './theme.ts';
 
 // Selecting text with the mouse, as Terminal.app does it, within the pane the
-// drag began in (the conversation, the terminal or the input), so a drag down
-// the conversation never takes the thread list beside it:
+// drag began in (the conversation, the terminal, the input or the prompt that
+// has taken the input's place), so a drag down the conversation never takes
+// the thread list beside it:
 //
 //   drag           selects from the cell it began on to the cell it is over,
 //                  taking whole rows in between
@@ -53,6 +54,25 @@ export type PaneHandle = {
 	// Moves the content by some rows (negative is back), for a drag held past
 	// the pane's top or bottom. The input has no scrolling of its own.
 	scroll: ((rows: number) => void) | null;
+	// The target of the link drawn at a cell of the content (see links.ts), or
+	// null where there is none. A click asks the pane it landed in. Null for a
+	// pane that draws no links of its own (the terminal, the input).
+	link: ((cell: Cell) => string | null) | null;
+};
+
+// What a pane drawn from rows (rows.ts: the conversation, a prompt) says of
+// one of them: its spans as the parts of a line, joined to the next row as the
+// wrap that split them says.
+export const rowLine = (row: Row | undefined): Line | undefined => row && {parts: row.map(s => ({text: s.text, chrome: s.chrome})), join: row.at(-1)?.wrap ?? null};
+
+// The target of the link drawn at a column of a row, or null.
+export const linkIn = (row: Row | undefined, col: number): string | null => {
+	let at = 0;
+	for (const span of row ?? []) {
+		at += stringWidth(span.text);
+		if (col < at) return span.link ?? null;
+	}
+	return null;
 };
 
 // How a pane hands itself to the workspace: on every draw, and taken back when

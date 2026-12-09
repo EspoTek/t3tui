@@ -1,6 +1,5 @@
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
 import type {Asset, ThreadLink} from './model.ts';
+import {runProgram} from './programs.ts';
 
 // What a click on a Markdown link in the conversation can open. T3 tells its
 // agents to link every file they cite by its absolute path, with the line
@@ -45,14 +44,17 @@ export const linkTarget = (target: string): LinkTarget | null => {
 // address or a thread. A link to t3tui's own scheme is never read, whatever it holds.
 export const markdownOpens = (target: string): boolean => !target.startsWith(ASSET) && linkTarget(target) !== null;
 
-// macOS's `open` shows a file in the app that owns its type and a web address
-// in the browser. T3TUI_OPEN names another program for the tests, which must
-// not start apps on the desktop.
-const OPEN = process.env['T3TUI_OPEN'] ?? 'open';
-const run = promisify(execFile);
+// What shows a file in the app that owns its type and a web address in the
+// browser: macOS's `open`, and xdg-open on Linux. T3TUI_OPEN names another
+// program for the tests, which must not start apps on the desktop.
+const OPEN = process.env['T3TUI_OPEN'] ?? (process.platform === 'darwin' ? 'open' : 'xdg-open');
+// xdg-open stays until the app it started is closed, so one still running
+// after this long has opened what it was given (see programs.ts).
+const OPENED_AFTER_MS = 2000;
 
-export const openOnThisMac = async (what: string): Promise<void> => {
-	await run(OPEN, [what]).catch((e: Error & {stderr?: string}) => {
-		throw new Error((e.stderr || e.message).trim().split('\n')[0]);
+export const openOnThisMachine = (what: string): Promise<void> =>
+	runProgram(OPEN, [what], {lingers: OPENED_AFTER_MS}).catch((e: Error) => {
+		// The last line is the program's own account of what went wrong; before
+		// it, xdg-open lists every browser it tried.
+		throw new Error(e.message.split('\n').at(-1));
 	});
-};

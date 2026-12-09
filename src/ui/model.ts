@@ -3,7 +3,12 @@
 
 export type Provider = 'claude' | 'codex' | 'agy' | 'other';
 
-export type Machine = {id: string; name: string; local: boolean; online: boolean};
+// `environmentId` is the id T3 knows the machine by, the same from whichever
+// machine t3tui runs on (`id` is 'local' for this one); null for this machine
+// until its server has said who it is. `connecting`: t3tui is connecting to it
+// now. `listed`: its projects and threads have arrived since t3tui started
+// (they stay through a reconnect).
+export type Machine = {id: string; environmentId: string | null; name: string; local: boolean; online: boolean; connecting: boolean; listed: boolean};
 
 export type Project = {
 	id: string;
@@ -240,6 +245,9 @@ export type TerminalSession = {
 export type Snapshot = {
 	connection: {state: 'connecting' | 'ready' | 'error'; detail: string | null};
 	machines: Machine[];
+	// T3 has said who this machine is and which machines it is linked to;
+	// until then `machines` holds this one alone.
+	machinesListed: boolean;
 	projects: Project[];
 	threads: Thread[];
 	details: Record<string, ThreadDetail>;

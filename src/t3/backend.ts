@@ -996,6 +996,8 @@ type Env = {
 	// finished, and the look under way, if any.
 	repos: {state: 'done'; repos: {name: string; root: string}[]} | {state: 'error'; message: string} | null;
 	looking: Promise<void> | null;
+	// Its first whole snapshot of projects and threads has arrived.
+	listed: boolean;
 };
 
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
@@ -1182,6 +1184,7 @@ export const createT3Backend = (): Backend => {
 						env.projects = fresh.projects;
 						fresh = null;
 					}
+					env.listed = true;
 				} else if (v.kind === 'thread.updated') {
 					if (v.location === 'archive') env.threads.delete(v.thread.id);
 					else env.threads.set(v.thread.id, v.thread);
@@ -1211,7 +1214,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const origin = runtimeOrigin();
-	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null};
+	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
 	attach(local, runtimeOrigin, localToken());
 	const conn = local.conn!;
@@ -1241,6 +1244,7 @@ export const createT3Backend = (): Backend => {
 				config: null,
 				repos: null,
 				looking: null,
+				listed: false,
 			};
 			envs.set(env.id, env);
 			const saved = tokens[l.environmentId];
@@ -1580,7 +1584,8 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const build = (): Snapshot => {
-		const machines: Machine[] = [...envs.values()].map(e => ({id: e.id, name: e.label, local: e.local, online: e.state.state === 'ready'}));
+		// A machine's No project is told apart by its config, so its projects count as listed once that has arrived too.
+		const machines: Machine[] = [...envs.values()].map(e => ({id: e.id, environmentId: e.environmentId, name: e.label, local: e.local, online: e.state.state === 'ready', connecting: e.state.state === 'connecting', listed: e.listed && e.config !== null}));
 		const projects: Project[] = [...envs.values()].flatMap(e =>
 			[...e.projects.values()].filter(p => !p.archivedAt).map(p => toProject(e, p)),
 		);
@@ -1615,7 +1620,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, projects, threads, details, usage, models: models(), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: models(), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----

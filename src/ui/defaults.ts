@@ -1,0 +1,64 @@
+import type {Settings} from '../app/settings.ts';
+import type {Machine, Project, Snapshot, Thread} from './model.ts';
+
+// Where a new thread starts, from the settings (see settings.ts): on the
+// default machine, or the one you used last, in the default project, No
+// project, or the project you opened last.
+
+export type Start =
+	| {kind: 'project'; project: Project}
+	// The machine's No project, which T3 makes the first time it is asked for.
+	| {kind: 'scratch'; machine: Machine}
+	// The default machine hasn't connected yet. Only when the new-thread screen
+	// opens by itself at start-up; `machine` is null until t3tui knows its name.
+	| {kind: 'wait'; machine: string | null}
+	// T3 has no projects anywhere yet.
+	| {kind: 'nothing'};
+
+// Why the default couldn't be used, when the thread starts where you worked last instead.
+export type Missed = {kind: 'offline'; machine: string} | {kind: 'unlinked'} | {kind: 'gone'; machine: string};
+
+const latest = (projects: Project[]): Project | undefined => [...projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
+
+// The project you opened last: the one of the thread you were in (`from`),
+// or with none, the project used last; on `machine` only, when one is given.
+const lastOpened = (snap: Snapshot, from: Thread | null, machine: string | null): Project | undefined =>
+	(from && (machine === null || from.machineId === machine) ? snap.projects.find(p => p.id === from.projectId) : undefined) ?? latest(snap.projects.filter(p => machine === null || p.machineId === machine));
+
+const scratchOn = (snap: Snapshot, machine: Machine): Start => {
+	const scratch = snap.projects.find(p => p.machineId === machine.id && p.scratch);
+	return scratch ? {kind: 'project', project: scratch} : {kind: 'scratch', machine};
+};
+
+// Last machine, last project: the project you opened last, as t3tui always did.
+export const whereYouWorked = (snap: Snapshot, from: Thread | null): Start => {
+	const project = lastOpened(snap, from, null);
+	return project ? {kind: 'project', project} : {kind: 'nothing'};
+};
+
+export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread | null, canWait: boolean): {start: Start; missed: Missed | null} => {
+	const {defaultMachine, defaultProject} = settings;
+	if (defaultMachine.kind === 'last') {
+		if (defaultProject.kind === 'last') return {start: whereYouWorked(snap, from), missed: null};
+		// parseSettings refuses a project without its machine.
+		if (defaultProject.kind === 'project') throw new Error('a default project needs a default machine');
+		const id = from?.machineId ?? latest(snap.projects)?.machineId;
+		const machine = snap.machines.find(m => (id === undefined ? m.local : m.id === id));
+		if (!machine) throw new Error(`the machine of the thread you were in (${id}) isn't one t3tui knows`);
+		return {start: scratchOn(snap, machine), missed: null};
+	}
+	const machine = snap.machines.find(m => m.environmentId === defaultMachine.environmentId);
+	if (!machine?.online || !machine.listed) {
+		// At start-up, a machine still connecting, or one t3tui doesn't know yet
+		// because T3 hasn't listed the machines, is waited for.
+		if (canWait && (machine ? !machine.listed && (machine.connecting || machine.online) : !snap.machinesListed)) return {start: {kind: 'wait', machine: machine?.name ?? null}, missed: null};
+		return {start: whereYouWorked(snap, from), missed: machine ? {kind: 'offline', machine: machine.name} : {kind: 'unlinked'}};
+	}
+	if (defaultProject.kind === 'none') return {start: scratchOn(snap, machine), missed: null};
+	if (defaultProject.kind === 'last') {
+		const project = lastOpened(snap, from, machine.id);
+		return {start: project ? {kind: 'project', project} : scratchOn(snap, machine), missed: null};
+	}
+	const project = snap.projects.find(p => p.id === defaultProject.projectId && p.machineId === machine.id);
+	return project ? {start: {kind: 'project', project}, missed: null} : {start: whereYouWorked(snap, from), missed: {kind: 'gone', machine: machine.name}};
+};

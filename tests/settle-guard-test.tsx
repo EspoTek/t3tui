@@ -247,7 +247,8 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 	const waiting: (() => void)[] = [];
 	const snap: Snapshot = {
 		connection: {state: 'ready', detail: null},
-		machines: [{id: 'm', name: 'Mac', local: true, online: true}],
+		machines: [{id: 'm', environmentId: 'env-m', name: 'Mac', local: true, online: true, connecting: false, listed: true}],
+		machinesListed: true,
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads,
 		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),

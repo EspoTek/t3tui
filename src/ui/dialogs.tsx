@@ -3,6 +3,7 @@ import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
+import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
@@ -78,6 +79,14 @@ export const EntryList = ({entries, sel, rows}: {entries: Entry[]; sel: number; 
 
 // ---------------------------------------------------------------- new thread
 
+// What matches a search, the best match by name first, in the order given otherwise.
+const byMatch = <T,>(q: string, items: T[], named: (t: T) => {name: string; path: string}): T[] =>
+	items
+		.filter(t => fuzzy(q, `${named(t).name} ${named(t).path}`))
+		.map((t, i) => ({t, i, r: matchRank(q, named(t).name, named(t).path)}))
+		.sort((a, b) => a.r - b.r || a.i - b.i)
+		.map(e => e.t);
+
 type Where = {kind: 'project'; project: Project} | {kind: 'found'; repo: FoundRepo} | {kind: 'none'} | {kind: 'create'} | {kind: 'github'};
 // What the filter ranks: a T3 project or a repo found in ~/git.
 type Listed = Extract<Where, {kind: 'project' | 'found'}>;
@@ -129,11 +138,7 @@ export const ProjectDialog = ({
 	const choices: Where[] = [
 		...(fuzzy(q.value, copy.project.noProject) ? [{kind: 'none' as const}] : []),
 		...(!q.value ? [{kind: 'create' as const}, {kind: 'github' as const}] : []),
-		...listed
-			.filter(w => fuzzy(q.value, `${named(w).name} ${named(w).path}`))
-			.map((w, i) => ({w, i, r: matchRank(q.value, named(w).name, named(w).path)}))
-			.sort((a, b) => a.r - b.r || a.i - b.i)
-			.map(e => e.w),
+		...byMatch(q.value, listed, named),
 	];
 	const s = Math.min(sel, Math.max(0, choices.length - 1));
 	useKeys((input, key) => {
@@ -201,6 +206,139 @@ export const MachineDialog = ({size, snapshot, current, onPick, onClose}: {size:
 	return (
 		<Dialog width={size.width} title={copy.machine.title} subtitle={copy.machine.subtitle} footer={copy.machine.footer}>
 			{machines.length === 0 ? <Text color={c.err}>{copy.machine.none}</Text> : <EntryList entries={entries} sel={s} rows={rows} />}
+		</Dialog>
+	);
+};
+
+// ---------------------------------------------------------------- settings
+
+// /settings: the machine and project new threads start on (see settings.ts),
+// each changed with a list of its own, which goes back to the panel.
+
+// The default machine among those t3tui knows, when the setting names one.
+export const defaultMachineOf = (s: Settings, snapshot: Snapshot): Machine | null => {
+	const dm = s.defaultMachine;
+	return dm.kind === 'machine' ? (snapshot.machines.find(m => m.environmentId === dm.environmentId) ?? null) : null;
+};
+
+// A setting as the panel shows it, with a grey note after it where one helps.
+const machineShown = (s: Settings, snapshot: Snapshot): {text: string; note: string | null} => {
+	if (s.defaultMachine.kind === 'last') return {text: copy.settings.lastMachine, note: null};
+	const m = defaultMachineOf(s, snapshot);
+	return m ? {text: m.name, note: m.online ? null : copy.settings.notConnected} : {text: copy.settings.unlinkedMachine, note: null};
+};
+const projectShown = (s: Settings, snapshot: Snapshot): {text: string; note: string | null} => {
+	const dp = s.defaultProject;
+	if (dp.kind === 'last') return {text: copy.settings.lastProject, note: null};
+	if (dp.kind === 'none') return {text: copy.project.noProject, note: null};
+	const project = snapshot.projects.find(p => p.id === dp.projectId);
+	if (project) return {text: project.name, note: null};
+	const m = defaultMachineOf(s, snapshot);
+	return {text: m ? copy.settings.unknownProject(m.name, m.online && m.listed) : copy.settings.unlinkedProject, note: null};
+};
+
+export const SettingsDialog = ({size, snapshot, settings, file, row, onEdit, onClose}: {size: Size; snapshot: Snapshot; settings: Settings; file: string; row: number; onEdit: (which: 'machine' | 'project') => void; onClose: () => void}) => {
+	const [sel, setSel] = useState(row);
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return onEdit(sel === 0 ? 'machine' : 'project');
+		setSel(moveSel(input, key, sel, 2, true));
+	}, DIALOG);
+	const rows = [
+		{label: copy.settings.machine, ...machineShown(settings, snapshot)},
+		{label: copy.settings.project, ...projectShown(settings, snapshot)},
+	];
+	const labelWidth = Math.max(...rows.map(r => r.label.length)) + 3;
+	return (
+		<Dialog width={size.width} title={copy.settings.title} subtitle={copy.settings.subtitle(file)} footer={copy.settings.footer}>
+			{rows.map((r, i) => (
+				<Text key={r.label} wrap="truncate-end">
+					<Text color={c.accent}>{i === sel ? `${g.prompt} ` : '  '}</Text>
+					<Text color={c.muted}>{pad(r.label, labelWidth)}</Text>
+					<Text color={i === sel ? c.accent : undefined}>{r.text}</Text>
+					{r.note ? <Text color={c.muted}>{` ${g.dot} ${r.note}`}</Text> : null}
+				</Text>
+			))}
+		</Dialog>
+	);
+};
+
+const sameMachine = (a: DefaultMachine, b: DefaultMachine) => (a.kind === 'last' ? b.kind === 'last' : b.kind === 'machine' && a.environmentId === b.environmentId);
+
+// The last used machine, then every machine t3tui knows, connected or not,
+// this one first. A machine is named by its T3 id, so one whose server
+// hasn't said who it is yet isn't listed.
+export const DefaultMachineDialog = ({size, snapshot, current, onPick, onClose}: {size: Size; snapshot: Snapshot; current: DefaultMachine; onPick: (machine: DefaultMachine) => void; onClose: () => void}) => {
+	const machines = snapshot.machines.filter(m => m.environmentId !== null).sort((a, b) => Number(b.local) - Number(a.local));
+	const choices: DefaultMachine[] = [{kind: 'last'}, ...machines.map(m => ({kind: 'machine' as const, environmentId: m.environmentId!}))];
+	const [sel, setSel] = useState(() => Math.max(0, choices.findIndex(ch => sameMachine(ch, current))));
+	const s = Math.min(sel, choices.length - 1);
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return onPick(choices[s]!);
+		setSel(moveSel(input, key, s, choices.length, true));
+	}, DIALOG);
+	const entries: Entry[] = [
+		{key: 'last', group: null, label: copy.settings.lastMachine, detail: <Text color={c.muted}>{copy.settings.lastMachineHint}</Text>},
+		...machines.map(m => {
+			const projects = snapshot.projects.filter(p => p.machineId === m.id && !p.scratch).length;
+			return {key: m.id, group: null, label: m.name, detail: <Text color={c.muted}>{m.online ? copy.machine.detail(m.local, projects) : copy.settings.notConnected}</Text>};
+		}),
+	];
+	const rows = size.height - dialogChrome(copy.settings.machineSubtitle, size.width);
+	return (
+		<Dialog width={size.width} title={copy.settings.machineTitle} subtitle={copy.settings.machineSubtitle} footer={`↑↓ to choose · ${copy.settings.pickFooter}`}>
+			<EntryList entries={entries} sel={s} rows={rows} />
+		</Dialog>
+	);
+};
+
+type ProjectPick = {kind: 'last'} | {kind: 'none'} | {kind: 'project'; project: Project};
+
+// The last opened project, No project, then the default machine's T3
+// projects, most recently used first. Its projects can be chosen only while
+// it is connected, and only once a machine is the default.
+export const DefaultProjectDialog = ({size, snapshot, machine, current, onPick, onClose}: {size: Size; snapshot: Snapshot; machine: Machine | null; current: DefaultProject; onPick: (project: DefaultProject) => void; onClose: () => void}) => {
+	const q = useLine();
+	const listable = !!machine && machine.online && machine.listed;
+	const projects = listable ? snapshot.projects.filter(p => p.machineId === machine.id && !p.scratch).sort((a, b) => b.lastUsedAt - a.lastUsedAt) : [];
+	const choices: ProjectPick[] = [
+		...(fuzzy(q.value, copy.settings.lastProject) ? [{kind: 'last' as const}] : []),
+		...(fuzzy(q.value, copy.project.noProject) ? [{kind: 'none' as const}] : []),
+		...byMatch(q.value, projects, p => p).map(project => ({kind: 'project' as const, project})),
+	];
+	const [sel, setSel] = useState(() => Math.max(0, choices.findIndex(ch => ch.kind === current.kind && (ch.kind !== 'project' || (current.kind === 'project' && ch.project.id === current.projectId)))));
+	const s = Math.min(sel, Math.max(0, choices.length - 1));
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return && choices[s]) {
+			const ch = choices[s];
+			return onPick(ch.kind === 'project' ? {kind: 'project', projectId: ch.project.id} : ch);
+		}
+		const next = moveSel(input, key, s, choices.length);
+		if (next !== s) return setSel(next);
+		if (listable && q.handle(input, key)) setSel(0);
+	}, DIALOG);
+	const entry = (ch: ProjectPick): Entry => {
+		switch (ch.kind) {
+			case 'last':
+				return {key: 'last', group: null, label: copy.settings.lastProject, detail: <Text color={c.muted}>{copy.settings.lastProjectHint(machine?.name ?? null)}</Text>};
+			case 'none':
+				return {key: 'none', group: null, label: copy.project.noProject, detail: <Text color={c.muted}>{copy.project.noProjectHint}</Text>};
+			case 'project':
+				return {key: ch.project.id, group: null, label: ch.project.name, detail: <Text color={c.muted}>{`${shortPath(ch.project.path, size.width - 20)} ${g.dot} ${ago(ch.project.lastUsedAt)}`}</Text>};
+		}
+	};
+	const status = !machine ? copy.settings.needMachine : !listable ? copy.settings.offline(machine.name) : null;
+	const subtitle = copy.settings.projectSubtitle(machine?.name ?? null);
+	const rows = size.height - dialogChrome(subtitle, size.width) - (listable ? SEARCH_BOX_ROWS : 0) - 1;
+	return (
+		<Dialog width={size.width} title={copy.settings.projectTitle} subtitle={subtitle} footer={listable ? `Type to filter · ${copy.settings.pickFooter}` : `↑↓ to choose · ${copy.settings.pickFooter}`} gap={false}>
+			{listable ? <SearchBox value={q.value} placeholder={copy.settings.search} width={size.width - 4} /> : null}
+			<Text color={c.muted} wrap="truncate-end">
+				{status ? `  ${status}` : ' '}
+			</Text>
+			<EntryList entries={choices.map(entry)} sel={s} rows={rows} />
 		</Dialog>
 	);
 };

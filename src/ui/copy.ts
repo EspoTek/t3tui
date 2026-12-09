@@ -243,6 +243,39 @@ export const copy = {
 		mode: 'shift+tab to change permissions',
 		back: 'esc esc to go back',
 		noProject: `T3 has no projects yet; press ${M}+p to create one`,
+		// At start-up, while the default machine (see /settings) connects.
+		waiting: (machine: string | null) => (machine ? `Waiting for ${machine}, your default machine, to connect…` : 'Waiting for T3 to list your machines, your default machine among them…'),
+		// When the default can't be used, so the thread starts where you worked last.
+		missed: {
+			offline: (machine: string) => `${machine} (your default) isn’t connected, so this thread starts where you worked last`,
+			unlinked: 'Your default machine isn’t linked to this one, so this thread starts where you worked last',
+			gone: (machine: string) => `Your default project has gone from ${machine}, so this thread starts where you worked last`,
+			failed: (machine: string, why: string) => `T3 couldn’t make No project on ${machine} (${why.replace(/\.$/, '')}), so this thread starts where you worked last`,
+		},
+	},
+	// /settings: where new threads start.
+	settings: {
+		title: 'Settings',
+		subtitle: (file: string) => `Where new threads start, saved in ${file}.`,
+		machine: 'Default machine',
+		project: 'Default project',
+		lastMachine: 'Last used machine',
+		lastMachineHint: 'the machine of the thread you were in, or of the one you worked in last',
+		lastProject: 'Last opened project',
+		lastProjectHint: (machine: string | null) => (machine ? `the project you opened last on ${machine}` : 'the project of the thread you were in, or of the one you worked in last'),
+		notConnected: 'not connected',
+		unlinkedMachine: 'a machine that isn’t linked to this one',
+		unknownProject: (machine: string, connected: boolean) => (connected ? `a project that is no longer in T3 on ${machine}` : `a project on ${machine}, which isn’t connected`),
+		unlinkedProject: 'a project on a machine that isn’t linked to this one',
+		footer: '↑↓ to choose · Enter to change · Esc to close',
+		machineTitle: 'Default machine',
+		machineSubtitle: 'Choose the machine new threads start on.',
+		projectTitle: 'Default project',
+		projectSubtitle: (machine: string | null) => (machine ? `Choose the project new threads start in on ${machine}.` : 'Choose the project new threads start in.'),
+		search: 'Search projects…',
+		needMachine: 'Choose a default machine to make one of its projects the default',
+		offline: (machine: string) => `${machine} isn’t connected, so its projects can’t be listed`,
+		pickFooter: 'Enter to select · Esc to go back',
 	},
 	// ${M}+p: which project the new thread is for, among one machine's.
 	project: {
@@ -287,6 +320,7 @@ export const copy = {
 			{name: '/kick', description: `Move to Kicked until you send something (${M}+k)`},
 			{name: '/resume', description: `Search for another thread and open it (${M === 'cmd' ? 'cmd+f' : 'opt+f on empty input'})`},
 			{name: '/rewind', description: 'Go back to an earlier message (esc esc)'},
+			{name: '/settings', description: 'Choose the machine and project new threads start on'},
 			{name: '/settle', description: `Mark this thread as settled (${M}+s)`},
 			{name: '/stop', description: 'Stop the agent and every task it delegated'},
 			{name: '/terminal', description: `Show, focus or hide the terminal (${M}+t)`},

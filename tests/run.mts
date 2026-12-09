@@ -26,6 +26,7 @@ const tests = [
 	'install-self-test.mts',
 	'resume-test.mts',
 	'effort-test.mts',
+	'model-args-test.tsx',
 	'history-test.mts',
 	'listed-test.mts',
 	'continue-test.mts',

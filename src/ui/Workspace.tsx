@@ -2,7 +2,7 @@ import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react'
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Msg, Project, Thread} from './model.ts';
+import type {ModelChoice, Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -17,7 +17,8 @@ import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.t
 import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
 import {copyToClipboard, readClipboardImage} from './clipboard.ts';
 import {imagesIn, keepImage} from './editor.ts';
-import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
+import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
+import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
 import {linkTarget, openOnThisMachine} from './links.ts';
@@ -560,6 +561,35 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A draft keeps the model it was given, and a restart brings it back as it
 	// was then; T3's list has that model's effort levels as they are now.
 	const activeModel = draft ? (snap.models.find(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id) ?? draft.model) : threadModel;
+	// What the model and effort dialogs, and /model and /effort typed with a
+	// name, change: the draft, or the thread on screen.
+	const applyModel = (m: ModelChoice, e: string | null) => {
+		if (draft) return updateDraft({model: m, effort: e});
+		if (!current) return;
+		showToast(copy.model.switched(m.name));
+		act(backend.setModel(current.id, m, e));
+	};
+	const applyEffort = (e: string) => {
+		if (draft) return updateDraft({effort: e});
+		if (!current || !activeModel) return;
+		showToast(copy.effort.set(e));
+		act(backend.setModel(current.id, activeModel, e));
+	};
+	// `/model opus`: the effort carries over as the model dialog carries it.
+	// `/model sol high` sets it too.
+	const modelByName = (query: string) => {
+		const {model: m, effort} = findModelAndEffort(snap.models, query);
+		if (effort) return applyModel(m, effort);
+		const now = draft ? draft.effort : (current?.effort ?? null);
+		const index = activeModel?.efforts.indexOf(now ?? '') ?? -1;
+		applyModel(m, effortFor(m.efforts, index < 0 ? {level: null, index: 0} : {level: now, index}));
+	};
+	// `/effort high`, for a model T3 lists with that level.
+	const effortByName = (query: string) => {
+		if (!activeModel) throw new Error(current ? `${current.model} isn't in T3's model list, so its effort can't be changed here` : 'No thread to set the effort of');
+		if (!activeModel.efforts.length) throw new Error(copy.effort.none(activeModel.name));
+		applyEffort(findEffort(activeModel, query));
+	};
 	// What T3 waits on you for: the first request that can be answered takes
 	// the place of the input. An approval or a question whose agent session
 	// has gone can't be answered by anyone, so it is only mentioned.
@@ -755,6 +785,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (name === '/feedback' && rest && current?.provider === 'claude' && !draft) {
 			feedback(current, rest);
 			return;
+		}
+		if ((name === '/model' || name === '/effort') && rest && (draft || current)) {
+			try {
+				return name === '/model' ? modelByName(rest) : effortByName(rest);
+			} catch (e) {
+				// A name T3 has no model or level for: what you typed stays, to fix.
+				composer.set(text);
+				return showToast((e as Error).message, c.err);
+			}
 		}
 		const own = copy.slash.commands.find(cmd => cmd.name === name);
 		if (own && !rest) return runSlash({...own, agent: false});
@@ -1428,9 +1467,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				currentEffort={draft ? draft.effort : current!.effort}
 				onPick={(m, e) => {
 					close();
-					if (draft) return updateDraft({model: m, effort: e});
-					showToast(copy.model.switched(m.name));
-					act(backend.setModel(current!.id, m, e));
+					applyModel(m, e);
 				}}
 				onClose={close}
 			/>
@@ -1443,9 +1480,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				current={effort}
 				onPick={e => {
 					close();
-					if (draft) return updateDraft({effort: e});
-					showToast(copy.effort.set(e));
-					act(backend.setModel(current!.id, activeModel, e));
+					applyEffort(e);
 				}}
 				onClose={close}
 			/>

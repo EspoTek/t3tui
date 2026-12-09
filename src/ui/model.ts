@@ -206,6 +206,9 @@ export type UsageWindow = {label: string; usedPct: number; resetsAt: number | nu
 export type Usage = {provider: Provider; label: string; windows: UsageWindow[]}[];
 
 export type ModelChoice = {provider: Provider; providerInstanceId: string; id: string; name: string; efforts: string[]; effortOption: string | null};
+// A model as T3 offers it now, with the short names T3 gives it (Claude
+// Opus's `opus`), which /model takes. A draft keeps only the ModelChoice.
+export type ModelOffer = ModelChoice & {aliases: string[]};
 
 // A git repo one folder down in a machine's ~/git that T3 has no project for
 // yet. Choosing it in the project list makes it a T3 project. `path` is for
@@ -252,7 +255,7 @@ export type Snapshot = {
 	threads: Thread[];
 	details: Record<string, ThreadDetail>;
 	usage: Usage;
-	models: ModelChoice[];
+	models: ModelOffer[];
 	// Tools' whole outputs read so far, by outputKey.
 	outputs: ReadonlyMap<string, ToolOutput>;
 	// Each machine's ~/git repos that aren't T3 projects, by machine id. A

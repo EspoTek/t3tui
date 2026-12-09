@@ -9,7 +9,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
-import type {Backend, Machine, ModelChoice, Project, Snapshot} from '../src/ui/model.ts';
+import type {Backend, Machine, ModelOffer, Project, Snapshot} from '../src/ui/model.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 
@@ -47,7 +47,7 @@ const machine = (id: string, name: string, state: Partial<Machine> = {}): Machin
 const project = (id: string, machineId: string, machineName: string, lastUsedAt: number, scratch = false): Project => ({id, machineId, machineName, name: scratch ? 'No project' : id, path: `~/git/${id}`, root: `/git/${id}`, repo: null, lastUsedAt, scratch});
 const MINI = machine('local', 'mini', {local: true});
 const PROJECTS = [project('t3tui', 'local', 'mini', 300), project('notes', 'env-omarchy', 'omarchy', 200), project('scratch-o', 'env-omarchy', 'omarchy', 50, true)];
-const MODEL: ModelChoice = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null};
+const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []};
 
 // A backend whose snapshot a test can change, as T3's connections would.
 const fakeBackend = (omarchy: Partial<Machine>) => {

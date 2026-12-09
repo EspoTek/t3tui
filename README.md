@@ -67,7 +67,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `⌘E` | Pick the machine for a new thread, then one of its projects |
 | `⌘P` | Pick the project for a new thread, among those on its machine |
 | `⌘W` | On the new-thread screen, switch between a new worktree and the project folder |
-| `⌘M` | Switch model and effort (`/model`) |
+| `⌘M` | Switch model and effort (`/model`, `/effort`). Both also take a name without opening the list: `/model opus`, `/model sol` or `/model neon` switches to that model on its maker's own service (Claude Code, Codex or Antigravity), keeping the effort as the list would, and `/model sol high` sets the effort too. What a name means comes from T3, so new models need no new t3tui: a name T3 gives a model (Claude's `opus`, `fable` and so on, from T3's model manifest) picks that model, and otherwise the name is a word in the model's name, picking the first such model in the agent's own order (Codex lists its newest Sol first). More words pick a version (`/model sol 6.1`), and a full slug names one exactly. `/effort high` sets a level the model has |
 | `←` on empty input | Focus the thread list, where `↑` and `↓` move between threads. `→`, `Enter` or `Esc` come back to the input, and so does typing, which lands in the input as if it had never left |
 | `Shift ↑` / `Shift ↓` | Previous or next row of the thread list: New Thread drafts, then threads. It stops at the first and last rows |
 | `⌘K` | Kick the current thread, or bring it back (`/kick`, `/unkick`) |

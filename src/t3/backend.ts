@@ -32,7 +32,7 @@ import type {
 	LinkRequest,
 	OutputRef,
 	Machine,
-	ModelChoice,
+	ModelOffer,
 	Msg,
 	NewProject,
 	PastedImage,
@@ -200,7 +200,9 @@ type ServerProvider = {
 };
 // A model and the options T3 offers for it (each one a select or an on/off
 // switch). The options are the model's own, as its agent reports them.
-export type ServerModel = {slug: string; name: string; isLegacy?: boolean; capabilities?: {optionDescriptors?: OptionDescriptor[]} | null};
+// `aliases`: short names T3 gives the model, such as `opus` for the current
+// Claude Opus; absent for a model that has none.
+export type ServerModel = {slug: string; name: string; isLegacy?: boolean; aliases?: string[] | null; capabilities?: {optionDescriptors?: OptionDescriptor[]} | null};
 // `promptInjectedValues`: choices T3 makes by adding to the prompt (Claude's
 // ultrathink) rather than by setting the option. `role` marks the reasoning
 // option when its id is the agent's own, such as an ACP thought_level.
@@ -1260,7 +1262,7 @@ export const createT3Backend = (): Backend => {
 
 	// ---- view model ----
 
-	const models = (): ModelChoice[] =>
+	const models = (): ModelOffer[] =>
 		(local.config?.providers ?? [])
 			.filter(p => p.enabled !== false && (p.models ?? []).length && DRIVERS.has(p.driver))
 			.flatMap(p =>
@@ -1272,6 +1274,9 @@ export const createT3Backend = (): Backend => {
 						id: m.slug,
 						name: m.name,
 						...effortsOf(m),
+						// T3 sends aliases only for models it has some for (Claude's,
+						// from its model manifest); Codex's come with none.
+						aliases: m.aliases ?? [],
 					})),
 			);
 

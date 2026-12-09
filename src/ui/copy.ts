@@ -312,6 +312,7 @@ export const copy = {
 			{name: '/effort', description: 'Set the effort level for this thread'},
 			{name: '/exit', description: 'Quit t3tui'},
 			{name: '/feedback', description: 'Send feedback about this thread to Anthropic using Claude Code’s form in the terminal'},
+			{name: '/force-settle', description: `Settle this thread without checking whether it is finished (${M}+s twice)`},
 			{name: '/fork', description: 'Fork this thread into a new one that carries on from here'},
 			{name: '/help', description: 'Show the shortcuts'},
 			{name: '/model', description: `Switch the model or effort for this thread (${M}+m)`},
@@ -360,7 +361,7 @@ export const copy = {
 	settleCheck: {
 		checkingTitle: 'Checking whether this thread is finished before settling it',
 		reading: 'Claude is reading the end of the conversation',
-		cancel: 'Esc to cancel and leave the thread as it is',
+		checkingFooter: `Esc to cancel and leave the thread as it is · ${M}+s to settle it without waiting`,
 		settlingTitle: 'Settling this thread',
 		settling: 'Settling it in T3',
 		title: "This thread isn't finished. Are you sure you want to settle it?",
@@ -369,7 +370,7 @@ export const copy = {
 		silent: "Its agent hasn't written anything in this thread yet, so nothing says the work is done. Settling it now would put it away before anything has happened in it.",
 		keep: 'No, leave it as it is',
 		settle: 'Yes, settle it',
-		footer: '↑↓ to choose · Enter to confirm · Esc to leave it as it is',
+		footer: `↑↓ to choose · Enter to confirm · Esc to leave it as it is · ${M}+s to settle it`,
 	},
 	rewind: {
 		title: 'Rewind',

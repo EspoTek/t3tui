@@ -333,6 +333,11 @@ const start = async (backend: Backend) => {
 				await app.waitUntilRenderFlush();
 			}
 		},
+		// Text typed into the input, a character at a time.
+		type: async (text: string) => {
+			for (const ch of text) await acted(() => dispatch(ch, noKey, () => {}));
+			await app.waitUntilRenderFlush();
+		},
 		screen,
 		// The screen once `shows` holds of it, for what the app does in its own
 		// time (a celebration ending), or as it is when the wait runs out; the
@@ -362,16 +367,15 @@ const sparked = (screen: string) => {
 	await ws.press('opt+1', 'opt+s');
 	let screen = await ws.screen();
 	check('open: while it checks, a modal panel says so', screen.includes(CHECKING) && screen.includes('Claude is reading the end of the conversation') && screen.includes('Esc to cancel'));
-	await ws.press('opt+s', 'opt+k', 'x');
+	check('open: and says a second opt+s settles without waiting', screen.includes('opt+s to settle it without waiting'));
+	await ws.press('opt+k', 'x');
 	screen = await ws.screen();
-	same('open: settling again while it checks does nothing', checked, ['t1']);
-	check('open: nor does any other shortcut or key', screen.includes(CHECKING) && kicks.length === 0);
+	same('open: no other shortcut starts another check', checked, ['t1']);
+	check('open: nor does any other shortcut or key act', screen.includes(CHECKING) && kicks.length === 0 && settled.length === 0);
 	await answer();
 	screen = await ws.screen();
 	check('open: it asks, with the two sentences on why', screen.includes(ASKED) && screen.includes('The change is not deployed yet.') && screen.includes('would leave it uncommitted.') && screen.includes('Queue change'));
 	same('open: nothing is settled while it asks', settled, []);
-	await ws.press('opt+s');
-	same('open: settling again while it asks does nothing', settled, []);
 	await ws.press('enter');
 	screen = await ws.screen();
 	same('open: Enter on the first choice leaves it as it is', settled, []);
@@ -388,6 +392,47 @@ const sparked = (screen: string) => {
 	check('open: and sets off a celebration over what was settled', sparked(screen) && bottom(screen).includes('Settled "Queue change"'));
 	screen = await ws.screenWhen(s => !bottom(s).includes('Settled "Queue change"'));
 	check('open: which ends by itself after a couple of seconds', !bottom(screen).includes('Settled "Queue change"'));
+	ws.stop();
+}
+{
+	// ⌘S, then ⌘S again before the check is back: settled there and then.
+	const {backend, settled, checked, answer} = fakeBackend([thread('t6', 'Impatient change', 1)], {t6: {finished: false, why: OPEN}});
+	const ws = await start(backend);
+	await ws.press('opt+1', 'opt+s', 'opt+s');
+	let screen = await ws.screen();
+	same('again: a second opt+s while it checks settles without waiting', settled, ['t6']);
+	same('again: and starts no second check', checked, ['t6']);
+	check('again: with a celebration', sparked(screen) && bottom(screen).includes('Settled "Impatient change"'));
+	await answer();
+	screen = await ws.screen();
+	check('again: the check coming back afterwards asks nothing', !screen.includes(ASKED) && !screen.includes(CHECKING));
+	same('again: and settles nothing more', settled, ['t6']);
+	ws.stop();
+}
+{
+	// A check can come back before the second press: ⌘S on the question settles too.
+	const {backend, settled, answer} = fakeBackend([thread('t7', 'Asked change', 1)], {t7: {finished: false, why: OPEN}});
+	const ws = await start(backend);
+	await ws.press('opt+1', 'opt+s');
+	await answer();
+	let screen = await ws.screen();
+	check('asked: the question says opt+s settles it', screen.includes(ASKED) && screen.includes('opt+s to settle it'));
+	await ws.press('opt+s');
+	screen = await ws.screen();
+	same('asked: opt+s on the question settles it', settled, ['t7']);
+	check('asked: with a celebration', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Asked change"'));
+	ws.stop();
+}
+{
+	const {backend, settled, checked} = fakeBackend([thread('t8', 'Forced change', 1)], {});
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.type('/force-settle');
+	await ws.press('enter');
+	const screen = await ws.screen();
+	same('force: /force-settle settles without a check', settled, ['t8']);
+	same('force: and checks nothing', checked, []);
+	check('force: with a celebration', sparked(screen) && bottom(screen).includes('Settled "Forced change"'));
 	ws.stop();
 }
 {
@@ -438,6 +483,16 @@ const sparked = (screen: string) => {
 	check('search: with fireworks under the search screen', sparked(screen) && screen.includes('Settled "Second thread"') && screen.includes('Type to search'));
 	await ws.press('x');
 	check('search: and Search stays open afterwards', !bottom(await ws.screen()).includes('Settled "Second thread"') && (await ws.screen()).includes('Type to search'));
+	ws.stop();
+}
+{
+	const {backend, settled, checked} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}});
+	const ws = await start(backend);
+	await ws.press('opt+f', 'opt+s', 'opt+s');
+	const screen = await ws.screen();
+	same('search: a second opt+s settles the highlighted thread without waiting', settled, ['a']);
+	same('search: after one check', checked, ['a']);
+	check('search: under the search screen', sparked(screen) && screen.includes('Settled "First thread"') && screen.includes('Type to search'));
 	ws.stop();
 }
 {

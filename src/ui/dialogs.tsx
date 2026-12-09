@@ -372,15 +372,18 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 
 const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
 // While Claude reads the thread, or while T3 settles it. Esc cancels a check
-// and leaves the thread as it is; a settle that has been sent can't be.
+// and leaves the thread as it is; ⌘S again settles the thread without waiting
+// for it. A settle that has been sent can't be cancelled.
 export const settleCheckRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
-export const SettleCheckPanel = ({width, thread, settling, since, onCancel}: {width: number; thread: string; settling: boolean; since: number; onCancel: () => void}) => {
+export const SettleCheckPanel = ({width, thread, settling, since, onSettle, onCancel}: {width: number; thread: string; settling: boolean; since: number; onSettle: () => void; onCancel: () => void}) => {
 	const tick = useTick(120);
-	useKeys((_input, key) => {
-		if (key.escape && !settling) onCancel();
+	useKeys((input, key) => {
+		if (settling) return;
+		if (key.escape) return onCancel();
+		if (isChord(key) && input.toLowerCase() === 's') return onSettle();
 	}, DIALOG);
 	return (
-		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.cancel}>
+		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.checkingFooter}>
 			<Text>
 				<Text color={c.claude}>{`  ${g.star[tick % g.star.length]}`}</Text>
 				<Text color={c.shimmer}>{` ${settling ? copy.settleCheck.settling : copy.settleCheck.reading}`}</Text>
@@ -393,7 +396,9 @@ export const SettleCheckPanel = ({width, thread, settling, since, onCancel}: {wi
 // Asked before settling a thread whose work isn't finished (see finished.ts),
 // with the two sentences on what is still open, or why t3tui couldn't tell
 // (`checked` false). "No" is chosen to begin with, so an Enter alone settles
-// nothing.
+// nothing. ⌘S settles it, as a second ⌘S does while the check is still out:
+// a check that comes straight back (a thread whose agent hasn't written
+// anything, a machine that isn't connected) asks before the second press.
 const WHY_ROWS = 6;
 const whyLines = (why: string, width: number): string[] => {
 	const lines = wrapText(why, width - 6);
@@ -406,6 +411,7 @@ export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
 		if (key.return) return sel === 1 ? onSettle() : onClose();
+		if (isChord(key) && input.toLowerCase() === 's') return onSettle();
 		setSel(moveSel(input, key, sel, 2, true));
 	}, DIALOG);
 	return (

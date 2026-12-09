@@ -467,9 +467,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		flowRun.current++;
 		setSettleFlow(null);
 	};
-	// Sends the settle, and on success plays a celebration. A settle T3 refuses
-	// ends the run and says why.
-	const settleNow = (t: Thread, run: number) => {
+	// Sends the settle, and on success plays a celebration. It is a run of its
+	// own, so a check still out when it starts (⌘S pressed again while the
+	// check runs, or /force-settle) changes nothing when it comes back. A
+	// settle T3 refuses ends the run and says why.
+	const settleNow = (t: Thread) => {
+		const run = ++flowRun.current;
 		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
 		setBroughtOut(t.id);
 		backend.settle(t.id).then(
@@ -488,7 +491,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Settling checks first whether the thread's work is finished (see
 	// finished.ts), which takes a few seconds behind a modal panel. A finished
 	// thread is settled; any other is asked about, and so is one the check
-	// couldn't tell about, with what went wrong.
+	// couldn't tell about, with what went wrong. ⌘S again, while it checks or
+	// asks, settles the thread there and then (see SettleCheckPanel).
 	const toggleSettle = (t: Thread) => {
 		if (t.status === 'settled') {
 			showToast(copy.toasts.unsettled);
@@ -499,7 +503,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		backend.checkFinished(t.id).then(
 			verdict => {
 				if (flowRun.current !== run) return;
-				if (verdict.finished) settleNow(t, run);
+				if (verdict.finished) settleNow(t);
 				else setSettleFlow({phase: 'asking', thread: t, checked: true, why: verdict.why});
 			},
 			(e: Error) => {
@@ -601,9 +605,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft
-			? ['/new', '/clear', '/continue', '/feedback', '/fork', '/rename', '/rewind', '/settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/clear', '/continue', '/feedback', '/fork', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
-					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
+					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
 					...(current?.provider !== 'claude' ? ['/feedback'] : []),
 				],
@@ -669,6 +673,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				return current && !draft ? setDialog('rewind') : undefined;
 			case '/settle':
 				if (current && current.status !== 'settled') toggleSettle(current);
+				return;
+			// Settles without checking whether the thread is finished.
+			case '/force-settle':
+				if (current && current.status !== 'settled') settleNow(current);
 				return;
 			case '/unsettle':
 				if (current?.status === 'settled') toggleSettle(current);
@@ -913,9 +921,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 
 	useChords((input, key) => {
-		// While a thread is being settled no shortcut acts (the panel on screen
-		// takes every key), so a doubled ⌘S can't settle a thread that isn't
-		// finished and nothing moves out from under the panel.
+		// While a thread is being settled no shortcut acts here: the panel on
+		// screen takes every key, ⌘S included (a second ⌘S settles the thread
+		// without waiting for the check), and nothing moves out from under it.
 		if (settleFlow) return false;
 		// On the search screen, kick and settle act on the thread highlighted there.
 		if (dialog === 'search' && (input.toLowerCase() === 'k' || input.toLowerCase() === 's')) return false;
@@ -1524,13 +1532,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			thread={settleFlow.thread.title}
 			checked={settleFlow.checked}
 			why={settleFlow.why}
-			onSettle={() => settleNow(settleFlow.thread, flowRun.current)}
+			onSettle={() => settleNow(settleFlow.thread)}
 			onClose={endSettle}
 		/>
 	) : settleFlow.phase === 'settled' ? (
 		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} celebration={settleFlow.celebration} onDone={endSettle} />
 	) : (
-		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onCancel={endSettle} />
+		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onSettle={() => settleNow(settleFlow.thread)} onCancel={endSettle} />
 	);
 	if (settlePanel) overlay = settlePanel;
 

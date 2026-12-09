@@ -1,9 +1,13 @@
 # Window settings for t3tui.app, the Alacritty terminal it carries (see
 # dock/build-app.sh, which also chooses what runs in the window).
 #
-# t3tui's shortcuts are ⌘ keys here. A terminal has no way of its own to send
-# ⌘, so each one is sent as a key with the "super" modifier in the kitty
-# keyboard encoding (ESC [ <letter's code> ; 9 u), which t3tui reads as ⌘.
+# t3tui's shortcuts are ⌘ keys here. t3tui turns on the kitty keyboard
+# protocol in this window (KITTY_KEYBOARD in src/ui/keys.tsx), and the
+# bindings below hand each ⌘ key to Alacritty's encoder for it (action =
+# "ReceiveChar") in place of the Mac's own use of the key. Alacritty sends it
+# as the key with the "super" modifier (ESC [ <key's code> ; 9 u), which t3tui
+# reads as ⌘, and marks the repeats of a held key (ESC [ <code> ; 9 : 2 u), so
+# a held ⌘S is one ⌘S.
 # That leaves ⌥ free to edit text as it does everywhere on a Mac: ⌥← and ⌥→
 # move by a word, ⌥⌫ deletes one. In Terminal.app and over SSH, where ⌘ can't
 # be sent at all, t3tui's shortcuts are ⌥ keys instead.
@@ -83,38 +87,39 @@ white = "#e9ebeb"
 
 [keyboard]
 bindings = [
-	# ⌘ + letter, as super + letter. Letter keys must be lowercase: since
-	# Alacritty 0.13 "T" only matches with Shift held, so these would never
-	# replace the built-in ⌘T (new tab), ⌘B (search) and so on.
-	{ key = "t", mods = "Command", chars = "\u001b[116;9u" },
-	{ key = "n", mods = "Command", chars = "\u001b[110;9u" },
-	{ key = "k", mods = "Command", chars = "\u001b[107;9u" },
-	{ key = "b", mods = "Command", chars = "\u001b[98;9u" },
-	{ key = "u", mods = "Command", chars = "\u001b[117;9u" },
-	{ key = "f", mods = "Command", chars = "\u001b[102;9u" },
-	{ key = "s", mods = "Command", chars = "\u001b[115;9u" },
-	{ key = "o", mods = "Command", chars = "\u001b[111;9u" },
-	{ key = "p", mods = "Command", chars = "\u001b[112;9u" },
+	# ⌘ + letter, passed on as super + letter. A binding with the same key
+	# replaces Alacritty's own (⌘T new tab, ⌘B search and so on). Letter keys
+	# must be lowercase: since Alacritty 0.13 "T" only matches with Shift held,
+	# so these would never replace the built-in ones.
+	{ key = "t", mods = "Command", action = "ReceiveChar" },
+	{ key = "n", mods = "Command", action = "ReceiveChar" },
+	{ key = "k", mods = "Command", action = "ReceiveChar" },
+	{ key = "b", mods = "Command", action = "ReceiveChar" },
+	{ key = "u", mods = "Command", action = "ReceiveChar" },
+	{ key = "f", mods = "Command", action = "ReceiveChar" },
+	{ key = "s", mods = "Command", action = "ReceiveChar" },
+	{ key = "o", mods = "Command", action = "ReceiveChar" },
+	{ key = "p", mods = "Command", action = "ReceiveChar" },
 	# ⌘E picks the machine a new thread goes to, before its project (⌘P).
-	{ key = "e", mods = "Command", chars = "\u001b[101;9u" },
+	{ key = "e", mods = "Command", action = "ReceiveChar" },
 	# ⌘C copies what you selected by dragging in t3tui, which keeps its own
 	# selection (the conversation without the thread list beside it).
-	{ key = "c", mods = "Command", chars = "\u001b[99;9u" },
+	{ key = "c", mods = "Command", action = "ReceiveChar" },
 	# ⌘1 to ⌘9 open the first to ninth row of the thread list. (They would
 	# otherwise pick one of Alacritty's tabs, which t3tui's window never has.)
-	{ key = "1", mods = "Command", chars = "\u001b[49;9u" },
-	{ key = "2", mods = "Command", chars = "\u001b[50;9u" },
-	{ key = "3", mods = "Command", chars = "\u001b[51;9u" },
-	{ key = "4", mods = "Command", chars = "\u001b[52;9u" },
-	{ key = "5", mods = "Command", chars = "\u001b[53;9u" },
-	{ key = "6", mods = "Command", chars = "\u001b[54;9u" },
-	{ key = "7", mods = "Command", chars = "\u001b[55;9u" },
-	{ key = "8", mods = "Command", chars = "\u001b[56;9u" },
-	{ key = "9", mods = "Command", chars = "\u001b[57;9u" },
+	{ key = "1", mods = "Command", action = "ReceiveChar" },
+	{ key = "2", mods = "Command", action = "ReceiveChar" },
+	{ key = "3", mods = "Command", action = "ReceiveChar" },
+	{ key = "4", mods = "Command", action = "ReceiveChar" },
+	{ key = "5", mods = "Command", action = "ReceiveChar" },
+	{ key = "6", mods = "Command", action = "ReceiveChar" },
+	{ key = "7", mods = "Command", action = "ReceiveChar" },
+	{ key = "8", mods = "Command", action = "ReceiveChar" },
+	{ key = "9", mods = "Command", action = "ReceiveChar" },
 	# ⌘W and ⌘M choose a new thread's worktree and model. In this window they
 	# no longer close or minimise it; ⌘Q still quits.
-	{ key = "w", mods = "Command", chars = "\u001b[119;9u" },
-	{ key = "m", mods = "Command", chars = "\u001b[109;9u" },
+	{ key = "w", mods = "Command", action = "ReceiveChar" },
+	{ key = "m", mods = "Command", action = "ReceiveChar" },
 	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
 	{ key = "ArrowUp", mods = "Command", chars = "\u001b[1;2A" },
 	{ key = "ArrowDown", mods = "Command", chars = "\u001b[1;2B" },

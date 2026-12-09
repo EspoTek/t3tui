@@ -373,14 +373,15 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
 // While Claude reads the thread, or while T3 settles it. Esc cancels a check
 // and leaves the thread as it is; ⌘S again settles the thread without waiting
-// for it. A settle that has been sent can't be cancelled.
+// for it, and without a celebration. A settle that has been sent can't be
+// cancelled.
 export const settleCheckRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
-export const SettleCheckPanel = ({width, thread, settling, since, onSettle, onCancel}: {width: number; thread: string; settling: boolean; since: number; onSettle: () => void; onCancel: () => void}) => {
+export const SettleCheckPanel = ({width, thread, settling, since, onQuickSettle, onCancel}: {width: number; thread: string; settling: boolean; since: number; onQuickSettle: () => void; onCancel: () => void}) => {
 	const tick = useTick(120);
 	useKeys((input, key) => {
 		if (settling) return;
 		if (key.escape) return onCancel();
-		if (isChord(key) && input.toLowerCase() === 's') return onSettle();
+		if (isChord(key) && input.toLowerCase() === 's') return onQuickSettle();
 	}, DIALOG);
 	return (
 		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.checkingFooter}>
@@ -396,9 +397,10 @@ export const SettleCheckPanel = ({width, thread, settling, since, onSettle, onCa
 // Asked before settling a thread whose work isn't finished (see finished.ts),
 // with the two sentences on what is still open, or why t3tui couldn't tell
 // (`checked` false). "No" is chosen to begin with, so an Enter alone settles
-// nothing. ⌘S settles it, as a second ⌘S does while the check is still out:
-// a check that comes straight back (a thread whose agent hasn't written
-// anything, a machine that isn't connected) asks before the second press.
+// nothing, and "Yes, settle it" ends in a celebration. ⌘S settles it without
+// one, as a second ⌘S does while the check is still out: a check that comes
+// straight back (a thread whose agent hasn't written anything, a machine that
+// isn't connected) asks before the second press.
 const WHY_ROWS = 6;
 const whyLines = (why: string, width: number): string[] => {
 	const lines = wrapText(why, width - 6);
@@ -406,12 +408,12 @@ const whyLines = (why: string, width: number): string[] => {
 };
 // The rows the dialog takes: its chrome, the reason, a blank row and the two choices.
 export const settleDialogRows = (thread: string, why: string, width: number) => dialogChrome(thread, width) + whyLines(why, width).length + 1 + 2;
-export const SettleDialog = ({width, thread, checked, why, onSettle, onClose}: {width: number; thread: string; checked: boolean; why: string; onSettle: () => void; onClose: () => void}) => {
+export const SettleDialog = ({width, thread, checked, why, onSettle, onQuickSettle, onClose}: {width: number; thread: string; checked: boolean; why: string; onSettle: () => void; onQuickSettle: () => void; onClose: () => void}) => {
 	const [sel, setSel] = useState(0);
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
 		if (key.return) return sel === 1 ? onSettle() : onClose();
-		if (isChord(key) && input.toLowerCase() === 's') return onSettle();
+		if (isChord(key) && input.toLowerCase() === 's') return onQuickSettle();
 		setSel(moveSel(input, key, sel, 2, true));
 	}, DIALOG);
 	return (

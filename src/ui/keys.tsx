@@ -1,6 +1,14 @@
 import {createContext, useContext, useEffect, useRef, useState} from 'react';
-import type {Key} from 'ink';
+import type {Key, KittyKeyboardOptions} from 'ink';
 import {DOCK} from '../app/launch.ts';
+
+// In the app's own window, t3tui turns on two parts of the kitty keyboard
+// protocol: "disambiguate", which has Alacritty send the ⌘ keys it lets
+// through (dock/alacritty.toml) as super + key, and "report event types",
+// which marks a held key's repeats and reports keys coming up, so that a ⌘
+// shortcut acts once per press however long it is held (see dispatch below).
+// Terminal.app has no such protocol.
+export const KITTY_KEYBOARD: KittyKeyboardOptions | undefined = DOCK ? {mode: 'enabled', flags: ['disambiguateEscapeCodes', 'reportEventTypes']} : undefined;
 
 // One Ink useInput lives in the harness. It hands every key that isn't a
 // harness command to a single handler: the one with the highest priority,
@@ -93,6 +101,14 @@ export const createBus = () => {
 	// the terminal pane, which passes it to the shell. `quit` is for when there
 	// is no workspace to ask (the window is too small to draw one).
 	const dispatch = (input: string, key: Key, quit: () => void) => {
+		// In the t3tui app's window the terminal also reports each key coming
+		// up, and marks a held key's repeats (KITTY_KEYBOARD above). Nothing
+		// here acts on a key coming up. A shortcut acts once for each press
+		// however long it is held, so holding ⌘S is one ⌘S and only pressing
+		// it again counts as a second; a held arrow, letter or Backspace
+		// repeats as it does anywhere.
+		if (key.eventType === 'release') return;
+		if (key.eventType === 'repeat' && isChord(key)) return;
 		const t = top();
 		if (isCtrl(input, key, 'c') && !t?.ctrlC) return (interrupt ?? quit)();
 		// A shortcut means the same thing with a popup open as without one: the

@@ -292,7 +292,20 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
 // t3tui's shortcuts are ⌥ keys outside the Dock app (meta, as Ink reads them).
-const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], x: ['x', noKey], 'opt+s': ['s', K({meta: true})], 'opt+k': ['k', K({meta: true})], 'opt+f': ['f', K({meta: true})], 'opt+1': ['1', K({meta: true})]};
+// "held opt+s" is the terminal repeating a held key and "let go of opt+s" it
+// coming up, as the kitty keyboard protocol reports them in the t3tui app.
+const keyOf: Record<string, [string, Key]> = {
+	enter: ['', K({return: true})],
+	esc: ['', K({escape: true})],
+	down: ['', K({downArrow: true})],
+	x: ['x', noKey],
+	'opt+s': ['s', K({meta: true})],
+	'held opt+s': ['s', K({meta: true, eventType: 'repeat'})],
+	'let go of opt+s': ['s', K({meta: true, eventType: 'release'})],
+	'opt+k': ['k', K({meta: true})],
+	'opt+f': ['f', K({meta: true})],
+	'opt+1': ['1', K({meta: true})],
+};
 const W = 110;
 const H = 40;
 // Renders the workspace and returns a way to press keys and read the screen.
@@ -360,6 +373,11 @@ const sparked = (screen: string) => {
 	const at = lines.findIndex(l => l.includes('✓ Settled'));
 	return at >= CELEBRATION_ROWS && lines.slice(at - CELEBRATION_ROWS, at).some(l => l.trim() !== '');
 };
+// Settled without the check: the panel is gone at once and the note says so,
+// with no celebration.
+const SETTLING = 'Settling this thread';
+const quietly = (screen: string, title: string) =>
+	screen.includes(`Settled "${title}"`) && !screen.includes('✓ Settled') && !sparked(screen) && ![CHECKING, ASKED, SETTLING].some(p => bottom(screen).includes(p));
 
 {
 	const {backend, settled, checked, kicks, answer} = fakeBackend([thread('t1', 'Queue change', 1)], {t1: {finished: false, why: OPEN}});
@@ -402,11 +420,26 @@ const sparked = (screen: string) => {
 	let screen = await ws.screen();
 	same('again: a second opt+s while it checks settles without waiting', settled, ['t6']);
 	same('again: and starts no second check', checked, ['t6']);
-	check('again: with a celebration', sparked(screen) && bottom(screen).includes('Settled "Impatient change"'));
+	check('again: at once, with a note and no celebration', quietly(screen, 'Impatient change'));
 	await answer();
 	screen = await ws.screen();
 	check('again: the check coming back afterwards asks nothing', !screen.includes(ASKED) && !screen.includes(CHECKING));
 	same('again: and settles nothing more', settled, ['t6']);
+	ws.stop();
+}
+{
+	// Holding ⌘S down is one press: its repeats neither settle the thread nor
+	// end the check, and letting go does nothing. Pressing it again settles.
+	const {backend, settled, checked} = fakeBackend([thread('t9', 'Held change', 1)], {t9: {finished: false, why: OPEN}});
+	const ws = await start(backend);
+	await ws.press('opt+1', 'opt+s', 'held opt+s', 'held opt+s', 'held opt+s', 'let go of opt+s');
+	let screen = await ws.screen();
+	same('held: holding opt+s down settles nothing', settled, []);
+	check('held: and the check carries on', screen.includes(CHECKING) && checked.length === 1);
+	await ws.press('opt+s', 'let go of opt+s');
+	screen = await ws.screen();
+	same('held: letting go and pressing it again settles it', settled, ['t9']);
+	check('held: at once, with a note and no celebration', quietly(screen, 'Held change'));
 	ws.stop();
 }
 {
@@ -420,7 +453,7 @@ const sparked = (screen: string) => {
 	await ws.press('opt+s');
 	screen = await ws.screen();
 	same('asked: opt+s on the question settles it', settled, ['t7']);
-	check('asked: with a celebration', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Asked change"'));
+	check('asked: at once, with a note and no celebration', quietly(screen, 'Asked change'));
 	ws.stop();
 }
 {
@@ -432,7 +465,7 @@ const sparked = (screen: string) => {
 	const screen = await ws.screen();
 	same('force: /force-settle settles without a check', settled, ['t8']);
 	same('force: and checks nothing', checked, []);
-	check('force: with a celebration', sparked(screen) && bottom(screen).includes('Settled "Forced change"'));
+	check('force: at once, with a note and no celebration', quietly(screen, 'Forced change'));
 	ws.stop();
 }
 {
@@ -492,7 +525,8 @@ const sparked = (screen: string) => {
 	const screen = await ws.screen();
 	same('search: a second opt+s settles the highlighted thread without waiting', settled, ['a']);
 	same('search: after one check', checked, ['a']);
-	check('search: under the search screen', sparked(screen) && screen.includes('Settled "First thread"') && screen.includes('Type to search'));
+	// Search covers the line the note is drawn on.
+	check('search: with no celebration, and Search stays open', !screen.includes('✓ Settled') && !sparked(screen) && !screen.includes(CHECKING) && !screen.includes(SETTLING) && screen.includes('Type to search'));
 	ws.stop();
 }
 {

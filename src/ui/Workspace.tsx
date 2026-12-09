@@ -467,10 +467,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		flowRun.current++;
 		setSettleFlow(null);
 	};
-	// Sends the settle, and on success plays a celebration. It is a run of its
-	// own, so a check still out when it starts (⌘S pressed again while the
-	// check runs, or /force-settle) changes nothing when it comes back. A
-	// settle T3 refuses ends the run and says why.
+	// Sends the settle of a thread the check found finished, or that you said
+	// to settle when asked, and on success plays a celebration. A settle T3
+	// refuses ends the run and says why.
 	const settleNow = (t: Thread) => {
 		const run = ++flowRun.current;
 		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
@@ -488,11 +487,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			},
 		);
 	};
+	// Settles without the check (⌘S again while it checks or asks, and
+	// /force-settle): the panel closes at once, a check still out is let go as
+	// Esc lets it go, and the thread is put away with a note and no
+	// celebration, the way unsettling brings one back.
+	const quickSettle = (t: Thread) => {
+		endSettle();
+		setBroughtOut(t.id);
+		showToast(copy.toasts.settled(t.title));
+		act(backend.settle(t.id));
+	};
 	// Settling checks first whether the thread's work is finished (see
 	// finished.ts), which takes a few seconds behind a modal panel. A finished
 	// thread is settled; any other is asked about, and so is one the check
 	// couldn't tell about, with what went wrong. ⌘S again, while it checks or
-	// asks, settles the thread there and then (see SettleCheckPanel).
+	// asks, settles the thread there and then (quickSettle).
 	const toggleSettle = (t: Thread) => {
 		if (t.status === 'settled') {
 			showToast(copy.toasts.unsettled);
@@ -676,7 +685,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				return;
 			// Settles without checking whether the thread is finished.
 			case '/force-settle':
-				if (current && current.status !== 'settled') settleNow(current);
+				if (current && current.status !== 'settled') quickSettle(current);
 				return;
 			case '/unsettle':
 				if (current?.status === 'settled') toggleSettle(current);
@@ -1533,12 +1542,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			checked={settleFlow.checked}
 			why={settleFlow.why}
 			onSettle={() => settleNow(settleFlow.thread)}
+			onQuickSettle={() => quickSettle(settleFlow.thread)}
 			onClose={endSettle}
 		/>
 	) : settleFlow.phase === 'settled' ? (
 		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} celebration={settleFlow.celebration} onDone={endSettle} />
 	) : (
-		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onSettle={() => settleNow(settleFlow.thread)} onCancel={endSettle} />
+		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onQuickSettle={() => quickSettle(settleFlow.thread)} onCancel={endSettle} />
 	);
 	if (settlePanel) overlay = settlePanel;
 

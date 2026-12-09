@@ -9,7 +9,7 @@ import {isAbsolute, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {useMemo} from 'react';
 import {Box, Text, render, useApp, useInput, usePaste, useWindowSize, type Instance} from 'ink';
-import {KeyBusContext, createBus} from '../ui/keys.tsx';
+import {KITTY_KEYBOARD, KeyBusContext, createBus} from '../ui/keys.tsx';
 import {BackendContext} from '../ui/backend.tsx';
 import {Workspace} from '../ui/Workspace.tsx';
 import {createT3Backend} from '../t3/backend.ts';
@@ -197,7 +197,7 @@ const session: Session = {resume, release, leftover};
 process.stdout.write(ENABLE_MOUSE + ENABLE_FOCUS);
 process.on('exit', () => process.stdout.write(DISABLE_MOUSE + DISABLE_FOCUS));
 
-app = render(<App backend={backend} session={session} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin)});
+app = render(<App backend={backend} session={session} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin), kittyKeyboard: KITTY_KEYBOARD});
 // An error thrown while drawing ends the app through Ink, which has left the
 // alternate screen by the time this runs.
 app.waitUntilExit().then(() => (crashed ? report(crashed) : process.exit(exitCode)), report);

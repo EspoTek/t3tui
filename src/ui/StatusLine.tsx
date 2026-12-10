@@ -11,7 +11,8 @@ import {bar, pctColor} from './ui.tsx';
 
 // The statusline is your own ~/.claude/statusline.sh, fed the same JSON Claude
 // Code gives it: the model and effort, the folder, repo and worktree, the
-// session name, how full the context window is, and the usage windows. Only
+// session name, how full the context window is, and the usage windows. It also
+// gets the machine the thread works on, which Claude Code doesn't send. Only
 // the current thread's agent's usage goes in, as the script's 5h and 7d
 // windows (⌘U shows every agent); a window T3 doesn't report is left out, as
 // Claude Code leaves it out. The script's third line, the full-width colour
@@ -64,6 +65,9 @@ const scriptInput = (thread: Thread, title: string, context: ThreadDetail['conte
 		workspace: {
 			current_dir: thread.cwd,
 			repo: {name: thread.projectName},
+			// Not in Claude Code's JSON: the machine the thread works on, as T3
+			// names it, which the script shows instead of the machine it runs on.
+			machine: thread.machineName,
 			// The worktree of a thread on another machine isn't on this disk, so
 			// the script can't ask git; the branch comes from T3 instead.
 			...(local || !thread.branch ? {} : {git_branch: thread.branch}),

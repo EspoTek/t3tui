@@ -5,6 +5,7 @@ import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
 import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
+import {localModels} from './defaults.ts';
 import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
 import {CelebrationPlayer} from './celebrations/Player.tsx';
@@ -320,8 +321,12 @@ export const defaultModelOf = (s: Settings, models: ModelChoice[]): ModelChoice 
 const modelShown = (s: Settings, snapshot: Snapshot): {text: string; note: string | null} => {
 	const dm = s.defaultModel;
 	if (dm.kind === 'last') return {text: copy.settings.lastModel, note: null};
-	const m = defaultModelOf(s, snapshot.models);
-	return {text: m ? m.name : copy.settings.unknownModel(dm.model), note: dm.effort && copy.newThread.effort(dm.effort)};
+	const note = dm.effort && copy.newThread.effort(dm.effort);
+	// Until this machine has said which models it offers, the model is shown by its id, with no word on whether T3 offers it.
+	const models = localModels(snapshot);
+	if (!models) return {text: dm.model, note};
+	const m = defaultModelOf(s, models);
+	return {text: m ? m.name : copy.settings.unknownModel(dm.model), note};
 };
 
 export type SettingsRow = 'machine' | 'project' | 'model';

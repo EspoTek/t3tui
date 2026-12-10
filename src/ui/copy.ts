@@ -258,8 +258,13 @@ export const copy = {
 			unlinked: 'Your default machine isn’t linked to this one, so this thread starts where you worked last',
 			gone: (machine: string) => `Your default project has gone from ${machine}, so this thread starts where you worked last`,
 			failed: (machine: string, why: string) => `T3 couldn’t make No project on ${machine} (${why.replace(/\.$/, '')}), so this thread starts where you worked last`,
-			model: (model: string) => `T3 here doesn’t offer your default model (${model}), so this thread uses the model of the one you were in`,
+			model: (model: string, machine: string) => `T3 on ${machine} doesn’t offer your default model (${model}), so this thread uses the model of the one you were in`,
 		},
+		// A machine connected without having said yet which models it offers.
+		waitingModels: (machine: string) => `Waiting for ${machine} to say which models it offers…`,
+		noModelsYet: (machine: string) => `${machine} hasn’t said which models it offers yet, so try again in a moment`,
+		noModels: (machine: string) => `T3 on ${machine} offers no models to start a thread with`,
+		modelNotThere: (model: string, machine: string, instead: string) => `T3 on ${machine} doesn’t offer ${model}, so this thread uses ${instead}`,
 	},
 	// /settings: where new threads start, and the model they start with.
 	settings: {

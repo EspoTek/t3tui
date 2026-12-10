@@ -123,7 +123,7 @@ const thread: Thread = {
 	cwd: '/w',
 	pr: null,
 };
-const fakeBackend = (threads: Thread[]) => {
+const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 	const switched: string[] = [];
 	const snap: Snapshot = {
 		connection: {state: 'ready', detail: null},
@@ -133,9 +133,10 @@ const fakeBackend = (threads: Thread[]) => {
 		threads,
 		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
 		usage: [],
-		models: MODELS,
+		models: {m: MODELS},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
+		...more,
 	};
 	const known: Partial<Backend> = {
 		snapshot: () => snap,
@@ -157,7 +158,11 @@ const fakeBackend = (threads: Thread[]) => {
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const keyOf: Record<string, [string, Key]> = {
 	enter: ['', {...noKey, return: true}],
+	esc: ['', {...noKey, escape: true}],
+	down: ['', {...noKey, downArrow: true}],
 	'opt+1': ['1', {...noKey, meta: true}],
+	'opt+e': ['e', {...noKey, meta: true}],
+	'opt+m': ['m', {...noKey, meta: true}],
 };
 const W = 110;
 const H = 40;
@@ -252,6 +257,73 @@ const start = async (backend: Backend) => {
 	check('draft: which now shows Fable', (await target()).includes('Claude Fable 5.2 · low effort'));
 	await ws.enter('/effort xhigh');
 	check('draft: and /effort xhigh sets its effort', (await target()).includes('Claude Fable 5.2 · xhigh effort'));
+	ws.stop();
+}
+
+// ---- 3. a thread on another machine: the models T3 offers there -------------------
+
+// The Studio has Codex and Claude Code but no Antigravity, which this machine
+// has; the Air is connected but hasn't sent its config yet.
+const STUDIO_MODELS = MODELS.filter(x => x.provider !== 'agy');
+const elsewhere: Partial<Snapshot> = {
+	machines: [
+		{id: 'm', environmentId: 'env-m', name: 'Mac', local: true, online: true, connecting: false, listed: true},
+		{id: 's', environmentId: 'env-s', name: 'Studio', local: false, online: true, connecting: false, listed: true},
+		{id: 'a', environmentId: 'env-a', name: 'Air', local: false, online: true, connecting: false, listed: false},
+	],
+	projects: [
+		{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false},
+		{id: 'ps', machineId: 's', machineName: 'Studio', name: 'studio-proj', path: '~/s', root: '/s', repo: null, lastUsedAt: Date.now() - 1000, scratch: false},
+		{id: 'pa', machineId: 'a', machineName: 'Air', name: 'air-proj', path: '~/a', root: '/a', repo: null, lastUsedAt: Date.now() - 2000, scratch: false},
+	],
+	models: {m: MODELS, s: STUDIO_MODELS},
+	repos: {m: {state: 'done', repos: []}, s: {state: 'done', repos: []}, a: {state: 'done', repos: []}},
+};
+const onStudio: Thread = {...thread, id: 't2', machineId: 's', machineName: 'Studio', projectId: 'ps', projectName: 'studio-proj'};
+const onAir: Thread = {...thread, id: 't3', machineId: 'a', machineName: 'Air', projectId: 'pa', projectName: 'air-proj'};
+{
+	const {backend, switched} = fakeBackend([onStudio], elsewhere);
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.press('opt+m');
+	let screen = await ws.screen();
+	check('studio: the model dialog lists the Studio’s models', screen.includes('GPT-6.2-Sol') && screen.includes('Claude Fable 5.2'));
+	check('studio: and not this machine’s Antigravity ones', !screen.includes('Gemini 4 Neon') && !screen.includes('Gemini 4 Carbon'));
+	await ws.press('esc');
+	await ws.enter('/model sol');
+	same('studio: /model sol switches it to the Studio’s Sol', switched, ['t2 codex/gpt-6.2-sol max']);
+	await ws.enter('/model neon');
+	screen = await ws.screen();
+	same('studio: /model neon, which only this machine has, switches nothing', switched.length, 1);
+	check('studio: and says no model matches', screen.includes('No model T3 offers matches “neon”'));
+	ws.stop();
+}
+{
+	const {backend, switched} = fakeBackend([onAir], elsewhere);
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.press('opt+m');
+	let screen = await ws.screen();
+	check('air: with no models from the Air yet, the dialog doesn’t open and says why', !screen.includes('GPT-6.2-Sol') && screen.includes('Air hasn’t said which models it offers yet'));
+	await ws.enter('/model sol');
+	screen = await ws.screen();
+	same('air: /model sol switches nothing', switched, []);
+	check('air: and says why', screen.includes('Air hasn’t said which models it offers yet'));
+	ws.stop();
+}
+{
+	// A draft on this machine with Gemini 4 Neon, moved to the Studio.
+	const {backend} = fakeBackend([], elsewhere);
+	const ws = await start(backend);
+	await ws.enter('/model neon');
+	const line = async (where: string) => (await ws.screen()).split('\n').find(l => l.includes(where)) ?? '';
+	check('move draft: starts on this machine with Neon', (await line('proj on Mac')).includes('Gemini 4 Neon'));
+	await ws.press('opt+e', 'down', 'enter');
+	// No project, New project…, Import from GitHub…, then studio-proj.
+	await ws.press('down', 'down', 'down', 'enter');
+	const screen = await ws.screen();
+	check('move draft: on the Studio, which has no Neon, it takes the Studio’s first model', (await line('studio-proj on Studio')).includes('GPT-6.2-Sol'));
+	check('move draft: and says why', screen.includes('T3 on Studio doesn’t offer Gemini 4 Neon, so this thread uses GPT-6.2-Sol'));
 	ws.stop();
 }
 

@@ -274,7 +274,9 @@ export type Snapshot = {
 	threads: Thread[];
 	details: Record<string, ThreadDetail>;
 	usage: Usage;
-	models: ModelOffer[];
+	// The models each machine's T3 offers, by machine id. A machine is missing
+	// until its config has arrived.
+	models: Readonly<Record<string, ModelOffer[]>>;
 	// Tools' whole outputs read so far, by outputKey.
 	outputs: ReadonlyMap<string, ToolOutput>;
 	// Each machine's ~/git repos that aren't T3 projects, by machine id. A

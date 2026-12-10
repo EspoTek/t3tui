@@ -68,6 +68,19 @@ export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread 
 
 export type ModelPick = {model: ModelChoice; effort: string | null};
 
+// The models T3 on a machine offers, which are the ones a thread there can
+// use. Null until that machine's config has arrived, as nothing is known
+// about its models before then.
+export const modelsOn = (snap: Snapshot, machineId: string): ModelOffer[] | null => snap.models[machineId] ?? null;
+
+// The models T3 on this machine offers, which /settings lists for the
+// default model.
+export const localModels = (snap: Snapshot): ModelOffer[] | null => {
+	const local = snap.machines.find(m => m.local);
+	if (!local) throw new Error('This machine is missing from the snapshot’s machines');
+	return modelsOn(snap, local.id);
+};
+
 // The model and effort of the thread you were in, or with none (or a model T3
 // no longer offers), T3's first model. Null when T3 offers no models.
 export const modelOf = (models: ModelOffer[], from: Thread | null): ModelPick | null => {

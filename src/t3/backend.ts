@@ -1310,8 +1310,10 @@ export const createT3Backend = (): Backend => {
 
 	// ---- view model ----
 
-	const models = (): ModelOffer[] =>
-		(local.config?.providers ?? [])
+	// The models a machine's T3 offers, which differ from machine to machine
+	// (an agent installed or signed in on one only).
+	const modelsOf = (config: ServerConfig): ModelOffer[] =>
+		config.providers
 			.filter(p => p.enabled !== false && (p.models ?? []).length && DRIVERS.has(p.driver))
 			.flatMap(p =>
 				(p.models ?? [])
@@ -1673,7 +1675,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: models(), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----

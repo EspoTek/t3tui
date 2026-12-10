@@ -50,6 +50,8 @@ const MINI = machine('local', 'mini', {local: true});
 const PROJECTS = [project('t3tui', 'local', 'mini', 300), project('notes', 'env-omarchy', 'omarchy', 200), project('scratch-o', 'env-omarchy', 'omarchy', 50, true)];
 const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []};
 const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: []};
+// The models of each machine whose config has arrived, which a listed machine's has.
+const modelsOf = (omarchy: Partial<Machine>) => ({local: [MODEL, OPUS55], ...(omarchy.listed === false ? {} : {'env-omarchy': [MODEL, OPUS55]})});
 
 // A backend whose snapshot a test can change, as T3's connections would.
 const fakeBackend = (omarchy: Partial<Machine>) => {
@@ -62,7 +64,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		threads: [],
 		details: {},
 		usage: [],
-		models: [MODEL, OPUS55],
+		models: modelsOf(omarchy),
 		outputs: new Map(),
 		repos: {},
 	};
@@ -78,7 +80,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 	// omarchy's connection moving on: connected with its projects, or failed.
 	const omarchyNow = (state: Partial<Machine>) =>
 		acted(() => {
-			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
+			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], models: modelsOf(state), projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
 			listener();
 		});
 	return {backend, omarchyNow};
@@ -182,7 +184,7 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	const ws = await start(fakeBackend({}).backend);
 	const screen = await ws.screen();
 	check('start: a default model T3 doesn’t offer starts with T3’s first model', screen.includes(ON_OMARCHY) && !screen.includes('Opus 5.5'));
-	check('start: and says why', screen.includes('T3 here doesn’t offer your default model (claude-opus-9 high)'));
+	check('start: and says why', screen.includes('T3 on omarchy doesn’t offer your default model (claude-opus-9 high)'));
 	ws.stop();
 }
 {

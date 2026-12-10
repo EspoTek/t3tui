@@ -1,7 +1,8 @@
-// The default machine and project, end to end in the real Workspace against a
-// fake backend: the new-thread screen t3tui opens on with each setting (the
-// default machine connected, still connecting, never connecting, no settings
-// file), and /settings driven by its keys, read from what it writes. Each step
+// The default machine, project and model, end to end in the real Workspace
+// against a fake backend: the new-thread screen t3tui opens on with each
+// setting (the default machine connected, still connecting, never connecting,
+// no settings file; the default model offered or not), and /settings driven
+// by its keys, read from what it writes. Each step
 // waits for what it changed (acted.mts, until.mts), never a sleep.
 //   npx tsx tests/settings-test.tsx
 import {PassThrough} from 'node:stream';
@@ -48,6 +49,7 @@ const project = (id: string, machineId: string, machineName: string, lastUsedAt:
 const MINI = machine('local', 'mini', {local: true});
 const PROJECTS = [project('t3tui', 'local', 'mini', 300), project('notes', 'env-omarchy', 'omarchy', 200), project('scratch-o', 'env-omarchy', 'omarchy', 50, true)];
 const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []};
+const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: []};
 
 // A backend whose snapshot a test can change, as T3's connections would.
 const fakeBackend = (omarchy: Partial<Machine>) => {
@@ -60,7 +62,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		threads: [],
 		details: {},
 		usage: [],
-		models: [MODEL],
+		models: [MODEL, OPUS55],
 		outputs: new Map(),
 		repos: {},
 	};
@@ -84,7 +86,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
-const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})]};
+const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})], right: ['', K({rightArrow: true})]};
 const W = 110;
 const H = 40;
 // Renders the workspace and returns a way to press keys and read the screen.
@@ -137,6 +139,7 @@ const start = async (backend: Backend) => {
 };
 const ON_OMARCHY = 'No project (scratch folder) on omarchy';
 const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
+const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'};
 
 // ---- the screen t3tui opens on ---------------------------------------------------
 
@@ -168,6 +171,21 @@ const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
 	ws.stop();
 }
 {
+	setFile({...OURS, defaultModel: OPUS_HIGH});
+	const ws = await start(fakeBackend({}).backend);
+	const screen = await ws.screen();
+	check('start: with Opus 5.5 high as the default, the thread starts with it', screen.includes(ON_OMARCHY) && /Opus 5\.5 · high effort/.test(screen));
+	ws.stop();
+}
+{
+	setFile({...OURS, defaultModel: {...OPUS_HIGH, model: 'claude-opus-9'}});
+	const ws = await start(fakeBackend({}).backend);
+	const screen = await ws.screen();
+	check('start: a default model T3 doesn’t offer starts with T3’s first model', screen.includes(ON_OMARCHY) && !screen.includes('Opus 5.5'));
+	check('start: and says why', screen.includes('T3 here doesn’t offer your default model (claude-opus-9 high)'));
+	ws.stop();
+}
+{
 	setFile(null);
 	const ws = await start(fakeBackend({}).backend);
 	check('start: with no settings file, where you worked last, as before', (await ws.screen()).includes('t3tui on mini'));
@@ -187,17 +205,17 @@ const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
 	screen = await ws.screen();
 	check('machines: the last used one, then each machine, this one first', /Last used machine[\s\S]*mini[\s\S]*omarchy/.test(screen));
 	await ws.press('up', 'up', 'enter');
-	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none'}), {defaultMachine: 'last', defaultProject: 'none'});
+	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none', defaultModel: 'last'}), {defaultMachine: 'last', defaultProject: 'none', defaultModel: 'last'});
 	screen = await ws.screenWhen(s => /Default machine\s+Last used machine/.test(s));
 	check('panel: back on it, showing the change', /Default machine\s+Last used machine/.test(screen));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
 	check('projects: with no default machine, only the two that need none', screen.includes('Last opened project') && screen.includes('Choose a default machine to make one of its projects the default') && !screen.includes('notes'));
 	await ws.press('up', 'enter');
-	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last'}), {defaultMachine: 'last', defaultProject: 'last'});
+	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'last', defaultProject: 'last', defaultModel: 'last'});
 	await ws.screenWhen(s => /Default project\s+Last opened project/.test(s));
 	await ws.press('up', 'enter', 'down', 'down', 'enter');
-	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last'}), {defaultMachine: 'env-omarchy', defaultProject: 'last'});
+	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModel: 'last'});
 	await ws.screenWhen(s => /Default machine\s+omarchy/.test(s));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
@@ -205,10 +223,26 @@ const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
 	const list = screen.slice(screen.indexOf('Choose the project new threads start in on omarchy.'), screen.indexOf('Type to filter'));
 	check('projects: omarchy’s own projects are listed, and no other machine’s', list.includes('notes') && !list.includes('t3tui'), list);
 	await ws.press('notes', 'enter');
-	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes'}), {defaultMachine: 'env-omarchy', defaultProject: 'notes'});
+	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModel: 'last'}), {defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModel: 'last'});
 	await ws.screenWhen(s => /Default project\s+notes/.test(s));
 	await ws.press('up', 'enter', 'up', 'enter');
-	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last'}), {defaultMachine: 'env-mini', defaultProject: 'last'});
+	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'});
+	screen = await ws.screenWhen(s => /Default machine\s+mini/.test(s));
+	check('panel: the default model is the last used one to begin with', /Default model\s+Last used model/.test(screen));
+	await ws.press('down', 'down', 'enter');
+	screen = await ws.screen();
+	check('models: the last used one, then T3’s models', /Last used model ✔?\s+the model and effort of the thread you were in[\s\S]*Opus[\s\S]*Opus 5\.5/.test(screen) && screen.includes('Choose the model and effort new threads start with.'));
+	await ws.press('down', 'down', 'right', 'right');
+	check('models: ←/→ sets the effort', (await ws.screen()).includes('High effort'));
+	await ws.press('enter');
+	same('models: Opus 5.5 at high effort is saved by its T3 instance and slug', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: OPUS_HIGH}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: OPUS_HIGH});
+	screen = await ws.screenWhen(s => /Default model\s+Opus 5\.5 · high effort/.test(s));
+	check('panel: back on it, showing the model and effort', /Default model\s+Opus 5\.5 · high effort/.test(screen));
+	await ws.press('enter');
+	check('models: the default is ticked, with its effort', /Opus 5\.5 ✔/.test(await ws.screen()) && lastFrame.includes('High effort'));
+	await ws.press('up', 'up', 'enter');
+	same('models: "Last used model" is saved', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'});
+	await ws.screenWhen(s => /Default model\s+Last used model/.test(s));
 	await ws.press('esc');
 	screen = await ws.screen();
 	check('panel: Esc closes it', !screen.includes('Default machine'));

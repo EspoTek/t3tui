@@ -1,9 +1,10 @@
 import type {Settings} from '../app/settings.ts';
-import type {Machine, Project, Snapshot, Thread} from './model.ts';
+import type {Machine, ModelChoice, ModelOffer, Project, Snapshot, Thread} from './model.ts';
 
 // Where a new thread starts, from the settings (see settings.ts): on the
 // default machine, or the one you used last, in the default project, No
-// project, or the project you opened last.
+// project, or the project you opened last; and the model and effort it
+// starts with, the default ones or those of the thread you were in.
 
 export type Start =
 	| {kind: 'project'; project: Project}
@@ -61,4 +62,25 @@ export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread 
 	}
 	const project = snap.projects.find(p => p.id === defaultProject.projectId && p.machineId === machine.id);
 	return project ? {start: {kind: 'project', project}, missed: null} : {start: whereYouWorked(snap, from), missed: {kind: 'gone', machine: machine.name}};
+};
+
+// ---- the model ------------------------------------------------------------------
+
+export type ModelPick = {model: ModelChoice; effort: string | null};
+
+// The model and effort of the thread you were in, or with none (or a model T3
+// no longer offers), T3's first model. Null when T3 offers no models.
+export const modelOf = (models: ModelOffer[], from: Thread | null): ModelPick | null => {
+	const model = (from && models.find(m => m.name === from.model && m.provider === from.provider)) ?? models[0];
+	return model ? {model, effort: from?.effort ?? null} : null;
+};
+
+export const newThreadModel = (settings: Settings, models: ModelOffer[], from: Thread | null): {pick: ModelPick | null; missed: {model: string} | null} => {
+	const dm = settings.defaultModel;
+	if (dm.kind === 'last') return {pick: modelOf(models, from), missed: null};
+	const model = models.find(m => m.providerInstanceId === dm.instanceId && m.id === dm.model);
+	// A default effort the model no longer has is missed as the model is,
+	// rather than swapped for another level without a word.
+	if (model && (dm.effort === null || model.efforts.includes(dm.effort))) return {pick: {model, effort: dm.effort}, missed: null};
+	return {pick: modelOf(models, from), missed: {model: [model?.name ?? dm.model, dm.effort].filter(Boolean).join(' ')}};
 };

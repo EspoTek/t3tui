@@ -2,14 +2,16 @@
 // and refused when it is wrong, and newThreadStart's answer for every state
 // the default machine can be in (connected, still connecting, not connected,
 // not linked here) and every default project (the last opened one, No
-// project, a named one, one that has gone).
+// project, a named one, one that has gone), and newThreadModel's model and
+// effort for each default model (the thread's own, one T3 offers, one it
+// doesn't, an effort the model no longer has).
 //   npx tsx tests/defaults-test.mts
 import {existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {SettingsError, UNSET, parseSettings, readSettings, settingsText, writeSettings, type Settings} from '../src/app/settings.ts';
-import {newThreadStart} from '../src/ui/defaults.ts';
-import type {Machine, Project, Snapshot, Thread} from '../src/ui/model.ts';
+import {newThreadModel, newThreadStart} from '../src/ui/defaults.ts';
+import type {Machine, ModelOffer, Project, Snapshot, Thread} from '../src/ui/model.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -30,24 +32,33 @@ const throws = (name: string, fn: () => unknown, says: string) => {
 
 const F = '/x/settings.json';
 same('parse: last and last', parseSettings('{"defaultMachine": "last", "defaultProject": "last"}', F), UNSET);
-same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}});
-same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}});
+same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}});
+same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultModel: {kind: 'last'}});
+const LL = '"defaultMachine": "last", "defaultProject": "last"';
+same('parse: the last used model', parseSettings(`{${LL}, "defaultModel": "last"}`, F), UNSET);
+same('parse: a model and its effort', parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}}`, F).defaultModel, {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'});
+same('parse: a model with no effort levels', parseSettings(`{${LL}, "defaultModel": {"instanceId": "antigravity", "model": "gemini-4-neon", "effort": null}}`, F).defaultModel, {kind: 'model', instanceId: 'antigravity', model: 'gemini-4-neon', effort: null});
+throws('parse: a model named by a string', () => parseSettings(`{${LL}, "defaultModel": "opus"}`, F), 'needs defaultModel as "last" or');
+throws('parse: a model without its effort', () => parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5"}}`, F), 'needs defaultModel as "last" or');
+throws('parse: a model with something more', () => parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high", "mode": "auto"}}`, F), 'needs defaultModel as "last" or');
+throws('parse: a model with an empty slug', () => parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "", "effort": "high"}}`, F), 'defaultModel.model');
+throws('parse: an empty effort', () => parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": ""}}`, F), 'defaultModel.effort');
 throws('parse: not JSON', () => parseSettings('{defaultMachine: last', F), `${F} isn't valid JSON`);
 throws('parse: not an object', () => parseSettings('["last"]', F), 'should hold a JSON object');
 throws('parse: a setting missing', () => parseSettings('{"defaultMachine": "last"}', F), 'needs defaultProject');
 throws('parse: an empty setting', () => parseSettings('{"defaultMachine": "", "defaultProject": "last"}', F), 'needs defaultMachine');
-throws('parse: a setting t3tui doesn’t know', () => parseSettings('{"defaultMachine": "last", "defaultProject": "last", "defaultModel": "x"}', F), 'defaultModel');
+throws('parse: a setting t3tui doesn’t know', () => parseSettings('{"defaultMachine": "last", "defaultProject": "last", "defaultMode": "x"}', F), 'defaultMode');
 throws('parse: a project without its machine', () => parseSettings('{"defaultMachine": "last", "defaultProject": "p-t3tui"}', F), 'has to name its machine');
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-settings-'));
 const file = join(dir, 'sub', 'settings.json');
 same('read: no file is last and last', readSettings(file), UNSET);
-const ours: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}};
+const ours: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}};
 await writeSettings(ours, file);
 same('write: read back as written', readSettings(file), ours);
-same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none'});
+same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none', defaultModel: {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}});
 same('write: leaves nothing else in the folder', readdirSync(join(dir, 'sub')), ['settings.json']);
-for (const s of [UNSET, ours, {defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}} as Settings]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
+for (const s of [UNSET, ours, {defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}, defaultModel: {kind: 'model', instanceId: 'i', model: 'm', effort: null}} as Settings]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
 writeFileSync(file, '{"defaultMachine": "last"}');
 throws('read: a broken file is refused, naming it', () => readSettings(file), file);
 rmSync(dir, {recursive: true});
@@ -66,7 +77,7 @@ const mini = machine('local', 'mini', {local: true});
 const omarchy = machine('env-omarchy', 'omarchy');
 const projects = [project('t3tui', 'local', 300), project('shop', 'local', 100), project('notes', 'env-omarchy', 200), project('scratch-o', 'env-omarchy', 50, true)];
 const inT3tui = thread('a', 'local', 't3tui', 1000);
-const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}};
+const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}};
 const at = (s: Settings, snap: Snapshot, from: Thread | null, canWait = false) => {
 	const {start, missed} = newThreadStart(s, snap, from, canWait);
 	return {start: start.kind === 'project' ? `project ${start.project.id}` : start.kind === 'scratch' ? `make No project on ${start.machine.name}` : start.kind === 'wait' ? `wait for ${start.machine}` : 'nothing', missed};
@@ -76,8 +87,8 @@ const snap = snapshot([mini, omarchy], projects);
 same('last/last: the project of the thread you were in, as before', at(UNSET, snap, inT3tui), {start: 'project t3tui', missed: null});
 same('last/last: with no thread, the project used last', at(UNSET, snap, null), {start: 'project t3tui', missed: null});
 same('last/last: nothing when T3 has no projects', at(UNSET, snapshot([mini], []), null), {start: 'nothing', missed: null});
-same('last/none: No project on the machine of the thread you were in', at({defaultMachine: {kind: 'last'}, defaultProject: {kind: 'none'}}, snap, thread('b', 'env-omarchy', 'notes', 1)), {start: 'project scratch-o', missed: null});
-same('last/none: made on this machine when it has none yet', at({defaultMachine: {kind: 'last'}, defaultProject: {kind: 'none'}}, snap, inT3tui), {start: 'make No project on mini', missed: null});
+same('last/none: No project on the machine of the thread you were in', at({...UNSET, defaultProject: {kind: 'none'}}, snap, thread('b', 'env-omarchy', 'notes', 1)), {start: 'project scratch-o', missed: null});
+same('last/none: made on this machine when it has none yet', at({...UNSET, defaultProject: {kind: 'none'}}, snap, inT3tui), {start: 'make No project on mini', missed: null});
 
 same('omarchy/none: its No project, whatever thread you were in', at(onOmarchy, snap, inT3tui), {start: 'project scratch-o', missed: null});
 same('omarchy/none: made there when it has none yet', at(onOmarchy, snapshot([mini, omarchy], projects.filter(p => !p.scratch)), inT3tui), {start: 'make No project on omarchy', missed: null});
@@ -99,6 +110,26 @@ const arriving = snapshot([mini, machine('env-omarchy', 'omarchy', {listed: fals
 same('connected, its projects on the way: waited for at start-up', at(onOmarchy, arriving, null, true), {start: 'wait for omarchy', missed: null});
 same('before T3 has listed the machines: waited for at start-up', at(onOmarchy, snapshot([mini], projects, false), null, true), {start: 'wait for null', missed: null});
 same('not linked to this machine: where you worked, saying so', at(onOmarchy, snapshot([mini], projects), inT3tui, true), {start: 'project t3tui', missed: {kind: 'unlinked'}});
-same('the default is this machine itself', at({defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'shop'}}, snap, thread('b', 'env-omarchy', 'notes', 1)), {start: 'project shop', missed: null});
+same('the default is this machine itself', at({...UNSET, defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'shop'}}, snap, thread('b', 'env-omarchy', 'notes', 1)), {start: 'project shop', missed: null});
+
+// ---- the model it starts with -----------------------------------------------------
+
+const offer = (providerInstanceId: string, id: string, name: string, efforts: string[]): ModelOffer => ({provider: providerInstanceId === 'codex' ? 'codex' : 'claude', providerInstanceId, id, name, efforts, effortOption: efforts.length ? 'effort' : null, aliases: []});
+const MODELS = [offer('claudeAgent', 'claude-fable-5-2', 'Fable 5.2', ['low', 'medium', 'high', 'max']), offer('claudeAgent', 'claude-opus-5-5', 'Opus 5.5', ['low', 'medium', 'high', 'xhigh', 'max']), offer('codex', 'gpt-6.1-sol', 'Sol 6.1', ['low', 'high', 'ultra'])];
+const inSol = {...thread('s', 'local', 't3tui', 1), provider: 'codex', model: 'Sol 6.1', effort: 'ultra'} as Thread;
+const opusHigh: Settings = {...UNSET, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}};
+const picked = (s: Settings, from: Thread | null, models = MODELS) => {
+	const {pick, missed} = newThreadModel(s, models, from);
+	return {pick: pick && `${pick.model.name} ${pick.effort}`, missed};
+};
+same('last: the model and effort of the thread you were in, as before', picked(UNSET, inSol), {pick: 'Sol 6.1 ultra', missed: null});
+same('last: with no thread, T3’s first model', picked(UNSET, null), {pick: 'Fable 5.2 null', missed: null});
+same('last: none when T3 offers no models', picked(UNSET, null, []), {pick: null, missed: null});
+same('opus high: whatever thread you were in', picked(opusHigh, inSol), {pick: 'Opus 5.5 high', missed: null});
+same('opus high: with no thread', picked(opusHigh, null), {pick: 'Opus 5.5 high', missed: null});
+same('a model T3 here doesn’t offer: the thread’s, saying why', picked(opusHigh, inSol, MODELS.filter(m => m.id !== 'claude-opus-5-5')), {pick: 'Sol 6.1 ultra', missed: {model: 'claude-opus-5-5 high'}});
+same('the same slug from another agent is not taken', picked({...UNSET, defaultModel: {kind: 'model', instanceId: 'antigravity', model: 'claude-opus-5-5', effort: 'high'}}, inSol), {pick: 'Sol 6.1 ultra', missed: {model: 'claude-opus-5-5 high'}});
+same('an effort the model no longer has: the thread’s, saying why', picked({...UNSET, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'ultra'}}, inSol), {pick: 'Sol 6.1 ultra', missed: {model: 'Opus 5.5 ultra'}});
+same('no effort: the model, with the agent’s own effort', picked({...UNSET, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: null}}, inSol), {pick: 'Opus 5.5 null', missed: null});
 
 process.exit(failures ? 1 : 0);

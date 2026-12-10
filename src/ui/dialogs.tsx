@@ -212,8 +212,9 @@ export const MachineDialog = ({size, snapshot, current, onPick, onClose}: {size:
 
 // ---------------------------------------------------------------- settings
 
-// /settings: the machine and project new threads start on (see settings.ts),
-// each changed with a list of its own, which goes back to the panel.
+// /settings: the machine and project new threads start on and the model they
+// start with (see settings.ts), each changed with a list of its own, which
+// goes back to the panel.
 
 // The default machine among those t3tui knows, when the setting names one.
 export const defaultMachineOf = (s: Settings, snapshot: Snapshot): Machine | null => {
@@ -237,16 +238,32 @@ const projectShown = (s: Settings, snapshot: Snapshot): {text: string; note: str
 	return {text: m ? copy.settings.unknownProject(m.name, m.online && m.listed) : copy.settings.unlinkedProject, note: null};
 };
 
-export const SettingsDialog = ({size, snapshot, settings, file, row, onEdit, onClose}: {size: Size; snapshot: Snapshot; settings: Settings; file: string; row: number; onEdit: (which: 'machine' | 'project') => void; onClose: () => void}) => {
+// The default model among those T3 offers, when the setting names one.
+export const defaultModelOf = (s: Settings, models: ModelChoice[]): ModelChoice | null => {
+	const dm = s.defaultModel;
+	return dm.kind === 'model' ? (models.find(m => m.providerInstanceId === dm.instanceId && m.id === dm.model) ?? null) : null;
+};
+const modelShown = (s: Settings, snapshot: Snapshot): {text: string; note: string | null} => {
+	const dm = s.defaultModel;
+	if (dm.kind === 'last') return {text: copy.settings.lastModel, note: null};
+	const m = defaultModelOf(s, snapshot.models);
+	return {text: m ? m.name : copy.settings.unknownModel(dm.model), note: dm.effort && copy.newThread.effort(dm.effort)};
+};
+
+export type SettingsRow = 'machine' | 'project' | 'model';
+export const SETTINGS_ROWS: SettingsRow[] = ['machine', 'project', 'model'];
+
+export const SettingsDialog = ({size, snapshot, settings, file, row, onEdit, onClose}: {size: Size; snapshot: Snapshot; settings: Settings; file: string; row: number; onEdit: (which: SettingsRow) => void; onClose: () => void}) => {
 	const [sel, setSel] = useState(row);
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
-		if (key.return) return onEdit(sel === 0 ? 'machine' : 'project');
-		setSel(moveSel(input, key, sel, 2, true));
+		if (key.return) return onEdit(SETTINGS_ROWS[sel]!);
+		setSel(moveSel(input, key, sel, SETTINGS_ROWS.length, true));
 	}, DIALOG);
 	const rows = [
 		{label: copy.settings.machine, ...machineShown(settings, snapshot)},
 		{label: copy.settings.project, ...projectShown(settings, snapshot)},
+		{label: copy.settings.model, ...modelShown(settings, snapshot)},
 	];
 	const labelWidth = Math.max(...rows.map(r => r.label.length)) + 3;
 	return (
@@ -521,6 +538,8 @@ export const effortFor = (levels: string[], picked: PickedEffort): string | null
 // Claude Code's /model list, numbered, with the current model ticked and the
 // effort adjusted with ←/→ underneath. Models are grouped by service, and each
 // service's heading carries its usage, so you can see the headroom first.
+// /settings' default model adds `last` above them (the thread's own model),
+// which is at index -1, and has a title and footer of its own.
 export const ModelDialog = ({
 	size,
 	models,
@@ -529,16 +548,29 @@ export const ModelDialog = ({
 	currentEffort,
 	onPick,
 	onClose,
+	last = null,
+	title = copy.model.title,
+	subtitle = copy.model.subtitle,
+	footer = copy.model.footer,
 }: {
 	size: Size;
 	models: ModelChoice[];
 	usage: Usage;
-	currentModel: string;
+	// The current model's name, or null for `last`.
+	currentModel: string | null;
 	currentEffort: string | null;
 	onPick: (m: ModelChoice, effort: string | null) => void;
 	onClose: () => void;
+	last?: {label: string; hint: string; onPick: () => void} | null;
+	title?: string;
+	subtitle?: string;
+	footer?: string;
 }) => {
-	const [sel, setSel] = useState(() => Math.max(0, models.findIndex(m => m.name === currentModel)));
+	const first = last ? -1 : 0;
+	const [sel, setSel] = useState(() => {
+		const i = models.findIndex(m => m.name === currentModel);
+		return i < 0 ? first : i;
+	});
 	const [picked, setPicked] = useState((): PickedEffort => {
 		const index = models[sel]?.efforts.indexOf(currentEffort ?? '') ?? -1;
 		return index < 0 ? {level: null, index: 0} : {level: currentEffort, index};
@@ -547,17 +579,18 @@ export const ModelDialog = ({
 	const effort = m ? effortFor(m.efforts, picked) : null;
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
+		if (key.return && sel === -1 && last) return last.onPick();
 		if (key.return && m) return onPick(m, effort);
 		if (/^[1-9]$/.test(input) && models[Number(input) - 1]) return setSel(Number(input) - 1);
 		if ((key.leftArrow || key.rightArrow) && m?.efforts.length) {
 			const index = Math.max(0, Math.min(m.efforts.length - 1, m.efforts.indexOf(effort!) + (key.rightArrow ? 1 : -1)));
 			return setPicked({level: m.efforts[index]!, index});
 		}
-		setSel(moveSel(input, key, sel, models.length, true));
+		setSel(moveSel(input, key, sel - first, models.length - first, true) + first);
 	}, DIALOG);
 
-	type Row = {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number};
-	const rows: Row[] = [];
+	type Row = {kind: 'last'; key: string} | {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number};
+	const rows: Row[] = last ? [{kind: 'last', key: 'last'}] : [];
 	models.forEach((x, i) => {
 		if (i === 0 || models[i - 1]!.providerInstanceId !== x.providerInstanceId) {
 			const u = usage.find(u => u.provider === x.provider);
@@ -565,14 +598,16 @@ export const ModelDialog = ({
 		}
 		rows.push({kind: 'model', key: `${x.providerInstanceId}/${x.id}`, index: i});
 	});
-	const selRow = rows.findIndex(r => r.kind === 'model' && r.index === sel);
-	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(copy.model.subtitle, size.width) - 2));
+	const selRow = sel === -1 ? 0 : rows.findIndex(r => r.kind === 'model' && r.index === sel);
+	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(subtitle, size.width) - 2));
 	const view = windowAround(rows, selRow, visible);
 	const labelWidth = Math.min(32, Math.max(...models.map(x => x.name.length)) + 4);
 	return (
-		<Dialog width={size.width} title={copy.model.title} subtitle={copy.model.subtitle} footer={copy.model.footer}>
+		<Dialog width={size.width} title={title} subtitle={subtitle} footer={footer}>
 			{view.items.map(r =>
-				r.kind === 'service' ? (
+				r.kind === 'last' ? (
+					<Choice key={r.key} selected={sel === -1} label={last!.label} current={currentModel === null} detail={last!.hint} />
+				) : r.kind === 'service' ? (
 					<Box key={r.key} marginTop={r.key === view.items[0]?.key ? 0 : 1}>
 					<Text wrap="truncate-end">
 						<Text color={c.muted}>{'  ' + pad(r.label, labelWidth + 4)}</Text>

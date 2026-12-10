@@ -3,33 +3,56 @@ import {mkdir, rename, writeFile} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
 
-// Where a new thread starts, chosen with /settings. It is kept in a file of
-// its own, apart from the tokens and the history, so that it can be copied
-// or synced to your other machines as it is: it names machines by the id T3
-// knows each one by and projects by their T3 ids, which are the same from
-// whichever machine t3tui runs on.
+// Where a new thread starts, and the model it starts with, chosen with
+// /settings. It is kept in a file of its own, apart from the tokens and the
+// history, so that it can be copied or synced to your other machines as it
+// is: it names machines by the id T3 knows each one by, projects by their T3
+// ids, and a model as T3 names it in a thread's model selection (the agent
+// instance and the model's slug), which are the same from whichever machine
+// t3tui runs on.
 //
-//   {"defaultMachine": "last" | "<environment id>", "defaultProject": "last" | "none" | "<project id>"}
+//   {
+//     "defaultMachine": "last" | "<environment id>",
+//     "defaultProject": "last" | "none" | "<project id>",
+//     "defaultModel": "last" | {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high" | null}
+//   }
 //
-// "last" is the machine you used last and the project you opened last, which
-// is where t3tui starts a new thread when there is no file. "none" is T3's
-// No project. A project is one of the default machine's, so naming a project
-// needs a machine named too.
+// "last" is the machine you used last, the project you opened last and the
+// model and effort of the thread you were in, which is where and how t3tui
+// starts a new thread when there is no file; a file from before there was a
+// default model may leave defaultModel out, which is "last" too. "none" is
+// T3's No project. A project is one of the default machine's, so naming a
+// project needs a machine named too. `effort` is null for a model T3 offers
+// no effort levels for.
 //
 // T3TUI_SETTINGS names a different file (the tests use a scratch one).
 export const SETTINGS_FILE = process.env['T3TUI_SETTINGS'] ?? join(homedir(), '.config', 't3tui', 'settings.json');
 
 export type DefaultMachine = {kind: 'last'} | {kind: 'machine'; environmentId: string};
 export type DefaultProject = {kind: 'last'} | {kind: 'none'} | {kind: 'project'; projectId: string};
-export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject};
+export type DefaultModel = {kind: 'last'} | {kind: 'model'; instanceId: string; model: string; effort: string | null};
+export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModel: DefaultModel};
 
 // With no settings file, as before there were settings.
-export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}};
+export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModel: {kind: 'last'}};
 
 // A settings file t3tui can't use, with what is wrong with it.
 export class SettingsError extends Error {}
 
 const KEYS = ['defaultMachine', 'defaultProject'];
+const MODEL_KEYS = ['instanceId', 'model', 'effort'];
+
+const parseModel = (v: unknown, file: string): DefaultModel => {
+	if (v === 'last') return {kind: 'last'};
+	const shape = `defaultModel as "last" or {${MODEL_KEYS.map(k => `"${k}"`).join(', ')}}`;
+	if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SettingsError(`${file} needs ${shape}`);
+	const o = v as Record<string, unknown>;
+	const keys = Object.keys(o);
+	if (keys.length !== MODEL_KEYS.length || !MODEL_KEYS.every(k => keys.includes(k))) throw new SettingsError(`${file} needs ${shape}`);
+	for (const k of ['instanceId', 'model']) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs defaultModel.${k} as a non-empty string`);
+	if (o['effort'] !== null && (typeof o['effort'] !== 'string' || !o['effort'])) throw new SettingsError(`${file} needs defaultModel.effort as a non-empty string, or null for a model with no effort levels`);
+	return {kind: 'model', instanceId: o['instanceId'] as string, model: o['model'] as string, effort: o['effort'] as string | null};
+};
 
 export const parseSettings = (text: string, file: string): Settings => {
 	let raw: unknown;
@@ -40,7 +63,7 @@ export const parseSettings = (text: string, file: string): Settings => {
 	}
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SettingsError(`${file} should hold a JSON object with ${KEYS.join(' and ')}`);
 	const o = raw as Record<string, unknown>;
-	const unknown = Object.keys(o).filter(k => !KEYS.includes(k));
+	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel');
 	if (unknown.length) throw new SettingsError(`${file} has settings t3tui doesn't know: ${unknown.join(', ')}`);
 	for (const k of KEYS) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs ${k} as a non-empty string`);
 	const machine = o['defaultMachine'] as string;
@@ -48,6 +71,8 @@ export const parseSettings = (text: string, file: string): Settings => {
 	const settings: Settings = {
 		defaultMachine: machine === 'last' ? {kind: 'last'} : {kind: 'machine', environmentId: machine},
 		defaultProject: project === 'last' ? {kind: 'last'} : project === 'none' ? {kind: 'none'} : {kind: 'project', projectId: project},
+		// Left out by a file written before there was a default model.
+		defaultModel: 'defaultModel' in o ? parseModel(o['defaultModel'], file) : {kind: 'last'},
 	};
 	if (settings.defaultProject.kind === 'project' && settings.defaultMachine.kind === 'last') throw new SettingsError(`${file} names a project in defaultProject, so defaultMachine has to name its machine instead of "last"`);
 	return settings;
@@ -58,6 +83,7 @@ export const settingsText = (s: Settings): string =>
 		{
 			defaultMachine: s.defaultMachine.kind === 'last' ? 'last' : s.defaultMachine.environmentId,
 			defaultProject: s.defaultProject.kind === 'project' ? s.defaultProject.projectId : s.defaultProject.kind,
+			defaultModel: s.defaultModel.kind === 'last' ? 'last' : {instanceId: s.defaultModel.instanceId, model: s.defaultModel.model, effort: s.defaultModel.effort},
 		},
 		null,
 		2,

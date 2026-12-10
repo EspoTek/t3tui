@@ -1988,7 +1988,10 @@ export const createT3Backend = (): Backend => {
 		const t = shellThread(threadId);
 		const env = envOfThread(threadId);
 		const messageId = randomUUID();
-		// Behind the running turn, or behind a message of yours that is about to start one.
+		// Behind the running turn, or behind a message of yours that is about to
+		// start one. Drawn in the queue until T3 records it: T3 steers it into the
+		// running turn when the agent can take it there (Claude Code reads it after
+		// the tool call it is on), and otherwise queues it.
 		const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
 		const sent = (async () => {
 			await unshelve(threadId);
@@ -2001,7 +2004,13 @@ export const createT3Backend = (): Backend => {
 				messageId,
 				text,
 				attachments,
-				dispatchMode: queued ? {type: 'queue_after_active'} : {type: 'start_immediately'},
+				// As T3 Code's own client sends a message: T3 starts a turn when
+				// none is running, steers the message into the running one when its
+				// agent takes messages mid-turn, and queues it otherwise (while the
+				// turn is still starting, for a slash command, or for an agent that
+				// can't take one), never interrupting the turn to deliver it.
+				dispatchMode: {type: 'start_immediately'},
+				deliveryIntent: 'auto',
 				...extra,
 			});
 		})();

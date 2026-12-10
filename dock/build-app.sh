@@ -70,8 +70,11 @@ SRC="$MNT/Alacritty.app/Contents"
 
 echo "build-app: assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$SRC/MacOS/alacritty" "$APP/Contents/MacOS/alacritty"
+# Keeps the Dock icon to a few bounces when t3tui rings the bell (see
+# dock/attention.m). macOS 11 is the oldest Alacritty runs on.
+clang -arch arm64 -mmacosx-version-min=11.0 -dynamiclib -framework AppKit -o "$APP/Contents/Frameworks/t3tui-attention.dylib" "$DOCK/attention.m"
 # Alacritty's terminfo entry, which tells programs what the window can draw.
 cp -R "$SRC/Resources/61" "$APP/Contents/Resources/61"
 cp "$DOCK/$ICON" "$APP/Contents/Resources/t3tui.icns"
@@ -93,10 +96,13 @@ plutil -replace CFBundleIconFile -string t3tui.icns "$P"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$P"
 
 # The app's executable opens the window. exec -a names the process t3tui, so
-# the menus read "Hide t3tui" and "Quit t3tui".
+# the menus read "Hide t3tui" and "Quit t3tui". Alacritty loads
+# t3tui-attention.dylib, which takes the variable out again so nothing it
+# starts loads it too.
 cat > "$APP/Contents/MacOS/t3tui" <<'SH'
 #!/bin/zsh
 here="${0:A:h}"
+export DYLD_INSERT_LIBRARIES="$here/../Frameworks/t3tui-attention.dylib"
 exec -a t3tui "$here/alacritty" --config-file "$here/../Resources/t3tui.toml" --command "$here/../Resources/run"
 SH
 

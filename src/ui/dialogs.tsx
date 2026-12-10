@@ -273,7 +273,7 @@ export const MoveDialog = ({size, machine, list, onMove, onClose}: {size: Size; 
 	return (
 		<Dialog width={size.width} title={copy.move.title} subtitle={subtitle} footer={copy.move.footer}>
 			{list.state === 'asking' ? (
-				<Text color={c.muted}>{copy.move.asking(machine)}</Text>
+				<Text color={c.muted}>{copy.move.asking}</Text>
 			) : list.state === 'error' ? (
 				<Text color={c.err}>{list.message}</Text>
 			) : targets.length === 0 ? (

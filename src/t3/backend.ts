@@ -17,6 +17,8 @@ import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
+import {newSessionId, PACK, readRecords, readSession, RECORDS_READ, RECORDS_WRITE, runScript, SESSION_READ, SESSION_WRITE, TIPS, UNPACK, type Agent, type Shell} from './move.ts';
+import {sshHostOf} from './ssh.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
@@ -130,7 +132,7 @@ type ShellProject = {
 	archivedAt?: string | null;
 	updatedAt: string;
 	trackedFolders?: {path: string; name: string; discovered?: boolean}[];
-	repositoryIdentity: {provider?: string; owner?: string; name?: string} | null;
+	repositoryIdentity: {canonicalKey: string; displayName: string; provider?: string; owner?: string; name?: string} | null;
 };
 type ShellItem =
 	| {kind: 'snapshot'; snapshot: {threads: ShellThread[]; projects: ShellProject[]}}
@@ -190,7 +192,8 @@ export type Projection = {
 	plans: {id: string; kind: string; status: string}[];
 	// The agent conversations behind the thread; one handed between agents has
 	// several. For Claude, nativeId is the Claude Code session id.
-	providerThreads: {id: string; driver: string; providerSessionId: string | null; lastRunOrdinal: number; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
+	// lastRunOrdinal is null for a session T3 imported and hasn't run yet.
+	providerThreads: {id: string; driver: string; providerSessionId: string | null; lastRunOrdinal: number | null; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
 	// One per turn the agent took; a turn reports its token use once the agent
 	// has answered. `promptDropped`: the message never reached the agent.
 	providerTurns: {providerThreadId: string; runAttemptId: string | null; promptDropped?: boolean; ordinal: number; tokenUsage?: TokenUsage | null}[];
@@ -228,20 +231,6 @@ type SlashCommandInfo = {name: string; description?: string; input?: {hint?: str
 // `directEndpoints`: where other machines can reach this one, where it says.
 type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string; directEndpoints?: {httpBaseUrl: string}[] | null};
 type PeerLink = {environmentId: string; label: string; urls: string[]; status: string};
-// A machine T3 could move a thread to (threadHandoff.options): the project
-// there that has the thread's repository, or why there is none. With several
-// such projects T3 lists them to choose from; with none, it asks for a
-// project to be chosen and lists none.
-type HandoffOption = {
-	environmentId: string;
-	label: string;
-	projectId: string | null;
-	reason: string | null;
-	projectSelectionRequired?: boolean;
-	projectChoices?: {id: string; title: string; workspaceRoot: string}[];
-};
-// What a machine's T3 says about itself at its public address.
-type Descriptor = {serverVersion: string; capabilities: Record<string, unknown>};
 
 // ---- mapping ---------------------------------------------------------------
 
@@ -796,6 +785,10 @@ const neverReachedAgent = (p: Pick<Projection, 'runs' | 'attempts' | 'providerTu
 	return false;
 };
 
+// A thread's agent sessions, the one its latest run used first. A session T3
+// imported and hasn't run yet has no run, and comes after those that have.
+const newestFirst = <T extends {lastRunOrdinal: number | null}>(list: T[]): T[] => [...list].sort((a, b) => (b.lastRunOrdinal ?? -1) - (a.lastRunOrdinal ?? -1));
+
 // How much of its context window the thread's agent has used, from the two
 // places T3's own meter reads, in its order (T3 Code 0.1.12's web client,
 // the functions that pick the usage and build the meter): the newest token
@@ -805,7 +798,7 @@ const neverReachedAgent = (p: Pick<Projection, 'runs' | 'attempts' | 'providerTu
 // no longer holds, so it is null until the next report; T3's meter shows the
 // compaction's own after-count there, which t3tui doesn't read.
 const contextOf = (p: Projection): ThreadDetail['context'] => {
-	const conversation = [...p.providerThreads].sort((a, b) => b.lastRunOrdinal - a.lastRunOrdinal)[0];
+	const conversation = newestFirst(p.providerThreads)[0];
 	if (!conversation) return null;
 	const reported = p.providerTurns
 		.flatMap(t => (t.providerThreadId === conversation.id && t.tokenUsage ? [t.tokenUsage] : []))
@@ -1120,6 +1113,9 @@ export const createT3Backend = (): Backend => {
 	let connection: Snapshot['connection'] = {state: 'connecting', detail: null};
 	let openThreadStream: (() => void) | null = null;
 	let openThreadId: string | null = null;
+	// The machine the open thread's stream is from: a moved thread keeps its id
+	// on the machine it moved to.
+	let openThreadEnv: Env | null = null;
 	// The open thread's re-read, when it failed for a reason other than its
 	// machine's connection dropping (reread, below).
 	let rereadFailed: {threadId: string; message: string} | null = null;
@@ -1737,10 +1733,11 @@ export const createT3Backend = (): Backend => {
 	// Makes a folder in a machine's ~/git a T3 project for a thread moving
 	// there, once T3 has recognised it as the thread's own repository (the
 	// remote T3 matches projects by, which it reads after the project is made).
-	// T3 keeps what it read of a folder's remote, so a folder that held another
-	// repository earlier can still pass; T3's own move then refuses it, finding
-	// the thread's commits missing there. Either way the move that made the
-	// folder a project takes it away again (forgetProject) before saying why.
+	// A folder holding another repository (or none T3 recognises) isn't left
+	// behind as a project: the move made it one, so it takes it away again
+	// before saying why. (T3 keeps what it once read of a folder's remote, so a
+	// folder that held this repository earlier can still pass; the commits the
+	// move sends then don't fit it, and unpacking stops there.)
 	const addedFor = async (env: Env & {conn: RpcConnection}, repo: FoundRepo, repository: string): Promise<string> => {
 		const project = await backend.addRepo(repo);
 		try {
@@ -1775,17 +1772,6 @@ export const createT3Backend = (): Backend => {
 		const named = `${recognised.owner}/${recognised.name}`;
 		if (named.toLowerCase() !== repository.toLowerCase()) throw new Error(copy.move.otherRepo(repo.path, env.label, named, repository));
 	};
-	// The version and capabilities a machine's T3 publishes, read afresh each
-	// time, since `t3tui update` can change them while t3tui runs.
-	const descriptorOf = async (env: Env): Promise<Descriptor> => {
-		if (!env.origin) throw new Error(`${env.label} is not connected`);
-		const res = await fetch(`${env.origin()}/.well-known/t3/environment`);
-		if (!res.ok) throw new Error(`${env.label} didn't say which T3 it runs (HTTP ${res.status})`);
-		return (await res.json()) as Descriptor;
-	};
-	// T3 0.1.15 brought moving threads, sending them (threadHandoff) and taking
-	// them in (which it publishes as threadImport) together.
-	const movesThreads = (d: Descriptor) => d.capabilities['threadImport'] === true;
 	// A project made just now reaches t3tui through its machine's project
 	// stream, and a thread can only be started in a project t3tui has heard of.
 	const reportedProject = async (env: Env, projectId: string, what: string): Promise<Project> => {
@@ -1831,6 +1817,25 @@ export const createT3Backend = (): Backend => {
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
 		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
 		return 'projection' in r ? r.projection : r;
+	};
+	// The session a move carries: the one the thread's latest run used, which
+	// has to be one t3tui can carry (see move.ts). It can't carry Neon's (agy's)
+	// yet.
+	const MOVABLE: Record<string, Agent> = {claudeAgent: 'claude', codex: 'codex'};
+	const sessionToMove = async (threadId: string): Promise<{driver: string; agent: Agent; sessionId: string}> => {
+		const latest = newestFirst((await readThread(threadId)).providerThreads.filter(pt => pt.nativeThreadRef))[0];
+		if (!latest) throw new Error(copy.move.noSession);
+		const agent = MOVABLE[latest.driver];
+		if (!agent) throw new Error(copy.move.unsupported(providerOf(latest.driver)));
+		return {driver: latest.driver, agent, sessionId: latest.nativeThreadRef!.nativeId};
+	};
+	// A machine's shell: this machine's own, or another's over ssh at the
+	// address t3tui is linked to it by.
+	const shellOf = (env: Env): Shell => {
+		if (env.local) return {label: env.label, ssh: null};
+		const saved = env.environmentId ? readTokens()[env.environmentId] : undefined;
+		if (!saved) throw new Error(`t3tui has no address for ${env.label}; run t3tui link`);
+		return {label: env.label, ssh: sshHostOf(saved.url)};
 	};
 	// A newer version of a thread: your own sends that T3 now has are dropped.
 	const hold = (threadId: string, p: Projection) => {
@@ -2058,13 +2063,14 @@ export const createT3Backend = (): Backend => {
 			return () => listeners.delete(fn);
 		},
 		openThread: threadId => {
-			if (openThreadId === threadId) return;
+			const env = envOfThread(threadId);
+			if (openThreadId === threadId && openThreadEnv === env) return;
 			openThreadStream?.();
 			openThreadId = threadId;
+			openThreadEnv = env;
 			rereadFailed = null;
 			// The thread left may have been listed only while it was open.
 			changed();
-			const env = envOfThread(threadId);
 			openThreadStream = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
 				for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
 					if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), v.projection));
@@ -2346,7 +2352,7 @@ export const createT3Backend = (): Backend => {
 		claudeSession: async threadId => {
 			const p = await readThread(threadId);
 			// The Claude session the conversation reached last.
-			const latest = p.providerThreads.filter(pt => pt.driver === 'claudeAgent' && pt.nativeThreadRef).sort((a, b) => b.lastRunOrdinal - a.lastRunOrdinal)[0];
+			const latest = newestFirst(p.providerThreads.filter(pt => pt.driver === 'claudeAgent' && pt.nativeThreadRef))[0];
 			if (!latest) throw new Error("This thread hasn't started a Claude Code session yet, so there is nothing to send feedback about");
 			return {sessionId: latest.nativeThreadRef!.nativeId, cwd: threadFolder(threadId)};
 		},
@@ -2364,94 +2370,90 @@ export const createT3Backend = (): Backend => {
 			});
 			return targetThreadId;
 		},
-		// T3's own move (threadHandoff, T3 0.1.15 on): the thread's machine asks
-		// each machine it is linked to for the project there that has the thread's
-		// repository. A machine t3tui isn't connected to is listed but can't be
-		// chosen, since the moved thread is adopted and opened through t3tui's
-		// connection there.
+		// Every other machine t3tui is connected to, with the project there that
+		// has the thread's repository (matched by its git remote, as T3 matches
+		// projects), or what the move would make one of first.
 		moveTargets: async threadId => {
 			const env = envOfThread(threadId);
-			if (!env.conn) throw new Error(`${env.label} is not connected`);
 			const project = env.projects.get(shellThread(threadId).projectId);
 			if (!project) throw new Error(`The thread's project isn't on ${env.label}`);
-			const source = await descriptorOf(env);
-			if (!movesThreads(source)) throw new Error(copy.move.sourceTooOld(env.label, source.serverVersion));
-			// T3 moves the thread's work as git history, so it refuses a folder
-			// that isn't a repository, and finds the project on the other machine
-			// by the repository's remote.
 			if (project.workspaceRoot === env.config?.scratchWorkspaceRoot) throw new Error(copy.move.scratch);
 			const repo = project.repositoryIdentity;
 			if (!repo) throw new Error(copy.move.noRemote(project.title));
-			const {options} = await env.conn.call<{options: HandoffOption[]}>('threadHandoff.options', {threadId});
+			await sessionToMove(threadId);
 			return Promise.all(
-				options.map(async (o): Promise<MoveTarget> => {
-					const there = [...envs.values()].find(e => e.environmentId === o.environmentId);
-					const name = there?.label ?? shortLabel(o.label);
-					const blocked = (why: string): MoveTarget => ({name, kind: 'blocked', why});
-					if (!there?.conn || there.state.state !== 'ready') return blocked(copy.move.notConnected(name));
-					const theirs = await descriptorOf(there);
-					if (!movesThreads(theirs)) return blocked(copy.move.tooOld(name, theirs.serverVersion));
-					if (o.projectId) {
-						const p = there.projects.get(o.projectId);
-						if (!p) throw new Error(`T3 named project ${o.projectId} on ${name}, which t3tui hasn't heard of`);
-						return {name, kind: 'into', machineId: there.id, projectId: p.id, projectName: p.title};
-					}
-					if (o.projectChoices?.length) return {name, kind: 'pick', machineId: there.id, choices: o.projectChoices.map(p => ({projectId: p.id, projectName: p.title}))};
-					if (o.reason == null) throw new Error(`T3 on ${env.label} named no project on ${name} and gave no reason`);
-					// No project there has the repository (T3 asks for one to be
-					// chosen and offers none), so it becomes one there first: the
-					// folder of that name in the machine's ~/git, which t3tui checks
-					// is the same repository once T3 has looked at it, or else a clone.
-					if (o.projectSelectionRequired && repo.provider === 'github') {
+				[...envs.values()]
+					.filter(there => there !== env)
+					.map(async (there): Promise<MoveTarget> => {
+						const name = there.label;
+						if (!there.conn || there.state.state !== 'ready' || !there.config) return {name, kind: 'blocked', why: copy.move.notConnected(name)};
+						const matches = [...there.projects.values()].filter(p => !p.archivedAt && p.repositoryIdentity?.canonicalKey === repo.canonicalKey);
+						if (matches.length === 1) return {name, kind: 'into', machineId: there.id, projectId: matches[0]!.id, projectName: matches[0]!.title};
+						if (matches.length > 1) return {name, kind: 'pick', machineId: there.id, choices: matches.map(p => ({projectId: p.id, projectName: p.title}))};
+						if (repo.provider !== 'github') return {name, kind: 'blocked', why: copy.move.noProject(repo.displayName)};
 						if (!repo.owner || !repo.name) throw new Error(`T3 recognised ${project.title} as a GitHub repository without naming its owner and name`);
 						const repository = `${repo.owner}/${repo.name}`;
+						// The folder of that name in its ~/git, when T3 has no project for
+						// it (checked to be the same repository when it is made one).
 						const known = new Set([...there.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 						const found = (await reposIn(there.conn)).find(r => r.name === repo.name && !known.has(r.root));
 						if (found) return {name, kind: 'add', machineId: there.id, repository, repo: {machineId: there.id, name: found.name, path: `~/git/${found.name}`, root: found.root}};
 						return {name, kind: 'clone', machineId: there.id, repository};
-					}
-					return blocked(o.reason);
-				}),
+					}),
 			);
 		},
+		// See move.ts. A thread whose turn is still running is refused, since the
+		// session would go on changing after it had been copied.
 		moveThread: async (threadId, plan, onProgress) => {
 			const env = envOfThread(threadId);
-			if (!env.conn) throw new Error(`${env.label} is not connected`);
 			const there = readyEnv(plan.machineId);
-			if (!there.environmentId) throw new Error(`${there.label} hasn't said which T3 machine it is yet`);
-			// A folder made a project for this move, which a move that fails takes
-			// away again. A clone stays: it is the thread's own repository, there
-			// to move into next time.
-			let added: string | null = null;
+			const t = shellThread(threadId);
+			if (busy(t) || t.pendingRuntimeRequest) throw new Error(copy.move.busy);
+			const {driver, agent, sessionId} = await sessionToMove(threadId);
+			const cwd = threadFolder(threadId);
 			let projectId: string;
 			if ('clone' in plan) projectId = (await backend.cloneRepo(plan.machineId, plan.clone, clone => onProgress({stage: 'cloning', clone}))).id;
-			else if ('add' in plan) projectId = added = await addedFor(there, plan.add, plan.repository);
+			else if ('add' in plan) projectId = await addedFor(there, plan.add, plan.repository);
 			else projectId = plan.projectId;
-			onProgress({stage: 'moving'});
-			let moved: {state: string; threadId?: string};
-			try {
-				// T3 sends the conversation and a git bundle of the thread's folder,
-				// uncommitted work included, and the other machine checks it out in
-				// a worktree and starts a turn that carries on from there. It
-				// resolves once the thread is there, or rejects saying why not (a
-				// turn still running, say).
-				moved = await env.conn.call('threadHandoff.start', {threadId, environmentId: there.environmentId, projectId});
-			} catch (e) {
-				if (added) await forgetProject(there, added);
-				if (e instanceof RpcError) throw new Error(copy.move.refused(there.label, e.detail));
-				throw e;
-			}
-			if (moved.state !== 'departed' || !moved.threadId) throw new Error(copy.move.unfinished(there.label, moved.state));
-			try {
-				// A moved thread stays a guest of the link it came over (it can't be
-				// moved on) until its user adopts it, which T3's own client does as
-				// soon as it has arrived.
-				await there.conn.call('threadHandoff.adopt', {threadId: moved.threadId});
-				await dispatch(env, {type: 'thread.archive', threadId});
-			} catch (e) {
-				throw new Error(copy.move.afterwards(there.label, env.label, (e as Error).message));
-			}
-			return moved.threadId;
+			const root = there.projects.get(projectId)?.workspaceRoot;
+			if (!root) throw new Error(`There is no project ${projectId} on ${there.label}`);
+			const instances = (there.config?.providers ?? []).filter(p => p.driver === driver);
+			if (instances.length !== 1) throw new Error(`T3 on ${there.label} has ${instances.length} ${providerOf(driver)} agents set up, so t3tui can't tell which one the session belongs to`);
+			const instance = instances[0]!.instanceId;
+			onProgress({stage: 'copying'});
+			const from = shellOf(env);
+			const to = shellOf(there);
+			const tips = await runScript(to, TIPS, {ROOT: root});
+			const packed = await runScript(from, PACK, {CWD: cwd, AGENT: agent, SID: sessionId}, tips);
+			const {home, folder, session} = readSession(await runScript(from, SESSION_READ, {AGENT: agent, SID: sessionId}));
+			const moved = {AGENT: agent, SID: sessionId, NEWSID: newSessionId(agent), SRC_CWD: cwd, SRC_HOME: home, SRC_ENC: folder};
+			const worktree = (await runScript(to, UNPACK, {ROOT: root, ...moved}, packed)).toString().trim();
+			await runScript(to, SESSION_WRITE, {WT: worktree, ...moved}, session);
+			onProgress({stage: 'recording'});
+			const {version, records} = readRecords(await runScript(from, RECORDS_READ, {THREAD: threadId}));
+			await runScript(to, RECORDS_WRITE, {THREAD: threadId, SRC_VERSION: version, PROJECT: projectId, SRC_CWD: cwd, WT: worktree, SID: sessionId, NEWSID: moved.NEWSID, INSTANCE: instance}, records);
+			// The thread keeps its id, as do the threads under it, so the copies
+			// here are archived before t3tui hears of them there; T3 there reads the
+			// thread from its database from now on, and tells those watching about
+			// it when it next changes: here, as it takes T3's agent there.
+			const under = (id: string): string[] => [...env.threads.values()].filter(c => c.lineage?.parentThreadId === id).flatMap(c => [...under(c.id), c.id]);
+			for (const id of [...under(threadId), threadId]) await dispatch(env, {type: 'thread.archive', threadId: id});
+			await dispatch(there, {type: 'thread.model-selection.set', threadId, modelSelection: {...t.modelSelection, instanceId: instance}});
+			await new Promise<void>((resolve, reject) => {
+				if (there.threads.has(threadId)) return resolve();
+				const timer = setTimeout(() => {
+					listeners.delete(check);
+					reject(new Error(copy.move.notShown(there.label)));
+				}, 15_000);
+				const check = () => {
+					if (!there.threads.has(threadId)) return;
+					clearTimeout(timer);
+					listeners.delete(check);
+					resolve();
+				};
+				listeners.add(check);
+			});
+			return threadId;
 		},
 		rewind: async (threadId, userItemId) => {
 			const p = projections.get(threadId);

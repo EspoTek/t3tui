@@ -13,6 +13,7 @@ import {chmodSync, mkdirSync, writeFileSync} from 'node:fs';
 import {hostname} from 'node:os';
 import {dirname} from 'node:path';
 import {TOKENS_FILE, localConnection, localToken, readTokens, runningVersion} from '../t3/backend.ts';
+import {SSH_OPTIONS, sshHostOf} from '../t3/ssh.ts';
 
 type PeerLink = {environmentId: string; label: string; urls: string[]};
 
@@ -56,13 +57,13 @@ export const link = async () => {
 			console.log(`${l.label}: already linked`);
 			continue;
 		}
-		const sshHost = new URL(url).hostname.split('.')[0]!;
+		const sshHost = sshHostOf(url);
 		process.stdout.write(`${l.label}: minting a token over ssh ${sshHost}… `);
 		let minted: string;
 		try {
 			minted = execFileSync(
 				'ssh',
-				['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', sshHost, `PATH="$HOME/.local/bin:$PATH" t3 auth session issue --token-only --ttl 30d --label "${label}"`],
+				[...SSH_OPTIONS, sshHost, `PATH="$HOME/.local/bin:$PATH" t3 auth session issue --token-only --ttl 30d --label "${label}"`],
 				{encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']},
 			).trim();
 		} catch (error) {

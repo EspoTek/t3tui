@@ -242,8 +242,9 @@ export type MoveTarget = {name: string} & (
 // a project of first, or a repo (owner/name on GitHub) to clone there first.
 export type MovePlan = {machineId: string; projectId: string} | {machineId: string; add: FoundRepo; repository: string} | {machineId: string; clone: string};
 // How far a move has got: cloning the repo on the other machine (when the
-// plan says to), then T3 moving the thread.
-export type MoveProgress = {stage: 'cloning'; clone: CloneProgress} | {stage: 'moving'};
+// plan says to), copying the thread's work and session across, then T3's
+// record of the thread.
+export type MoveProgress = {stage: 'cloning'; clone: CloneProgress} | {stage: 'copying'} | {stage: 'recording'};
 
 // A new thread is created by its first message, so nothing empty is left behind.
 export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string; images: PastedImage[]};

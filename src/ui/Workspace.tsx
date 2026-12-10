@@ -597,9 +597,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				showToast(copy.feedback.opened);
 			}),
 		);
-	// Moves the thread with T3's own move, saying how far it has got at the
-	// bottom of the screen until it is done, then opens it on the machine it
-	// moved to. The original is archived on the way, so until the moved thread
+	// Moves the thread (see move.ts), saying how far it has got at the bottom
+	// of the screen until it is done, then opens it on the machine it moved to. The original is archived on the way, so until the moved thread
 	// is open the screen waits for it instead of going to the new-thread screen.
 	const moveTo = (t: Thread, plan: MovePlan, to: string) => {
 		setToast({text: copy.move.moving(to), color: c.accent});
@@ -607,7 +606,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		act(
 			backend
 				.moveThread(t.id, plan, p =>
-					setToast({text: p.stage === 'moving' ? copy.move.moving(to) : copy.github.cloning(p.clone.repository, to, p.clone.stage && (copy.github.stages[p.clone.stage] ?? p.clone.stage), p.clone.percent), color: c.accent}),
+					setToast({
+						text:
+							p.stage === 'copying'
+								? copy.move.copying(t.machineName, to)
+								: p.stage === 'recording'
+									? copy.move.recording(to)
+									: copy.github.cloning(p.clone.repository, to, p.clone.stage && (copy.github.stages[p.clone.stage] ?? p.clone.stage), p.clone.percent),
+						color: c.accent,
+					}),
 				)
 				.then(
 					id => {

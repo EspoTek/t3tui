@@ -610,13 +610,13 @@ export const copy = {
 		cloning: (repo: string, machine: string, stage: string | null, percent: number | null) => `Cloning ${repo} into ~/git on ${machine}${stage ? `: ${stage}${percent === null ? '' : ` ${percent}%`}` : '…'}`,
 		cloned: (name: string, machine: string) => `Cloned ${name} into ~/git on ${machine}`,
 	},
-	// /move: T3's own move of a thread to another machine.
+	// /move: moving a thread to another machine with its agent’s session.
 	move: {
 		title: 'Move thread',
 		subtitle: (machine: string) =>
-			`Moves this thread from ${machine} with its conversation and the work in its folder, uncommitted changes included, into a worktree on the other machine, where the agent carries on. The original is archived once the thread has arrived.`,
-		asking: (machine: string) => `Asking ${machine} where this thread can go…`,
-		none: 'T3 here isn’t linked to any other machine.',
+			`Moves this thread from ${machine} to a worktree in ~/git on another machine, with its work (uncommitted changes included), its agent’s session and T3’s record of it, so the agent there remembers everything it did here and the thread shows there as it does here. The original is archived once the thread has arrived.`,
+		asking: 'Looking for the thread’s project on your other machines…',
+		none: 'There is no other machine to move it to; link one with t3tui link.',
 		into: (project: string) => `into ${project}`,
 		pick: (n: number) => `${n} projects there have this repository, so Enter lets you choose one`,
 		clone: (repo: string) => `clones ${repo} into ~/git there first, then moves the thread into it`,
@@ -626,21 +626,23 @@ export const copy = {
 		pickSubtitle: 'Each of these projects has the thread’s repository.',
 		pickFooter: '↑↓ to choose · Enter to move it there · Esc to go back',
 		// Why a machine can't be chosen.
-		notConnected: (machine: string) => `t3tui isn’t connected to ${machine}, so it can’t take the thread from here (run t3tui link)`,
-		tooOld: (machine: string, version: string) => `${machine} runs T3 ${version}, and taking in a moved thread needs T3 0.1.15 or newer (run t3tui update there)`,
+		notConnected: (machine: string) => `t3tui isn’t connected to ${machine} (run t3tui link)`,
+		noProject: (repo: string) => `no project there has ${repo}, and t3tui clones only from GitHub`,
 		// Why the thread can't be moved at all.
-		sourceTooOld: (machine: string, version: string) => `${machine} runs T3 ${version}, and moving a thread needs T3 0.1.15 or newer (run t3tui update there)`,
-		scratch: 'A No project thread can’t be moved, because T3 moves a thread’s work as git history and No project’s folder isn’t a git repository',
-		noRemote: (project: string) => `T3 finds the thread’s project on the other machine by its git remote, and ${project} has none, so this thread can’t be moved`,
-		// While it moves, and once it has.
+		scratch: 'A No project thread can’t be moved, because a move carries the thread’s work as git history and No project’s folder isn’t a git repository',
+		noRemote: (project: string) => `The thread’s project is found on the other machine by its git remote, and ${project} has none, so this thread can’t be moved`,
+		noSession: 'This thread hasn’t started an agent session yet, so there is nothing to move; start it here instead',
+		unsupported: (provider: string) =>
+			`This thread’s agent is ${provider}, and only Claude Code and Codex threads can be moved so far, since t3tui doesn’t yet know how to carry ${provider}’s session`,
+		busy: 'The agent is still working in this thread, and its session would go on changing after the move had copied it; stop it or wait, then move it',
+		// While it moves (before the first step reports, then each step), and once it has.
 		moving: (machine: string) => `Moving this thread to ${machine}…`,
+		copying: (from: string, to: string) => `Copying the thread’s work and session from ${from} to ${to}…`,
+		recording: (to: string) => `Copying T3’s record of the thread to ${to}…`,
 		moved: (machine: string, from: string) => `This thread now runs on ${machine}, and the original on ${from} is archived`,
-		adding: (path: string, machine: string) => `Making ${path} a T3 project on ${machine}…`,
 		unrecognised: (path: string, machine: string) => `T3 on ${machine} found no git remote it recognises in ${path}, so the thread wasn't moved into it`,
 		otherRepo: (path: string, machine: string, found: string, wanted: string) => `${path} on ${machine} is ${found}, not ${wanted}, so the thread wasn't moved into it`,
-		refused: (machine: string, why: string) => `T3 didn’t move the thread to ${machine}: ${why}`,
-		unfinished: (machine: string, state: string) => `T3 left the move to ${machine} ${state} instead of finishing it`,
-		afterwards: (machine: string, from: string, why: string) => `The thread moved to ${machine}, but t3tui couldn’t finish the move (${why}), so the original on ${from} may still be listed`,
+		notShown: (machine: string) => `The thread is in T3’s records on ${machine} and the original here is archived, but T3 there didn’t show the thread; it should appear once t3tui reconnects to ${machine}`,
 	},
 	usage: {
 		title: 'Usage',

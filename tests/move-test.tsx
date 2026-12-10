@@ -67,7 +67,7 @@ const TARGETS: MoveTarget[] = [
 	{name: 'MacBook Pro', kind: 'clone', machineId: 'env-pro', repository: 'EspoTek/56_controller_tester'},
 	{name: 'Mac mini 2', kind: 'add', machineId: 'env-mini2', repository: 'EspoTek/56_controller_tester', repo: {machineId: 'env-mini2', name: '56_controller_tester', path: '~/git/56_controller_tester', root: '/Users/me/git/56_controller_tester'}},
 	{name: 'Mac Studio', kind: 'pick', machineId: 'env-studio', choices: [{projectId: 'p-s1', projectName: 'tester'}, {projectId: 'p-s2', projectName: 'tester-old'}]},
-	{name: 'omarchy', kind: 'blocked', why: 'omarchy runs T3 0.1.12, and taking in a moved thread needs T3 0.1.15 or newer (run t3tui update there)'},
+	{name: 'omarchy', kind: 'blocked', why: 't3tui isn’t connected to omarchy (run t3tui link)'},
 ];
 
 // A backend whose answers the test gives when it chooses: where the thread can
@@ -181,7 +181,7 @@ const start = async (backend: Backend, currentId: string | null) => {
 	};
 };
 
-const ASKING = 'Asking Mac mini where this thread can go…';
+const ASKING = 'Looking for the thread’s project on your other machines…';
 // Opens /move on the source thread and answers it with `answer`.
 const openMove = async (answer: MoveTarget[] | Error) => {
 	const fake = fakeBackend();
@@ -199,14 +199,14 @@ const openMove = async (answer: MoveTarget[] | Error) => {
 
 {
 	const {ui, asks, moves, asking} = await openMove(TARGETS);
-	check('picker: says it is asking the thread’s machine first', asking.includes('Move thread') && asking.includes(ASKING), asking);
+	check('picker: says it is looking for the project first', asking.includes('Move thread') && asking.includes(ASKING), asking);
 	same('picker: asks about the open thread', asks.map(a => a.threadId), [SOURCE.id]);
 	const listed = await ui.screenWhen(s => s.includes('MacBook Air') && s.includes('omarchy'));
 	check('picker: a machine with the project names it', listed.includes('into 56_controller_tester'), listed);
 	check('picker: a machine without it says the repo is cloned there first', listed.includes('clones EspoTek/56_controller_tester into ~/git there first'), listed);
 	check('picker: a machine with the repo in ~/git but not in T3 says it is made a project there first', listed.includes('makes ~/git/56_controller_tester there a T3 project first'), listed);
 	check('picker: a machine with several asks for a choice', listed.includes('2 projects there have this repository'), listed);
-	check('picker: a machine that can’t take it says why', listed.includes('omarchy runs T3 0.1.12'), listed);
+	check('picker: a machine that can’t take it says why', listed.includes('t3tui isn’t connected to omarchy'), listed);
 	await ui.press('down', 'down', 'down', 'down', 'enter');
 	const still = await ui.screenWhen(s => s.includes('Move thread'));
 	check('picker: Enter on a machine that can’t take the thread does nothing', still.includes('Move thread') && moves.length === 0, still);
@@ -219,9 +219,14 @@ const openMove = async (answer: MoveTarget[] | Error) => {
 	await ui.press('enter', 'down', 'enter');
 	await until(() => moves.length > 0);
 	same('picker: the project chosen there goes to the move', moves.map(m => [m.threadId, m.plan]), [[SOURCE.id, {machineId: 'env-studio', projectId: 'p-s2'}]]);
-	await moves[0]!.progress({stage: 'moving'});
 	const moving = await ui.screenWhen(s => s.includes('Moving this thread to Mac Studio…'));
-	check('move: says it is moving while T3 moves it', !moving.includes('Move thread'), moving);
+	check('move: says it is moving before the first step reports', !moving.includes('Move thread'), moving);
+	await moves[0]!.progress({stage: 'copying'});
+	const copying = await ui.screenWhen(s => s.includes('Copying the thread’s work and session from Mac mini to Mac Studio…'));
+	check('move: then that it is copying the work and session', copying.includes('Copying the thread’s work'), copying);
+	await moves[0]!.progress({stage: 'recording'});
+	const recording = await ui.screenWhen(s => s.includes('Copying T3’s record of the thread to Mac Studio…'));
+	check('move: then T3’s record of the thread', recording.includes('Copying T3’s record of the thread'), recording);
 	await moves[0]!.finish(STUDIO);
 	const arrived = await ui.screenWhen(s => s.includes('Carrying on over here.'));
 	check('move: the thread opens on the machine it moved to', arrived.includes('Mac Studio'), arrived);
@@ -237,9 +242,9 @@ const openMove = async (answer: MoveTarget[] | Error) => {
 	await ui.press('enter');
 	await until(() => moves.length > 0);
 	same('into: Enter moves the thread into the project there', moves[0]!.plan, {machineId: 'env-air', projectId: 'p-air'});
-	await moves[0]!.finish(new Error('T3 didn’t move the thread to MacBook Air: The thread is running a turn. Stop it, then move it.'));
-	const refused = await ui.screenWhen(s => s.includes('The thread is running a turn'));
-	check('refused: T3’s reason is shown, and the thread stays open', refused.includes('Working on the tester.') && !refused.includes('Moving this thread'), refused);
+	await moves[0]!.finish(new Error('MacBook Air: Branch t3/work here has commits the thread’s work doesn’t, so it was left alone; rename or delete it, then move again'));
+	const refused = await ui.screenWhen(s => s.includes('has commits the thread’s work doesn’t'));
+	check('refused: the reason is shown, and the thread stays open', refused.includes('Working on the tester.') && !refused.includes('Moving this thread'), refused);
 	ui.stop();
 }
 {
@@ -252,8 +257,8 @@ const openMove = async (answer: MoveTarget[] | Error) => {
 	const cloning = await ui.screenWhen(s => s.includes('Cloning EspoTek/56_controller_tester'));
 	// The line is cut to the screen's width, a few characters short of the percentage.
 	check('clone: the clone’s progress shows', cloning.includes('Cloning EspoTek/56_controller_tester into ~/git on MacBook Pro: receiving objects'), cloning);
-	await moves[0]!.progress({stage: 'moving'});
-	await ui.screenWhen(s => s.includes('Moving this thread to MacBook Pro…'));
+	await moves[0]!.progress({stage: 'copying'});
+	await ui.screenWhen(s => s.includes('Copying the thread’s work and session from Mac mini to MacBook Pro…'));
 	await moves[0]!.finish(PRO);
 	const arrived = await ui.screenWhen(s => s.includes('Carrying on over here.'));
 	check('clone: then the thread opens there', arrived.includes('MacBook Pro'), arrived);
@@ -272,7 +277,7 @@ const openMove = async (answer: MoveTarget[] | Error) => {
 // ---- a thread that can't be moved, and Esc ---------------------------------------------
 
 {
-	const {ui} = await openMove(new Error('A No project thread can’t be moved, because T3 moves a thread’s work as git history and No project’s folder isn’t a git repository'));
+	const {ui} = await openMove(new Error('A No project thread can’t be moved, because a move carries the thread’s work as git history and No project’s folder isn’t a git repository'));
 	const s = await ui.screenWhen(s => s.includes('No project thread can’t be moved'));
 	check('can’t move: the reason takes the list’s place', s.includes('Move thread') && !s.includes(ASKING), s);
 	await ui.press('esc');

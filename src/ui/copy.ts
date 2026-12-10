@@ -330,6 +330,7 @@ export const copy = {
 			{name: '/fork', description: 'Fork this thread into a new one that carries on from here'},
 			{name: '/help', description: 'Show the shortcuts'},
 			{name: '/model', description: `Switch the model or effort for this thread (${M}+m), or name one: /model opus, /model neon, /model sol high`},
+			{name: '/move', description: 'Move this thread to another machine, with its conversation and uncommitted work'},
 			{name: '/new', description: `Start a new thread (${M}+n)`},
 			{name: '/rename', description: 'Rename this thread (/rename New title)'},
 			{name: '/kick', description: `Move to Kicked until you send something (${M}+k)`},
@@ -603,6 +604,38 @@ export const copy = {
 		looking: (typed: string) => `Looking up ${typed} on GitHub…`,
 		cloning: (repo: string, machine: string, stage: string | null, percent: number | null) => `Cloning ${repo} into ~/git on ${machine}${stage ? `: ${stage}${percent === null ? '' : ` ${percent}%`}` : '…'}`,
 		cloned: (name: string, machine: string) => `Cloned ${name} into ~/git on ${machine}`,
+	},
+	// /move: T3's own move of a thread to another machine.
+	move: {
+		title: 'Move thread',
+		subtitle: (machine: string) =>
+			`Moves this thread from ${machine} with its conversation and the work in its folder, uncommitted changes included, into a worktree on the other machine, where the agent carries on. The original is archived once the thread has arrived.`,
+		asking: (machine: string) => `Asking ${machine} where this thread can go…`,
+		none: 'T3 here isn’t linked to any other machine.',
+		into: (project: string) => `into ${project}`,
+		pick: (n: number) => `${n} projects there have this repository, so Enter lets you choose one`,
+		clone: (repo: string) => `clones ${repo} into ~/git there first, then moves the thread into it`,
+		add: (path: string) => `makes ${path} there a T3 project first, then moves the thread into it`,
+		footer: '↑↓ to choose · Enter to move it there · Esc to cancel',
+		pickTitle: (machine: string) => `Project on ${machine}`,
+		pickSubtitle: 'Each of these projects has the thread’s repository.',
+		pickFooter: '↑↓ to choose · Enter to move it there · Esc to go back',
+		// Why a machine can't be chosen.
+		notConnected: (machine: string) => `t3tui isn’t connected to ${machine}, so it can’t take the thread from here (run t3tui link)`,
+		tooOld: (machine: string, version: string) => `${machine} runs T3 ${version}, and taking in a moved thread needs T3 0.1.15 or newer (run t3tui update there)`,
+		// Why the thread can't be moved at all.
+		sourceTooOld: (machine: string, version: string) => `${machine} runs T3 ${version}, and moving a thread needs T3 0.1.15 or newer (run t3tui update there)`,
+		scratch: 'A No project thread can’t be moved, because T3 moves a thread’s work as git history and No project’s folder isn’t a git repository',
+		noRemote: (project: string) => `T3 finds the thread’s project on the other machine by its git remote, and ${project} has none, so this thread can’t be moved`,
+		// While it moves, and once it has.
+		moving: (machine: string) => `Moving this thread to ${machine}…`,
+		moved: (machine: string, from: string) => `This thread now runs on ${machine}, and the original on ${from} is archived`,
+		adding: (path: string, machine: string) => `Making ${path} a T3 project on ${machine}…`,
+		unrecognised: (path: string, machine: string) => `T3 on ${machine} found no git remote it recognises in ${path}, so the thread wasn't moved into it`,
+		otherRepo: (path: string, machine: string, found: string, wanted: string) => `${path} on ${machine} is ${found}, not ${wanted}, so the thread wasn't moved into it`,
+		refused: (machine: string, why: string) => `T3 didn’t move the thread to ${machine}: ${why}`,
+		unfinished: (machine: string, state: string) => `T3 left the move to ${machine} ${state} instead of finishing it`,
+		afterwards: (machine: string, from: string, why: string) => `The thread moved to ${machine}, but t3tui couldn’t finish the move (${why}), so the original on ${from} may still be listed`,
 	},
 	usage: {
 		title: 'Usage',

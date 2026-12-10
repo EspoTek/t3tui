@@ -2,7 +2,7 @@ import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react'
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ModelChoice, Msg, Project, Thread} from './model.ts';
+import type {ModelChoice, MovePlan, Msg, Project, Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -17,7 +17,7 @@ import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.t
 import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
 import {copyToClipboard, readClipboardImage} from './clipboard.ts';
 import {imagesIn, keepImage} from './editor.ts';
-import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
+import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -38,7 +38,7 @@ type SettleFlow =
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly';
+type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -92,6 +92,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
+	// What /move has heard from T3 about where the open thread can go. Each
+	// /move asks afresh, and only the latest ask's answer is kept.
+	const [moveList, setMoveList] = useState<MoveList>({state: 'asking'});
+	const moveAsk = useRef(0);
 	// Settling a thread, a modal run that holds the keyboard until it is over:
 	// checking whether the thread is finished, asking about one that isn't (or
 	// couldn't be checked: `checked` false), settling it, then a celebration.
@@ -562,6 +566,31 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				showToast(copy.feedback.opened);
 			}),
 		);
+	// Moves the thread with T3's own move, saying how far it has got at the
+	// bottom of the screen until it is done, then opens it on the machine it
+	// moved to. The original is archived on the way, so until the moved thread
+	// is open the screen waits for it instead of going to the new-thread screen.
+	const moveTo = (t: Thread, plan: MovePlan, to: string) => {
+		setToast({text: copy.move.moving(to), color: c.accent});
+		awaiting.current = 'moving';
+		act(
+			backend
+				.moveThread(t.id, plan, p =>
+					setToast({text: p.stage === 'moving' ? copy.move.moving(to) : copy.github.cloning(p.clone.repository, to, p.clone.stage && (copy.github.stages[p.clone.stage] ?? p.clone.stage), p.clone.percent), color: c.accent}),
+				)
+				.then(
+					id => {
+						awaiting.current = id;
+						setCurrentId(id);
+						showToast(copy.move.moved(to, t.machineName), undefined, 6000);
+					},
+					(e: Error) => {
+						if (awaiting.current === 'moving') awaiting.current = null;
+						throw e;
+					},
+				),
+		);
+	};
 	const focusSidebar = () => {
 		setSidebarOpen(true);
 		setSidebarFocused(true);
@@ -677,7 +706,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft
-			? ['/new', '/clear', '/continue', '/feedback', '/fork', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/clear', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
 					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
@@ -778,6 +807,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						}),
 					);
 				return;
+			case '/move': {
+				if (!current) return;
+				const ask = ++moveAsk.current;
+				setMoveList({state: 'asking'});
+				setDialog('move');
+				backend.moveTargets(current.id).then(
+					targets => ask === moveAsk.current && setMoveList({state: 'done', targets}),
+					(e: Error) => ask === moveAsk.current && setMoveList({state: 'error', message: e.message}),
+				);
+				return;
+			}
 			case '/clear': {
 				// Claude Code's /clear: a new thread in the same project and model.
 				const project = current && snap.projects.find(p => p.id === current.projectId);
@@ -1424,6 +1464,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 							.cloneRepo(listFor.id, repository, p => setToast({text: copy.github.cloning(p.repository, listFor.name, p.stage && (copy.github.stages[p.stage] ?? p.stage), p.percent), color: c.accent}))
 							.then(p => (showToast(copy.github.cloned(p.name, listFor.name)), pickProject(p))),
 					);
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'move' && current) {
+		const t = current;
+		overlay = (
+			<MoveDialog
+				size={dialogSize}
+				machine={t.machineName}
+				list={moveList}
+				onMove={(plan, to) => {
+					close();
+					moveTo(t, plan, to);
 				}}
 				onClose={close}
 			/>

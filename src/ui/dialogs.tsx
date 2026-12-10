@@ -2,7 +2,7 @@ import {useEffect, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {FoundRepo, Machine, ModelChoice, Msg, Project, Snapshot, Usage} from './model.ts';
+import type {FoundRepo, Machine, ModelChoice, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
 import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
@@ -206,6 +206,80 @@ export const MachineDialog = ({size, snapshot, current, onPick, onClose}: {size:
 	return (
 		<Dialog width={size.width} title={copy.machine.title} subtitle={copy.machine.subtitle} footer={copy.machine.footer}>
 			{machines.length === 0 ? <Text color={c.err}>{copy.machine.none}</Text> : <EntryList entries={entries} sel={s} rows={rows} />}
+		</Dialog>
+	);
+};
+
+// ---------------------------------------------------------------- move
+
+// What /move knows of where the thread can go: still asking T3, T3's answer,
+// or why the thread can't be moved at all.
+export type MoveList = {state: 'asking'} | {state: 'done'; targets: MoveTarget[]} | {state: 'error'; message: string};
+
+// /move: the machines T3 can move the thread to, as T3 lists them, with the
+// project the thread would join on each, or why it can't go there. A machine
+// with several such projects goes on to a choice between them.
+export const MoveDialog = ({size, machine, list, onMove, onClose}: {size: Size; machine: string; list: MoveList; onMove: (plan: MovePlan, to: string) => void; onClose: () => void}) => {
+	const targets = list.state === 'done' ? list.targets : [];
+	const [sel, setSel] = useState(0);
+	const s = Math.min(sel, Math.max(0, targets.length - 1));
+	// The machine whose projects are being chosen between, and the one chosen.
+	const [picking, setPicking] = useState<Extract<MoveTarget, {kind: 'pick'}> | null>(null);
+	const [pickSel, setPickSel] = useState(0);
+	useKeys((input, key) => {
+		if (picking) {
+			if (key.escape) return setPicking(null);
+			const choice = picking.choices[pickSel];
+			if (key.return && choice) return onMove({machineId: picking.machineId, projectId: choice.projectId}, picking.name);
+			return setPickSel(moveSel(input, key, pickSel, picking.choices.length, true));
+		}
+		if (key.escape) return onClose();
+		const t = targets[s];
+		if (key.return && t) {
+			if (t.kind === 'into') return onMove({machineId: t.machineId, projectId: t.projectId}, t.name);
+			if (t.kind === 'clone') return onMove({machineId: t.machineId, clone: t.repository}, t.name);
+			if (t.kind === 'add') return onMove({machineId: t.machineId, add: t.repo, repository: t.repository}, t.name);
+			if (t.kind === 'pick') return (setPicking(t), setPickSel(0));
+			return;
+		}
+		setSel(moveSel(input, key, s, targets.length, true));
+	}, DIALOG);
+	if (picking) {
+		const entries: Entry[] = picking.choices.map(p => ({key: p.projectId, group: null, label: p.projectName, detail: ''}));
+		const rows = size.height - dialogChrome(copy.move.pickSubtitle, size.width);
+		return (
+			<Dialog width={size.width} title={copy.move.pickTitle(picking.name)} subtitle={copy.move.pickSubtitle} footer={copy.move.pickFooter}>
+				<EntryList entries={entries} sel={pickSel} rows={rows} />
+			</Dialog>
+		);
+	}
+	const detail = (t: MoveTarget): ReactNode => {
+		switch (t.kind) {
+			case 'into':
+				return <Text color={c.muted}>{copy.move.into(t.projectName)}</Text>;
+			case 'pick':
+				return <Text color={c.muted}>{copy.move.pick(t.choices.length)}</Text>;
+			case 'clone':
+				return <Text color={c.muted}>{copy.move.clone(t.repository)}</Text>;
+			case 'add':
+				return <Text color={c.muted}>{copy.move.add(t.repo.path)}</Text>;
+			case 'blocked':
+				return <Text color={c.err}>{t.why}</Text>;
+		}
+	};
+	const subtitle = copy.move.subtitle(machine);
+	const rows = size.height - dialogChrome(subtitle, size.width);
+	return (
+		<Dialog width={size.width} title={copy.move.title} subtitle={subtitle} footer={copy.move.footer}>
+			{list.state === 'asking' ? (
+				<Text color={c.muted}>{copy.move.asking(machine)}</Text>
+			) : list.state === 'error' ? (
+				<Text color={c.err}>{list.message}</Text>
+			) : targets.length === 0 ? (
+				<Text color={c.err}>{copy.move.none}</Text>
+			) : (
+				<EntryList entries={targets.map(t => ({key: t.name, group: null, label: t.name, detail: detail(t)}))} sel={s} rows={rows} />
+			)}
 		</Dialog>
 	);
 };

@@ -33,6 +33,7 @@ import type {
 	OutputRef,
 	Machine,
 	ModelOffer,
+	MoveTarget,
 	Msg,
 	NewProject,
 	PastedImage,
@@ -118,7 +119,18 @@ type ShellThread = {
 	// the machine it is on. T3 records nothing about it on the parent's side.
 	delegatedFrom?: {environmentId: string; threadId: string} | null;
 };
-type ShellProject = {id: string; title: string; workspaceRoot: string; archivedAt?: string | null; updatedAt: string; trackedFolders?: {path: string; name: string; discovered?: boolean}[]};
+// `repositoryIdentity` is the git remote T3 recognised in the project's folder,
+// which is how T3 finds the same project on another machine; it is null for a
+// folder with none, such as No project's.
+type ShellProject = {
+	id: string;
+	title: string;
+	workspaceRoot: string;
+	archivedAt?: string | null;
+	updatedAt: string;
+	trackedFolders?: {path: string; name: string; discovered?: boolean}[];
+	repositoryIdentity: {provider?: string; owner?: string; name?: string} | null;
+};
 type ShellItem =
 	| {kind: 'snapshot'; snapshot: {threads: ShellThread[]; projects: ShellProject[]}}
 	| {kind: 'synchronized'}
@@ -211,6 +223,20 @@ type SlashCommandInfo = {name: string; description?: string; input?: {hint?: str
 // `directEndpoints`: where other machines can reach this one, where it says.
 type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string; directEndpoints?: {httpBaseUrl: string}[] | null};
 type PeerLink = {environmentId: string; label: string; urls: string[]; status: string};
+// A machine T3 could move a thread to (threadHandoff.options): the project
+// there that has the thread's repository, or why there is none. With several
+// such projects T3 lists them to choose from; with none, it asks for a
+// project to be chosen and lists none.
+type HandoffOption = {
+	environmentId: string;
+	label: string;
+	projectId: string | null;
+	reason: string | null;
+	projectSelectionRequired?: boolean;
+	projectChoices?: {id: string; title: string; workspaceRoot: string}[];
+};
+// What a machine's T3 says about itself at its public address.
+type Descriptor = {serverVersion: string; capabilities: Record<string, unknown>};
 
 // ---- mapping ---------------------------------------------------------------
 
@@ -1663,6 +1689,58 @@ export const createT3Backend = (): Backend => {
 		if (!env.conn || env.state.state !== 'ready') throw new Error(`${env.label} is not connected`);
 		return env as Env & {conn: RpcConnection};
 	};
+	// Makes a folder in a machine's ~/git a T3 project for a thread moving
+	// there, once T3 has recognised it as the thread's own repository (the
+	// remote T3 matches projects by, which it reads after the project is made).
+	// T3 keeps what it read of a folder's remote, so a folder that held another
+	// repository earlier can still pass; T3's own move then refuses it, finding
+	// the thread's commits missing there. Either way the move that made the
+	// folder a project takes it away again (forgetProject) before saying why.
+	const addedFor = async (env: Env & {conn: RpcConnection}, repo: FoundRepo, repository: string): Promise<string> => {
+		const project = await backend.addRepo(repo);
+		try {
+			await sameRepository(env, project.id, repo, repository);
+		} catch (e) {
+			await forgetProject(env, project.id);
+			throw e;
+		}
+		return project.id;
+	};
+	const forgetProject = (env: Env & {conn: RpcConnection}, projectId: string) => env.conn.call('projects.mutate', {type: 'project.delete', commandId: randomUUID(), projectId});
+	const sameRepository = async (env: Env, projectId: string, repo: FoundRepo, repository: string): Promise<void> => {
+		type Identity = NonNullable<ShellProject['repositoryIdentity']>;
+		const recognised = await new Promise<Identity>((resolve, reject) => {
+			// Null until T3 has read the folder's remote.
+			const identity = () => env.projects.get(projectId)?.repositoryIdentity ?? null;
+			const now = identity();
+			if (now) return resolve(now);
+			const timer = setTimeout(() => {
+				listeners.delete(check);
+				reject(new Error(copy.move.unrecognised(repo.path, env.label)));
+			}, 10_000);
+			const check = () => {
+				const seen = identity();
+				if (!seen) return;
+				clearTimeout(timer);
+				listeners.delete(check);
+				resolve(seen);
+			};
+			listeners.add(check);
+		});
+		const named = `${recognised.owner}/${recognised.name}`;
+		if (named.toLowerCase() !== repository.toLowerCase()) throw new Error(copy.move.otherRepo(repo.path, env.label, named, repository));
+	};
+	// The version and capabilities a machine's T3 publishes, read afresh each
+	// time, since `t3tui update` can change them while t3tui runs.
+	const descriptorOf = async (env: Env): Promise<Descriptor> => {
+		if (!env.origin) throw new Error(`${env.label} is not connected`);
+		const res = await fetch(`${env.origin()}/.well-known/t3/environment`);
+		if (!res.ok) throw new Error(`${env.label} didn't say which T3 it runs (HTTP ${res.status})`);
+		return (await res.json()) as Descriptor;
+	};
+	// T3 0.1.15 brought moving threads, sending them (threadHandoff) and taking
+	// them in (which it publishes as threadImport) together.
+	const movesThreads = (d: Descriptor) => d.capabilities['threadImport'] === true;
 	// A project made just now reaches t3tui through its machine's project
 	// stream, and a thread can only be started in a project t3tui has heard of.
 	const reportedProject = async (env: Env, projectId: string, what: string): Promise<Project> => {
@@ -2214,6 +2292,95 @@ export const createT3Backend = (): Backend => {
 				title: `${t.title} (fork)`.slice(0, 120),
 			});
 			return targetThreadId;
+		},
+		// T3's own move (threadHandoff, T3 0.1.15 on): the thread's machine asks
+		// each machine it is linked to for the project there that has the thread's
+		// repository. A machine t3tui isn't connected to is listed but can't be
+		// chosen, since the moved thread is adopted and opened through t3tui's
+		// connection there.
+		moveTargets: async threadId => {
+			const env = envOfThread(threadId);
+			if (!env.conn) throw new Error(`${env.label} is not connected`);
+			const project = env.projects.get(shellThread(threadId).projectId);
+			if (!project) throw new Error(`The thread's project isn't on ${env.label}`);
+			const source = await descriptorOf(env);
+			if (!movesThreads(source)) throw new Error(copy.move.sourceTooOld(env.label, source.serverVersion));
+			// T3 moves the thread's work as git history, so it refuses a folder
+			// that isn't a repository, and finds the project on the other machine
+			// by the repository's remote.
+			if (project.workspaceRoot === env.config?.scratchWorkspaceRoot) throw new Error(copy.move.scratch);
+			const repo = project.repositoryIdentity;
+			if (!repo) throw new Error(copy.move.noRemote(project.title));
+			const {options} = await env.conn.call<{options: HandoffOption[]}>('threadHandoff.options', {threadId});
+			return Promise.all(
+				options.map(async (o): Promise<MoveTarget> => {
+					const there = [...envs.values()].find(e => e.environmentId === o.environmentId);
+					const name = there?.label ?? shortLabel(o.label);
+					const blocked = (why: string): MoveTarget => ({name, kind: 'blocked', why});
+					if (!there?.conn || there.state.state !== 'ready') return blocked(copy.move.notConnected(name));
+					const theirs = await descriptorOf(there);
+					if (!movesThreads(theirs)) return blocked(copy.move.tooOld(name, theirs.serverVersion));
+					if (o.projectId) {
+						const p = there.projects.get(o.projectId);
+						if (!p) throw new Error(`T3 named project ${o.projectId} on ${name}, which t3tui hasn't heard of`);
+						return {name, kind: 'into', machineId: there.id, projectId: p.id, projectName: p.title};
+					}
+					if (o.projectChoices?.length) return {name, kind: 'pick', machineId: there.id, choices: o.projectChoices.map(p => ({projectId: p.id, projectName: p.title}))};
+					if (o.reason == null) throw new Error(`T3 on ${env.label} named no project on ${name} and gave no reason`);
+					// No project there has the repository (T3 asks for one to be
+					// chosen and offers none), so it becomes one there first: the
+					// folder of that name in the machine's ~/git, which t3tui checks
+					// is the same repository once T3 has looked at it, or else a clone.
+					if (o.projectSelectionRequired && repo.provider === 'github') {
+						if (!repo.owner || !repo.name) throw new Error(`T3 recognised ${project.title} as a GitHub repository without naming its owner and name`);
+						const repository = `${repo.owner}/${repo.name}`;
+						const known = new Set([...there.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
+						const found = (await reposIn(there.conn)).find(r => r.name === repo.name && !known.has(r.root));
+						if (found) return {name, kind: 'add', machineId: there.id, repository, repo: {machineId: there.id, name: found.name, path: `~/git/${found.name}`, root: found.root}};
+						return {name, kind: 'clone', machineId: there.id, repository};
+					}
+					return blocked(o.reason);
+				}),
+			);
+		},
+		moveThread: async (threadId, plan, onProgress) => {
+			const env = envOfThread(threadId);
+			if (!env.conn) throw new Error(`${env.label} is not connected`);
+			const there = readyEnv(plan.machineId);
+			if (!there.environmentId) throw new Error(`${there.label} hasn't said which T3 machine it is yet`);
+			// A folder made a project for this move, which a move that fails takes
+			// away again. A clone stays: it is the thread's own repository, there
+			// to move into next time.
+			let added: string | null = null;
+			let projectId: string;
+			if ('clone' in plan) projectId = (await backend.cloneRepo(plan.machineId, plan.clone, clone => onProgress({stage: 'cloning', clone}))).id;
+			else if ('add' in plan) projectId = added = await addedFor(there, plan.add, plan.repository);
+			else projectId = plan.projectId;
+			onProgress({stage: 'moving'});
+			let moved: {state: string; threadId?: string};
+			try {
+				// T3 sends the conversation and a git bundle of the thread's folder,
+				// uncommitted work included, and the other machine checks it out in
+				// a worktree and starts a turn that carries on from there. It
+				// resolves once the thread is there, or rejects saying why not (a
+				// turn still running, say).
+				moved = await env.conn.call('threadHandoff.start', {threadId, environmentId: there.environmentId, projectId});
+			} catch (e) {
+				if (added) await forgetProject(there, added);
+				if (e instanceof RpcError) throw new Error(copy.move.refused(there.label, e.detail));
+				throw e;
+			}
+			if (moved.state !== 'departed' || !moved.threadId) throw new Error(copy.move.unfinished(there.label, moved.state));
+			try {
+				// A moved thread stays a guest of the link it came over (it can't be
+				// moved on) until its user adopts it, which T3's own client does as
+				// soon as it has arrived.
+				await there.conn.call('threadHandoff.adopt', {threadId: moved.threadId});
+				await dispatch(env, {type: 'thread.archive', threadId});
+			} catch (e) {
+				throw new Error(copy.move.afterwards(there.label, env.label, (e as Error).message));
+			}
+			return moved.threadId;
 		},
 		rewind: async (threadId, userItemId) => {
 			const p = projections.get(threadId);

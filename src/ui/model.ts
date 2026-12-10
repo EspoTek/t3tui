@@ -222,6 +222,25 @@ export type RepoScan = {state: 'done'; repos: FoundRepo[]} | {state: 'error'; me
 // has started) and how far through it is, where git says.
 export type CloneProgress = {repository: string; stage: string | null; percent: number | null};
 
+// A machine a thread can be moved to with T3's own move (T3 0.1.15 and
+// newer), with what moving there does: the thread joins the project there that
+// has its repository, or one of several such projects. With none, t3tui first
+// makes the repo a T3 project there: the folder of that name in its ~/git
+// (`add`), or else a clone of it (`clone`). `blocked` says why it can't go there.
+export type MoveTarget = {name: string} & (
+	| {kind: 'into'; machineId: string; projectId: string; projectName: string}
+	| {kind: 'pick'; machineId: string; choices: {projectId: string; projectName: string}[]}
+	| {kind: 'add'; machineId: string; repo: FoundRepo; repository: string}
+	| {kind: 'clone'; machineId: string; repository: string}
+	| {kind: 'blocked'; why: string}
+);
+// Where a move goes: a project on the machine, a folder in its ~/git to make
+// a project of first, or a repo (owner/name on GitHub) to clone there first.
+export type MovePlan = {machineId: string; projectId: string} | {machineId: string; add: FoundRepo; repository: string} | {machineId: string; clone: string};
+// How far a move has got: cloning the repo on the other machine (when the
+// plan says to), then T3 moving the thread.
+export type MoveProgress = {stage: 'cloning'; clone: CloneProgress} | {stage: 'moving'};
+
 // A new thread is created by its first message, so nothing empty is left behind.
 export type NewThread = {projectId: string; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; text: string; images: PastedImage[]};
 
@@ -328,6 +347,14 @@ export type Backend = {
 	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.
 	fork: (threadId: string) => Promise<string>;
+	// The machines T3 can move the thread to from its own, as T3 sees them.
+	// Rejects, saying why, when the thread's machine can't move threads at all.
+	moveTargets: (threadId: string) => Promise<MoveTarget[]>;
+	// Moves the thread with T3's own move, cloning its repo on the other
+	// machine first when the plan says so, then archives the original.
+	// Resolves to the thread's id on the machine it moved to. `onProgress` sees
+	// how far it has got.
+	moveThread: (threadId: string, plan: MovePlan, onProgress: (p: MoveProgress) => void) => Promise<string>;
 	createThread: (t: NewThread) => Promise<string>;
 	createProject: (p: NewProject) => Promise<Project>;
 	// Looks in the machine's ~/git again; what it finds shows in the

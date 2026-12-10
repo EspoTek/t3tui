@@ -11,10 +11,11 @@
 export class RpcError extends Error {
 	constructor(
 		readonly method: string,
-		message: string,
+		// What T3 said went wrong, without the method in front of it.
+		readonly detail: string,
 		readonly cause_: unknown,
 	) {
-		super(`${method}: ${message}`);
+		super(`${method}: ${detail}`);
 	}
 }
 

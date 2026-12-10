@@ -98,5 +98,27 @@ const table = markdownRows('| l | r |\n|:--|--:|\n| a | **b** |', 80);
 eq('a table is drawn in box lines, each column aligned as its divider says', shown(table), ['┌───┬───┐', '│ l │ r │', '├───┼───┤', '│ a │ b │', '└───┴───┘']);
 eq('its header is bold gold', [spanOf(table, 'l')?.bold, spanOf(table, 'l')?.color], [true, reply.label]);
 eq('a column of figures with no alignment of its own is aligned right', shown(markdownRows('| what | n |\n|---|---|\n| x | 64 |\n| y | 9 |', 80)).slice(3, 5), ['│ x    │ 64 │', '│ y    │  9 │']);
+// A research reply's table of sentences, wider than the transcript: its cells
+// wrap in their columns instead of being cut, and rules part the rows.
+const wide = markdownRows(
+	'| Material | Watch for |\n|---|---|\n| **Kovax Super Buflex** K-3000 | Sold for dry use, so wet behaviour is unknown. |\n| Micro-Mesh | The set only finds the grade. |',
+	36,
+);
+eq('a table too wide for the width wraps its cells in their columns', shown(wide), [
+	'┌───────────────┬──────────────────┐',
+	'│ Material      │ Watch for        │',
+	'├───────────────┼──────────────────┤',
+	'│ Kovax Super   │ Sold for dry     │',
+	'│ Buflex K-3000 │ use, so wet      │',
+	'│               │ behaviour is     │',
+	'│               │ unknown.         │',
+	'├───────────────┼──────────────────┤',
+	'│ Micro-Mesh    │ The set only     │',
+	'│               │ finds the grade. │',
+	'└───────────────┴──────────────────┘',
+]);
+eq('every row of a wrapped table is exactly the width', wide.map(width), new Array(wide.length).fill(36));
+eq('bold split by the wrap stays bold on both lines', [spanOf(wide, 'Kovax Super')?.bold, spanOf(wide, 'Buflex')?.bold], [true, true]);
+eq('a word longer than its column breaks mid-word', shown(markdownRows('| a | b |\n|---|---|\n| abcdefghij | x |', 11)).slice(3, 7), ['│ abc │ x │', '│ def │   │', '│ ghi │   │', '│ j   │   │']);
 
 process.exit(failures ? 1 : 0);

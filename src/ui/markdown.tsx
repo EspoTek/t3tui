@@ -404,36 +404,72 @@ const listRows = (list: Tokens.List, width: number, cx: Context): Row[] => {
 
 // A table drawn with quiet box lines and a bold gold header. Each column is
 // aligned as its divider says, and a column the divider leaves unaligned whose
-// cells are all figures (64, ~26M, 11%) is aligned right. Columns that don't
-// fit are narrowed from the widest down, and their cells end in …
+// cells are all figures (64, ~26M, 11%) is aligned right.
+//
+// A table too wide for the width keeps all its text: its cells wrap inside
+// their columns, as GitHub and Claude Code wrap them. Each column gets room for
+// its longest word, and the width left over goes to the columns in proportion
+// to how much more they need to show their longest line whole. A column whose
+// longest word won't fit either is narrowed from the widest down, and its words
+// break mid-word. Once any row runs over more than one line, a rule is drawn
+// between rows, so you can tell where one row ends and the next begins.
 const FIGURE = /^[~≈<>]?[$€£]?\d[\d.,]*[kKmMbB%]?$/;
+const longest = (parts: string[]) => Math.max(1, ...parts.map(p => p.length));
+const columnWidths = (grid: Styled[][], cols: number, room: number): number[] => {
+	const column = (i: number) => grid.map(r => r[i]?.text ?? '');
+	const whole = Array.from({length: cols}, (_, i) => longest(column(i).flatMap(t => t.split('\n'))));
+	const fits = whole.reduce((a, b) => a + b, 0);
+	if (fits <= room) return whole;
+	const widths = Array.from({length: cols}, (_, i) => longest(column(i).flatMap(t => t.split(/[ \n]+/))));
+	const spare = room - widths.reduce((a, b) => a + b, 0);
+	if (spare <= 0) {
+		while (widths.reduce((a, b) => a + b, 0) > room && Math.max(...widths) > 1) widths[widths.indexOf(Math.max(...widths))]!--;
+		return widths;
+	}
+	const want = whole.map((w, i) => w - widths[i]!);
+	const wanted = want.reduce((a, b) => a + b, 0);
+	const share = want.map(n => (spare * n) / wanted);
+	share.forEach((s, i) => (widths[i]! += Math.floor(s)));
+	// The columns left furthest short of their share get the odd columns over.
+	const order = share.map((s, i) => ({i, rest: s - Math.floor(s)})).sort((a, b) => b.rest - a.rest);
+	for (let left = room - widths.reduce((a, b) => a + b, 0), k = 0; left > 0; left--, k++) widths[order[k % cols]!.i]!++;
+	return widths;
+};
 const tableRows = (table: Tokens.Table, width: number, cx: Context): Row[] => {
 	const grid = [table.header, ...table.rows].map((cells, r) => cells.map(cell => styledText(cell.tokens, r === 0 ? {bold: true, color: reply.label} : cx.look, cx)));
 	const cols = table.header.length;
-	const widths = Array.from({length: cols}, (_, i) => Math.max(1, ...grid.map(r => r[i]?.text.length ?? 0)));
-	const room = width - (cols * 3 + 1);
-	while (widths.reduce((a, b) => a + b, 0) > room && Math.max(...widths) > 3) widths[widths.indexOf(Math.max(...widths))]!--;
+	const widths = columnWidths(grid, cols, width - (cols * 3 + 1));
 	const align = widths.map((_, i) => {
 		if (table.align[i]) return table.align[i];
 		const figures = grid.slice(1).map(r => (r[i]?.text ?? '').trim()).filter(Boolean);
 		return figures.length && figures.every(v => FIGURE.test(v)) ? 'right' : 'left';
 	});
 	const line = (l: string, m: string, r: string): Row => [{text: l + widths.map(w => '─'.repeat(w + 2)).join(m) + r, color: reply.tableLine}];
-	const row = (cells: Styled[]): Row => [
-		...widths.flatMap((w, i): Span[] => {
+	// A row of the table as the terminal rows its tallest cell needs.
+	const rows = (cells: Styled[]): Row[] => {
+		const wrapped = widths.map((w, i) => {
 			const cell = cells[i] ?? {text: '', look: []};
-			const gap = Math.max(0, w - cell.text.length);
-			const before = align[i] === 'right' ? gap : align[i] === 'center' ? Math.floor(gap / 2) : 0;
-			return [
-				{text: i === 0 ? '│ ' : ' │ ', color: reply.tableLine},
-				...(before ? [{text: ' '.repeat(before)}] : []),
-				...cut(spansOf(cell.text, cell.look), w),
-				...(gap > before ? [{text: ' '.repeat(gap - before)}] : []),
-			];
-		}),
-		{text: ' │', color: reply.tableLine},
-	];
-	return [line('┌', '┬', '┐'), row(grid[0]!), line('├', '┼', '┤'), ...grid.slice(1).map(row), line('└', '┴', '┘')];
+			return wrapMarked(cell.text, cell.look, w).map(l => ({text: l.text, spans: spansOf(l.text, l.mark)}));
+		});
+		const height = Math.max(...wrapped.map(lines => lines.length));
+		return Array.from({length: height}, (_, k): Row => [
+			...widths.flatMap((w, i): Span[] => {
+				const part = wrapped[i]![k] ?? {text: '', spans: []};
+				const gap = Math.max(0, w - part.text.length);
+				const before = align[i] === 'right' ? gap : align[i] === 'center' ? Math.floor(gap / 2) : 0;
+				return [
+					{text: i === 0 ? '│ ' : ' │ ', color: reply.tableLine},
+					...(before ? [{text: ' '.repeat(before)}] : []),
+					...part.spans,
+					...(gap > before ? [{text: ' '.repeat(gap - before)}] : []),
+				];
+			}),
+			{text: ' │', color: reply.tableLine},
+		]);
+	};
+	const body = grid.slice(1).map(rows);
+	const between = body.some(r => r.length > 1) ? [line('├', '┼', '┤')] : [];
+	return [line('┌', '┬', '┐'), ...rows(grid[0]!), line('├', '┼', '┤'), ...body.flatMap((r, i) => (i ? [...between, ...r] : r)), line('└', '┴', '┘')];
 };
 
 // ---- headings and paragraphs

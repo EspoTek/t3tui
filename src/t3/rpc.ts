@@ -7,6 +7,17 @@
 // The server pauses a stream after 8 un-acknowledged chunks, so every Chunk is
 // Acked as it arrives. Streams are re-requested after a reconnect; their
 // handlers see a fresh snapshot, as on first connect.
+//
+// A connection can stop carrying anything without closing: a laptop that
+// slept, or a machine that dropped off the tailnet for a while. The socket
+// then stays open for many minutes (TCP keeps retrying), and the threads
+// would sit there looking live while nothing reaches them. So, as T3 Code's
+// own client does (Effect RPC's socket protocol, with T3's 5 s ping and 15 s
+// timeout), a ping goes out every PING_EVERY_MS, anything that arrives counts
+// as an answer, and a ping still unanswered once nothing has arrived for
+// ANSWER_WITHIN_MS drops the connection and connects again.
+const PING_EVERY_MS = 5_000;
+const ANSWER_WITHIN_MS = 15_000;
 
 export class RpcError extends Error {
 	constructor(
@@ -83,10 +94,34 @@ export class RpcConnection {
 			ws.onopen = () => resolve();
 			ws.onerror = () => reject(new Error(`could not connect to ${this.label}`));
 		});
-		ws.onmessage = ev => this.receive(String(ev.data));
-		ws.onclose = () => this.dropped(`connection to ${this.label} closed`);
-		ws.onerror = () => this.dropped(`connection to ${this.label} failed`);
-		this.pingTimer = setInterval(() => this.raw({_tag: 'Ping'}), 10_000);
+		// A socket given up on (see the ping below) can still deliver what was
+		// on its way, or close, long after its replacement is up; its events
+		// are no longer this connection's.
+		const current = () => this.ws === ws;
+		// Wall-clock time, so that time spent asleep counts as silence.
+		let heard = Date.now();
+		let pinged = false;
+		ws.onmessage = ev => {
+			if (!current()) return;
+			heard = Date.now();
+			pinged = false;
+			this.receive(String(ev.data));
+		};
+		ws.onclose = () => {
+			if (current()) this.dropped(`connection to ${this.label} closed`);
+		};
+		ws.onerror = () => {
+			if (current()) this.dropped(`connection to ${this.label} failed`);
+		};
+		this.pingTimer = setInterval(() => {
+			if (pinged && Date.now() - heard > ANSWER_WITHIN_MS) {
+				this.dropped(`${this.label} stopped answering`);
+				ws.close();
+				return;
+			}
+			pinged = true;
+			this.raw({_tag: 'Ping'});
+		}, PING_EVERY_MS);
 		this.setState({state: 'ready', detail: null});
 		for (const s of this.streams) this.request(s);
 	}

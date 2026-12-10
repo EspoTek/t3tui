@@ -363,10 +363,8 @@ const layout = (thread: ThreadFields, messages: Msg[] | null, width: number, exp
 			owners.push(owner);
 		}
 	};
-	if (messages === null) {
-		add([[], [{text: '  Loading…', color: c.muted}]], null);
-		return {rows: out, owners};
-	}
+	// Not arrived yet: the header alone, and the view adds its LoadingLine.
+	if (messages === null) return {rows: out, owners};
 	const key = {width, expanded, day, keywords: thread.provider === 'claude'};
 	let run: Tool[] = [];
 	const endRun = () => {
@@ -423,6 +421,22 @@ export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}
 	);
 };
 
+// While a thread's conversation is on its way (from another machine, often
+// over a slow link): the thread list's spinner and what is being waited on,
+// under the header where the conversation will start. Like WorkingLine it
+// keeps its own clock.
+export const LoadingLine = ({text}: {text: string}) => {
+	const tick = useTick(80);
+	return (
+		<Box flexShrink={0} marginTop={1}>
+			<Text>
+				<Text color={c.working}>{`  ${g.spinner[tick % g.spinner.length]}`}</Text>
+				<Text color={c.muted}>{` ${text}`}</Text>
+			</Text>
+		</Box>
+	);
+};
+
 // A plan in its box, as the conversation draws it, for the prompt that asks
 // about it: at most `maxRows` of it, and a line saying how much more there is.
 export const planBoxRows = (markdown: string, width: number, maxRows: number): Row[] => {
@@ -463,10 +477,13 @@ export const Transcript = ({
 	pane,
 	selected,
 	scrollBy,
+	loading,
 	children,
 }: {
 	thread: Thread;
+	// null until the conversation has arrived; `loading` says what it waits on.
 	messages: Msg[] | null;
+	loading: string;
 	width: number;
 	scroll: number | null;
 	onOverflow: (rows: number) => void;
@@ -532,6 +549,7 @@ export const Transcript = ({
 					const columns = columnsOf(selected, top + i);
 					return <RowView key={top + i} row={columns ? highlighted(row, columns, width) : row} />;
 				})}
+				{messages === null ? <LoadingLine text={loading} /> : null}
 			</Box>
 			{children ? (
 				<Box flexShrink={0} flexDirection="column">

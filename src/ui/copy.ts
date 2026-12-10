@@ -208,6 +208,13 @@ export const copy = {
 		starting: 'Starting the thread…',
 		failed: (detail: string) => `T3: ${detail}`,
 		reconnecting: (machine: string) => `Reconnecting to ${machine}…`,
+		// Under the header of a thread whose conversation hasn't arrived yet.
+		loading: 'Loading this thread…',
+		syncing: (machine: string) => `Syncing this thread from ${machine}…`,
+		// After a restart, until the thread you had open is listed. `machines`
+		// are the ones not yet listed, empty before T3 has named them.
+		reopening: (machines: string[]) =>
+			machines.length ? `Syncing with ${machines.length > 1 ? `${machines.slice(0, -1).join(', ')} and ${machines.at(-1)}` : machines[0]} to reopen your thread…` : 'Reopening your thread…',
 		rereadFailed: (machine: string, detail: string) => `Couldn't refresh this thread from ${machine} (${detail}); trying again`,
 		empty: `There are no threads yet; press ${M}+n to start one.`,
 	},

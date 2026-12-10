@@ -8,7 +8,7 @@ import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, u
 import {basename} from 'node:path';
 import {homedir} from 'node:os';
 import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
-import {Header, Transcript, WorkingLine} from './Transcript.tsx';
+import {Header, LoadingLine, Transcript, WorkingLine} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
@@ -77,6 +77,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const {resume, release, leftover} = session;
 	const order = navOrder(snap.threads);
 	const [currentId, setCurrentId] = useState<string | null>(resume ? resume.currentId : null);
+	// The thread a restart left open, until it is listed or can't be. It is
+	// listed only once its machine has connected and sent its threads, and the
+	// resume file doesn't say which machine that is, so t3tui waits for every
+	// machine to be listed or to have failed to connect before it gives up on
+	// the thread and opens the new-thread screen.
+	const [reopening, setReopening] = useState<string | null>(resume && resume.openDraftId === null ? resume.currentId : null);
 	// Every new thread not yet sent, newest first: the one on the new-thread
 	// screen (`openDraftId`) and the ones waiting in Needs attention.
 	const [drafts, setDrafts] = useState<Draft[]>(resume ? resume.drafts : []);
@@ -192,6 +198,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const act = (p: Promise<unknown>) => p.catch((e: Error) => showToast(e.message, c.err, 10_000));
 
 	const current: Thread | null = snap.threads.find(t => t.id === currentId) ?? null;
+	// Still waiting for the thread a restart left open (see `reopening`), and
+	// the machines that haven't yet listed their threads or failed to connect.
+	const reopeningNow = reopening !== null && reopening === currentId && !current && !draft;
+	const unlisted = snap.machines.filter(m => m.connecting || (m.online && !m.listed));
 	// Where the text in the input belongs: the new-thread screen's draft, or the open thread.
 	const place = draft?.id ?? current?.id ?? NOWHERE;
 	const placeNow = useRef(place);
@@ -363,14 +373,19 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => {
 		if (current) {
 			if (awaiting.current === current.id) awaiting.current = null;
+			if (reopening !== null) setReopening(null);
 			return;
 		}
 		if (draft || awaiting.current) return;
+		if (reopeningNow) {
+			if (!snap.machinesListed || unlisted.length) return;
+			setReopening(null);
+		}
 		// Projects arrive together with the threads, so having one means T3's list
 		// is in. The machines are watched too, for a default machine that is
 		// still connecting.
 		if (snap.projects.length && snap.models.length) openNew(true);
-	}, [current, draft, snap.projects.length, snap.models.length, snap.machines, snap.machinesListed]);
+	}, [current, draft, reopening, snap.projects.length, snap.models.length, snap.machines, snap.machinesListed]);
 	useEffect(() => {
 		if (current) backend.openThread(current.id);
 	}, [current?.id, backend]);
@@ -556,6 +571,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}, [starting, detail]);
 	// The thread whose conversation is drawn.
 	const view = draft ? null : (current ?? starting?.thread ?? null);
+	// What the conversation is waiting on until it arrives: this machine, or
+	// another one it is synced from, or one whose connection has dropped.
+	const loadingText = (() => {
+		if (!view) return '';
+		const machine = snap.machines.find(m => m.id === view.machineId);
+		if (!machine) throw new Error(`Thread ${view.id} is on machine ${view.machineId}, which isn't among T3's machines`);
+		if (machine.local) return copy.connection.loading;
+		return machine.online ? copy.connection.syncing(machine.name) : copy.connection.reconnecting(machine.name);
+	})();
 	// The model as T3's list has it: the draft's, or the current thread's.
 	const threadModel = current ? (snap.models.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
 	// A draft keeps the model it was given, and a restart brings it back as it
@@ -1311,16 +1335,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (view) {
 		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy}>
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} loading={loadingText}>
 				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
 	} else {
 		body = (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" justifyContent="center" alignItems="center">
-				<Text color={snap.connection.state === 'error' ? c.err : c.muted}>
+				{reopeningNow && !awaiting.current && snap.connection.state !== 'error' ? (
+					<LoadingLine text={copy.connection.reopening(snap.machinesListed ? unlisted.map(m => m.name) : [])} />
+				) : (
+					<Text color={snap.connection.state === 'error' ? c.err : c.muted}>
 					{awaiting.current ? copy.connection.starting : snap.connection.state === 'ready' ? (waiting ?? copy.connection.empty) : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
-				</Text>
+					</Text>
+				)}
 			</Box>
 		);
 	}

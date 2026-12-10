@@ -55,6 +55,6 @@ export const updateCommand = async (args: string[], build: Build | null, platfor
 		}
 	};
 	await step('updating t3tui', () => updateSelf(build, platform, target));
-	await step('updating T3', () => updateT3(realT3World(homedir(), say)));
+	await step('updating T3', () => updateT3(realT3World(homedir(), platform.kind, say)));
 	return failed ? 1 : 0;
 };

@@ -1042,11 +1042,39 @@ export const runtimeOrigin = (): string => {
 	return (JSON.parse(readFileSync(file, 'utf8')) as {origin: string}).origin;
 };
 
-// A bearer token for this machine's server, minted from the local T3 state
-// the same way T3's own CLI does it. `t3` is the program that mints it: 't3'
-// on your PATH, or a full path where there is no PATH to go by (`t3tui
-// update` run by launchd or systemd).
-export const localToken = (t3: string): string => execFileSync(t3, ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+// The server running on this machine, as server-runtime.json describes it.
+export type Running = {version: string; serviceManaged: boolean};
+
+export const parseRunning = (text: string, file: string): Running => {
+	const o = JSON.parse(text) as {serverVersion?: unknown; serviceManaged?: unknown};
+	if (typeof o.serverVersion !== 'string' || typeof o.serviceManaged !== 'boolean') throw new Error(`${file} has no serverVersion or serviceManaged`);
+	return {version: o.serverVersion, serviceManaged: o.serviceManaged};
+};
+
+// The t3 of the version the server runs, which T3 keeps in its runtime folder.
+// Only that one may mint a login while the server runs: once `t3 update` has
+// moved the t3 command on, the newer t3 refuses ("Another T3 Code process ...
+// owns userdata, and this CLI would change its database schema. Use the `t3`
+// that matches the running server"), and it stays moved on until the server
+// restarts, which `t3tui update` holds back while turns are running.
+export const serverT3 = (t3Home: string, version: string) => join(t3Home, 'runtime', 'versions', version, 't3');
+
+// A bearer token for this machine's server, which runs T3 `version`, minted
+// from the local T3 state by that version's own t3, as T3's CLI does it.
+// By full path, so it needs nothing on your PATH (`t3tui update` runs from
+// launchd or systemd with none).
+export const localToken = (version: string): string => {
+	const t3 = serverT3(T3_HOME, version);
+	if (!existsSync(t3)) throw new Error(`this machine's T3 server runs T3 ${version}, but ${t3} is missing, and only that version's t3 can log in to it`);
+	return execFileSync(t3, ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+};
+
+// The version of the server running on this machine now.
+export const runningVersion = (): string => {
+	const file = SERVER_RUNTIME_FILE;
+	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing). Open T3 Code or run \`t3 serve\`.`);
+	return parseRunning(readFileSync(file, 'utf8'), file).version;
+};
 
 // A connection to this machine's server for the commands that run without
 // the workspace (`t3tui link`, `t3tui update`), with a token from localToken.
@@ -1266,7 +1294,7 @@ export const createT3Backend = (): Backend => {
 	const origin = runtimeOrigin();
 	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
-	attach(local, runtimeOrigin, localToken('t3'));
+	attach(local, runtimeOrigin, localToken(runningVersion()));
 	const conn = local.conn!;
 
 	// Who this machine is, and the other machines it's linked to. A linked

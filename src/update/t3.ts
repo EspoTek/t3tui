@@ -1,7 +1,8 @@
 import {spawn, execFile} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {SERVER_RUNTIME_FILE, T3_HOME, localConnection, localToken} from '../t3/backend.ts';
+import {SERVER_RUNTIME_FILE, localConnection, localToken, parseRunning, type Running} from '../t3/backend.ts';
+import type {Platform} from './install.ts';
 
 // `t3tui update`'s second half: bringing this machine's T3 up to date.
 //
@@ -24,9 +25,6 @@ export const TURN_WAIT_MINUTES = 90;
 export const CHECK_EVERY_MS = 60_000;
 // How long the restarted server has to come back and report the new version.
 export const COME_BACK_MS = 120_000;
-
-// The server running on this machine, as server-runtime.json describes it.
-export type Running = {version: string; serviceManaged: boolean};
 
 // Everything updateT3 does to the world, so the tests can drive it with a
 // made-up T3 and clock.
@@ -125,21 +123,8 @@ export const parseT3Version = (printed: string) => {
 	return m[1]!;
 };
 
-export const parseRunning = (text: string, file: string): Running => {
-	const o = JSON.parse(text) as {serverVersion?: unknown; serviceManaged?: unknown};
-	if (typeof o.serverVersion !== 'string' || typeof o.serviceManaged !== 'boolean') throw new Error(`${file} has no serverVersion or serviceManaged`);
-	return {version: o.serverVersion, serviceManaged: o.serviceManaged};
-};
-
 type ShellThread = {title: string; activeRunId: string | null};
 type ShellItem = {kind: string; snapshot?: {threads: ShellThread[]}};
-
-// The t3 of the version the server runs, which T3 keeps in its runtime folder.
-// Only that one may mint a login while the server runs: once `t3 update` has
-// moved the t3 command on, the newer t3 refuses ("Another T3 Code process ...
-// owns userdata, and this CLI would change its database schema. Use the `t3`
-// that matches the running server").
-export const serverT3 = (t3Home: string, version: string) => join(t3Home, 'runtime', 'versions', version, 't3');
 
 // The threads with a turn in progress, from one fresh look at this machine's
 // server. A thread that only waits (on a background command, a subagent or
@@ -173,7 +158,58 @@ const t3Version = (t3: string): Promise<string> =>
 		execFile(t3, ['--version'], {env: T3_ENV(), timeout: 60_000}, (error, stdout) => (error ? reject(new Error(`t3 --version failed: ${error.message}`)) : resolve(parseT3Version(stdout)))),
 	);
 
-export const realT3World = (home: string, say: (line: string) => void): T3World => {
+// T3's own restart can't unload its launch agent on macOS 15: it runs
+// `launchctl bootout --wait`, and macOS 15's launchctl has no --wait (27's
+// has), so it refuses the command as a usage error (exit 64). T3 carries on
+// regardless, and its `launchctl bootstrap` then fails (exit 5) because the
+// old job still holds the label, leaving the old server running. That is T3's bug
+// pingdotgg/t3code#11995, still open; the workaround here is the one its
+// maintainers give there. On every Mac t3tui unloads the job itself first,
+// with a plain bootout, and waits until launchd no longer lists it; T3's
+// restart then finds nothing to unload (its bootout fails as optional, with
+// 64 on macOS 15 and "no such process" on 27) and loads the job afresh from
+// the plist `t3 update` rewrote for the new version.
+//
+// launchctl's `kickstart -k` would restart the server too, but it keeps the
+// job launchd loaded, so the old version's launcher and PATH stay in force.
+const LAUNCH_AGENT = 'com.t3tools.t3code.service';
+// As long as T3 itself allows a stop to take, beyond the job's own
+// 90-second ExitTimeOut.
+export const UNLOAD_MS = 120_000;
+
+// What launchctl answered: its exit status and everything it printed.
+export type Launchctl = (args: string[]) => Promise<{code: number; output: string}>;
+
+const launchctl: Launchctl = args =>
+	new Promise((resolve, reject) =>
+		execFile('/bin/launchctl', args, {timeout: 30_000}, (error, stdout, stderr) => {
+			if (error && typeof error.code !== 'number') return reject(new Error(`launchctl ${args.join(' ')} failed: ${error.message}`));
+			resolve({code: error ? (error.code as number) : 0, output: `${stdout}${stderr}`.trim()});
+		}),
+	);
+
+// launchctl print's exit when the job isn't loaded (ESRCH as launchctl reports it).
+const NOT_LOADED = 113;
+
+export const unloadLaunchAgent = async (run: Launchctl, uid: number, say: (line: string) => void, sleep: (ms: number) => Promise<void>, now: () => number) => {
+	const target = `gui/${uid}/${LAUNCH_AGENT}`;
+	say(`unloading ${target} first, which T3's own restart can't do on macOS 15 (pingdotgg/t3code#11995)`);
+	const out = await run(['bootout', target]);
+	if (out.code !== 0) throw new Error(`launchctl bootout ${target} exited with ${out.code}: ${out.output}`);
+	const start = now();
+	for (;;) {
+		const print = await run(['print', target]);
+		if (print.code === NOT_LOADED) return;
+		if (print.code !== 0) throw new Error(`launchctl print ${target} exited with ${print.code}: ${print.output}`);
+		if (now() - start >= UNLOAD_MS) throw new Error(`launchctl still lists ${target} ${UNLOAD_MS / 1000} seconds after unloading it, so T3 is stopping but can't be started again yet; once it is gone, run t3 service restart`);
+		await sleep(1000);
+	}
+};
+
+const sleep = (ms: number) => new Promise<void>(done => setTimeout(done, ms));
+const now = () => Date.now();
+
+export const realT3World = (home: string, kind: Platform['kind'], say: (line: string) => void): T3World => {
 	const t3 = t3Command(home);
 	const file = SERVER_RUNTIME_FILE;
 	// Missing while the service restarts, which is the one time it may be.
@@ -182,9 +218,7 @@ export const realT3World = (home: string, say: (line: string) => void): T3World 
 	// needed, rather than one a minute while turns run.
 	const tokens = new Map<string, string>();
 	const tokenFor = (version: string) => {
-		const minter = serverT3(T3_HOME, version);
-		if (!existsSync(minter)) throw new Error(`the server runs T3 ${version}, but ${minter} is missing, and only that version's t3 can log in to it`);
-		const token = tokens.get(version) ?? localToken(minter);
+		const token = tokens.get(version) ?? localToken(version);
 		tokens.set(version, token);
 		return token;
 	};
@@ -197,9 +231,12 @@ export const realT3World = (home: string, say: (line: string) => void): T3World 
 			if (running === null) throw new Error('no T3 server is running on this machine to ask about its threads');
 			return busyThreads(tokenFor(running.version));
 		},
-		restart: () => runT3(t3, ['service', 'restart'], say),
-		sleep: ms => new Promise(done => setTimeout(done, ms)),
-		now: () => Date.now(),
+		restart: async () => {
+			if (kind === 'macos-arm64') await unloadLaunchAgent(launchctl, process.getuid!(), say, sleep, now);
+			await runT3(t3, ['service', 'restart'], say);
+		},
+		sleep,
+		now,
 		say,
 	};
 };

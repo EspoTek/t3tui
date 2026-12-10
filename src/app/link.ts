@@ -12,7 +12,7 @@ import {execFileSync} from 'node:child_process';
 import {chmodSync, mkdirSync, writeFileSync} from 'node:fs';
 import {hostname} from 'node:os';
 import {dirname} from 'node:path';
-import {TOKENS_FILE, localConnection, localToken, readTokens} from '../t3/backend.ts';
+import {TOKENS_FILE, localConnection, localToken, readTokens, runningVersion} from '../t3/backend.ts';
 
 type PeerLink = {environmentId: string; label: string; urls: string[]};
 
@@ -24,7 +24,7 @@ const accepts = async (url: string, token: string): Promise<boolean> => {
 };
 
 export const link = async () => {
-	const conn = localConnection(localToken('t3'));
+	const conn = localConnection(localToken(runningVersion()));
 	const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
 	conn.close();
 	if (!links.length) {

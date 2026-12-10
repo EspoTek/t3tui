@@ -8,7 +8,8 @@ import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NIGHTLY_HOUR, commandOf, declineNightly, declinedFile, nightlyState, scheduleFiles} from '../src/update/nightly.ts';
-import {CHECK_EVERY_MS, COME_BACK_MS, TURN_WAIT_MINUTES, parseRunning, parseT3Version, serverT3, updateT3, type Running, type T3World} from '../src/update/t3.ts';
+import {CHECK_EVERY_MS, COME_BACK_MS, TURN_WAIT_MINUTES, UNLOAD_MS, parseT3Version, unloadLaunchAgent, updateT3, type Launchctl, type T3World} from '../src/update/t3.ts';
+import {parseRunning, serverT3, type Running} from '../src/t3/backend.ts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -98,6 +99,54 @@ check('a server-runtime.json without the version is refused', (() => {
 // Once `t3 update` has moved the t3 command on, only the running version's t3
 // can log in to the server (found on the Air, 0.1.12 serving and 0.1.15 installed).
 same("the login is minted by the t3 of the server's version, in T3's runtime folder", serverT3('/home/x/.t3', '0.1.12'), '/home/x/.t3/runtime/versions/0.1.12/t3');
+
+// ---- unloading T3's launch agent on a Mac, against a made-up launchctl
+// whose answers are launchctl's own, recorded on macOS 15.5 and 27.2.1.
+
+const BOOTED_OUT = {code: 0, output: ''};
+const LOADED = {code: 0, output: 'gui/501/com.t3tools.t3code.service = {\n\tactive count = 1\n\tstate = running'};
+const GONE = {code: 113, output: 'Bad request.\nCould not find service "com.t3tools.t3code.service" in domain for user gui: 501'};
+const NO_SUCH = {code: 3, output: 'Boot-out failed: 3: No such process'};
+
+// A launchctl that answers `bootout` with `bootout` and the n-th `print` with prints(n).
+const fakeLaunchctl = (bootout: {code: number; output: string}, prints: (n: number) => {code: number; output: string}) => {
+	const calls: string[] = [];
+	let printed = 0;
+	const run: Launchctl = async args => {
+		calls.push(args.join(' '));
+		return args[0] === 'bootout' ? bootout : prints(printed++);
+	};
+	return {run, calls};
+};
+const unload = async (l: ReturnType<typeof fakeLaunchctl>) => {
+	let clock = 0;
+	const said: string[] = [];
+	const error = await rejects(() => unloadLaunchAgent(l.run, 501, line => void said.push(line), async ms => void (clock += ms), () => clock));
+	return {error, said, seconds: clock / 1000};
+};
+
+{
+	const l = fakeLaunchctl(BOOTED_OUT, n => (n < 3 ? LOADED : GONE));
+	const r = await unload(l);
+	check('the launch agent is booted out without --wait, which macOS 15 refuses', r.error === null && l.calls[0] === 'bootout gui/501/com.t3tools.t3code.service', `${r.error} ${l.calls[0]}`);
+	same('and t3tui waits until launchd no longer lists it', [l.calls.length, r.seconds], [5, 3]);
+	check('and says why it does this itself', r.said.some(s => s.includes('#11995')), r.said.join(' | '));
+}
+{
+	const l = fakeLaunchctl(NO_SUCH, () => GONE);
+	const r = await unload(l);
+	check('a launch agent that is not loaded is an error, not taken as unloaded', r.error?.includes('exited with 3') === true && l.calls.length === 1, `${r.error}`);
+}
+{
+	const l = fakeLaunchctl(BOOTED_OUT, () => LOADED);
+	const r = await unload(l);
+	check(`a job still listed after ${UNLOAD_MS / 1000} seconds is an error that says how to bring T3 back`, r.error?.includes('t3 service restart') === true && r.seconds === UNLOAD_MS / 1000, `${r.error} after ${r.seconds}s`);
+}
+{
+	const l = fakeLaunchctl(BOOTED_OUT, () => ({code: 5, output: 'Input/output error'}));
+	const r = await unload(l);
+	check('an unexpected answer from launchctl print is an error', r.error?.includes('exited with 5') === true, `${r.error}`);
+}
 
 // ---- updateT3 against a made-up T3
 

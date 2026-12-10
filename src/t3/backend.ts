@@ -1004,17 +1004,39 @@ type Env = {
 
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
 // (used to test against a separate server that can't touch real threads).
-const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
+export const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
+
+// T3's record of the server running on this machine, written whole by the
+// server as it starts and deleted as it stops.
+export const SERVER_RUNTIME_FILE = join(T3_HOME, 'userdata', 'server-runtime.json');
 
 export const runtimeOrigin = (): string => {
-	const file = join(T3_HOME, 'userdata', 'server-runtime.json');
+	const file = SERVER_RUNTIME_FILE;
 	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing). Open T3 Code or run \`t3 serve\`.`);
 	return (JSON.parse(readFileSync(file, 'utf8')) as {origin: string}).origin;
 };
 
 // A bearer token for this machine's server, minted from the local T3 state
-// the same way T3's own CLI does it.
-export const localToken = (): string => execFileSync('t3', ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+// the same way T3's own CLI does it. `t3` is the program that mints it: 't3'
+// on your PATH, or a full path where there is no PATH to go by (`t3tui
+// update` run by launchd or systemd).
+export const localToken = (t3: string): string => execFileSync(t3, ['auth', 'session', 'issue', '--token-only', '--ttl', '1d', '--label', 't3tui'], {encoding: 'utf8'}).trim();
+
+// A connection to this machine's server for the commands that run without
+// the workspace (`t3tui link`, `t3tui update`), with a token from localToken.
+export const localConnection = (token: string): RpcConnection => {
+	const origin = runtimeOrigin();
+	return new RpcConnection(
+		'this machine',
+		async () => {
+			const res = await fetch(`${origin}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}});
+			if (!res.ok) throw new Error(`T3 refused a connection ticket (HTTP ${res.status})`);
+			const {ticket} = (await res.json()) as {ticket: string};
+			return `${origin.replace(/^http/, 'ws')}/ws?orchestrationProtocol=2&clientSurface=cli&wsTicket=${encodeURIComponent(ticket)}`;
+		},
+		() => {},
+	);
+};
 
 // Tokens for the other machines, minted there by `t3tui link` and kept in a
 // file only you can read: {environmentId: {label, url, token}}.
@@ -1218,7 +1240,7 @@ export const createT3Backend = (): Backend => {
 	const origin = runtimeOrigin();
 	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
-	attach(local, runtimeOrigin, localToken());
+	attach(local, runtimeOrigin, localToken('t3'));
 	const conn = local.conn!;
 
 	// Who this machine is, and the other machines it's linked to. A linked

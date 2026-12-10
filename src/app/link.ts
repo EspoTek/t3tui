@@ -12,8 +12,7 @@ import {execFileSync} from 'node:child_process';
 import {chmodSync, mkdirSync, writeFileSync} from 'node:fs';
 import {hostname} from 'node:os';
 import {dirname} from 'node:path';
-import {RpcConnection} from '../t3/rpc.ts';
-import {TOKENS_FILE, localToken, readTokens, runtimeOrigin} from '../t3/backend.ts';
+import {TOKENS_FILE, localConnection, localToken, readTokens} from '../t3/backend.ts';
 
 type PeerLink = {environmentId: string; label: string; urls: string[]};
 
@@ -25,18 +24,7 @@ const accepts = async (url: string, token: string): Promise<boolean> => {
 };
 
 export const link = async () => {
-	const origin = runtimeOrigin();
-	const token = localToken();
-	const conn = new RpcConnection(
-		'this machine',
-		async () => {
-			const res = await fetch(`${origin}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}});
-			if (!res.ok) throw new Error(`T3 refused a connection ticket (HTTP ${res.status})`);
-			const {ticket} = (await res.json()) as {ticket: string};
-			return `${origin.replace(/^http/, 'ws')}/ws?orchestrationProtocol=2&clientSurface=cli&wsTicket=${encodeURIComponent(ticket)}`;
-		},
-		() => {},
-	);
+	const conn = localConnection(localToken('t3'));
 	const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
 	conn.close();
 	if (!links.length) {

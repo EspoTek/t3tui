@@ -149,6 +149,9 @@ export type Release = {
 	// scripts/install.sh, having installed a newer build, asks every running
 	// copy to restart (SIGUSR2). `fn` is called then; one listener at a time.
 	onRestartAsked: (fn: () => void) => () => void;
+	// The nightly update (update/nightly.ts): `offer` is whether to ask about
+	// it as t3tui starts, which is while it is neither installed nor declined.
+	nightly: {offer: boolean; install: () => Promise<void>; decline: () => Promise<void>};
 };
 
 // What the workspace is started with.

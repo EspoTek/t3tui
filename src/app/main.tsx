@@ -23,6 +23,7 @@ import {LOG_FILE, log} from './log.ts';
 import {RESUME_DIR, requireResumeFile, saveResume, sweepResumes, takeResume, type Release, type Session} from './resume.ts';
 import {createUpdater} from '../update/updater.ts';
 import {alive, installSelf, platformOf, removeLeftovers} from '../update/install.ts';
+import {declineNightly, installNightly, nightlyState} from '../update/nightly.ts';
 
 const UNOFFICIAL = 'Unofficial project, not affiliated with or endorsed by T3 Tools, Inc.';
 const MIN_COLS = 80;
@@ -34,6 +35,10 @@ ${UNOFFICIAL}
 
 Usage: t3tui            open t3tui
        t3tui link       give t3tui a login on each linked machine (over ssh)
+       t3tui update     update t3tui and this machine's T3 now; T3's restart
+                        waits up to 90 minutes for turns in progress to end
+       t3tui update --install-schedule
+                        run \`t3tui update\` at 03:00 every night
        t3tui --version  print the commit this build was made from
        t3tui --build    print the build number (increases with each build)
 
@@ -100,6 +105,17 @@ if (process.argv[2] === 'link') {
 	const {link} = await import('./link.ts');
 	await link();
 	process.exit();
+}
+
+if (process.argv[2] === 'update') {
+	const {updateCommand} = await import('./update-command.ts');
+	const platform = platformOf(process.platform, process.arch);
+	try {
+		process.exit(await updateCommand(process.argv.slice(3), RELEASE, platform, platform.targetOf(fileURLToPath(import.meta.url))));
+	} catch (error) {
+		console.error(`t3tui update: ${(error as Error).message}`);
+		process.exit(1);
+	}
 }
 
 // What a restart left for this start is taken before anything else can go
@@ -188,6 +204,11 @@ if (RELEASE !== null) {
 			app!.unmount();
 		},
 		onRestartAsked,
+		nightly: {
+			offer: nightlyState(platform.kind, homedir()) === 'absent',
+			install: () => installNightly(platform.kind),
+			decline: async () => declineNightly(homedir()),
+		},
 	};
 }
 const session: Session = {resume, release, leftover};

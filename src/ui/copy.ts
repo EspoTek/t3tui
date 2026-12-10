@@ -353,6 +353,16 @@ export const copy = {
 		// The update is in and running; what it left behind could not be removed.
 		leftover: (reason: string) => `Updated, but the previous copy could not be removed: ${reason}`,
 	},
+	// Asked as t3tui starts while the nightly update is neither installed nor declined.
+	nightly: {
+		title: 'Keep t3tui and T3 Code up to date every night?',
+		body: "At 03:00 each night, a scheduled job will run `t3tui update` to update t3tui and this machine's T3 Code. If a turn is still running when T3 needs to restart, it will wait for up to 90 minutes before restarting anyway.",
+		install: 'Yes, update every night',
+		decline: "No, and don't ask again",
+		footer: '↑↓ to choose · Enter to confirm · Esc to decide next time',
+		installed: 'Nightly updates are on; `t3tui update` will run at 03:00 every night',
+		declined: 'You won’t be asked again; to turn nightly updates on later, run `t3tui update --install-schedule`',
+	},
 	// /continue, when there is no stopped turn for T3 to carry on.
 	continueThread: {
 		nothing: "This thread's last turn wasn't stopped, so there is nothing to continue",

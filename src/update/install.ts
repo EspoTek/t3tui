@@ -381,8 +381,17 @@ export const installSelf = async (artifact: string, target: string, self: Build,
 	say(`linked ${link} to ${launcher}`);
 
 	if (!replaced || was === null) return;
+	await askToRestart(target, platform, say);
+};
+
+// Asks every t3tui running from the copy at `target`, other than this
+// process, to restart as the build installed there now (SIGUSR2; see
+// app/restart-signal.ts). `t3tui update` runs from that copy itself, which is
+// why this process is left out.
+export const askToRestart = async (target: string, platform: Platform, say: (line: string) => void) => {
 	let asked = 0;
 	for (const pid of await runningFrom(target, platform)) {
+		if (pid === process.pid) continue;
 		try {
 			process.kill(pid, 'SIGUSR2');
 			asked++;

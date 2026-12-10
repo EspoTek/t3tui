@@ -428,6 +428,30 @@ export const SettleDialog = ({width, thread, checked, why, onSettle, onQuickSett
 	);
 };
 
+// Asked as t3tui starts, while the nightly update (update/nightly.ts) is
+// neither installed nor declined. "Yes" is chosen to begin with. Esc decides
+// nothing, and the question comes back the next time t3tui starts.
+export const NightlyDialog = ({width, onInstall, onDecline, onClose}: {width: number; onInstall: () => void; onDecline: () => void; onClose: () => void}) => {
+	const [sel, setSel] = useState(0);
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return sel === 0 ? onInstall() : onDecline();
+		if (input === '1') return onInstall();
+		if (input === '2') return onDecline();
+		setSel(moveSel(input, key, sel, 2, true));
+	}, DIALOG);
+	return (
+		<Dialog width={width} title={copy.nightly.title} footer={copy.nightly.footer}>
+			{wrapText(copy.nightly.body, width - 6).map((l, i) => (
+				<Text key={i}>{`  ${l}`}</Text>
+			))}
+			<Text> </Text>
+			<Choice selected={sel === 0} number={1} label={copy.nightly.install} />
+			<Choice selected={sel === 1} number={2} label={copy.nightly.decline} />
+		</Dialog>
+	);
+};
+
 // Celebration over a rule, and what was settled under it, for a couple of
 // seconds; any key ends it sooner.
 export const settledRows = () => 1 + CELEBRATION_ROWS + 1;

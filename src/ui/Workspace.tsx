@@ -17,7 +17,7 @@ import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.t
 import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
 import {copyToClipboard, readClipboardImage} from './clipboard.ts';
 import {imagesIn, keepImage} from './editor.ts';
-import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
+import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, GitHubDialog, MachineDialog, ModelDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -38,7 +38,7 @@ type SettleFlow =
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject';
+type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'nightly';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -90,7 +90,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const draftCount = useRef(resume ? resume.draftCount : 0);
 	const draft = drafts.find(d => d.id === openDraftId) ?? null;
 	const [starting, setStarting] = useState<Starting | null>(null);
-	const [dialog, setDialog] = useState<Dialog>(null);
+	// A release build asks about the nightly update first, until it is installed or declined.
+	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
 	// Settling a thread, a modal run that holds the keyboard until it is over:
 	// checking whether the thread is finished, asking about one that isn't (or
 	// couldn't be checked: `checked` false), settling it, then a celebration.
@@ -1479,6 +1480,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 							showToast(copy.rewind.done);
 						}),
 					);
+				}}
+				onClose={close}
+			/>
+		);
+	} else if (dialog === 'nightly' && release) {
+		overlay = (
+			<NightlyDialog
+				width={mainW}
+				onInstall={() => {
+					close();
+					act(release.nightly.install().then(() => showToast(copy.nightly.installed, undefined, 10_000)));
+				}}
+				onDecline={() => {
+					close();
+					act(release.nightly.decline().then(() => showToast(copy.nightly.declined, undefined, 10_000)));
 				}}
 				onClose={close}
 			/>

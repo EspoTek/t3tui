@@ -74,6 +74,10 @@ const K = {
 	enter: '\r',
 	optEnter: '\x1b\r',
 	ctrlJ: '\n',
+	// What the t3tui app's window sends for Ctrl+J, with the kitty keyboard
+	// protocol on (keys.tsx): the same CSI u form it was captured sending for
+	// Ctrl+C (kitty-keys-test.tsx).
+	ctrlJKitty: '\x1b[106;5u',
 	pgUp: '\x1b[5~',
 	pgDown: '\x1b[6~',
 	esc: '\x1b',
@@ -121,6 +125,8 @@ const resetRing = () => (ed.killRing.length = 0);
 {
 	const [i1, k1] = keyOf(K.ctrlJ);
 	check('ctrl+j arrives as \\n with no flags', i1 === '\n' && !k1.return && !k1.ctrl && !k1.meta);
+	const [iApp, kApp] = keyOf(K.ctrlJKitty);
+	check('ctrl+j in the app window arrives as ctrl+j', iApp === 'j' && kApp.ctrl && !kApp.return && !kApp.meta);
 	const [, k2] = keyOf(K.optBs);
 	check('opt+backspace arrives as backspace+meta', k2.backspace && k2.meta);
 	const [i3, k3] = keyOf(K.ctrlUnderscore);
@@ -333,6 +339,7 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	sh.key(K.enter, {shift: true});
 	eq('shift+Enter inserts a newline', sh.marked, 'ab\n‸');
 	eq('ctrl+j inserts a newline', after('a‸b', K.ctrlJ), 'a\n‸b');
+	eq('ctrl+j inserts a newline in the app window too', after('a‸b', K.ctrlJKitty), 'a\n‸b');
 	const s = new Ed('hello there‸');
 	const r = s.key(K.enter);
 	eq('Enter submits', r, {type: 'submit', text: 'hello there'});

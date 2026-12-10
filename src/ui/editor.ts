@@ -501,6 +501,10 @@ const act = (s: EditorState, input: string, key: Key, cols: number, now: number)
 				return vertical(1);
 			case 'h':
 				return step(backspace(s));
+			// Ctrl+J as the kitty keyboard protocol sends it, in the t3tui app's
+			// window (keys.tsx). Other terminals send it as '\n', below.
+			case 'j':
+				return newline();
 			case 'd':
 				return value ? deleteForward() : pass(s);
 			case 'k':

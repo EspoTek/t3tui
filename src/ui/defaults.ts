@@ -1,5 +1,5 @@
 import type {Settings} from '../app/settings.ts';
-import type {Machine, ModelChoice, ModelOffer, Project, Snapshot, Thread} from './model.ts';
+import type {Machine, ModelChoice, ModelOffer, ModellessAgent, Project, Snapshot, Thread} from './model.ts';
 
 // Where a new thread starts, from the settings (see settings.ts): on the
 // default machine, or the one you used last, in the default project, No
@@ -72,6 +72,14 @@ export type ModelPick = {model: ModelChoice; effort: string | null};
 // use. Null until that machine's config has arrived, as nothing is known
 // about its models before then.
 export const modelsOn = (snap: Snapshot, machineId: string): ModelOffer[] | null => snap.models[machineId] ?? null;
+
+// The agents T3 on a machine offers no models for yet. Asked only once its
+// models are known, which come from the same config.
+export const modellessOn = (snap: Snapshot, machineId: string): ModellessAgent[] => {
+	const agents = snap.modelless[machineId];
+	if (!agents) throw new Error(`Machine ${machineId} has models listed but not its agents without models`);
+	return agents;
+};
 
 // The models T3 on this machine offers, which /settings lists for the
 // default model.

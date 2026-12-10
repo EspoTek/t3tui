@@ -36,7 +36,7 @@ const same = (name: string, got: unknown, want: unknown) => check(name, JSON.str
 const MINI: Machine = {id: 'local', environmentId: 'env-mini', name: 'mini', local: true, online: true, connecting: false, listed: true};
 const PROJECT: Project = {id: 't3tui', machineId: 'local', machineName: 'mini', name: 't3tui', path: '~/git/t3tui', root: '/git/t3tui', repo: null, lastUsedAt: 1, scratch: false};
 const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []};
-const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [PROJECT], threads: [], details: {}, usage: [], models: {local: [MODEL]}, outputs: new Map(), repos: {}};
+const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [PROJECT], threads: [], details: {}, usage: [], models: {local: [MODEL]}, modelless: {local: []}, outputs: new Map(), repos: {}};
 const known: Partial<Backend> = {snapshot: () => snap, subscribe: () => () => {}, openThread: () => {}, readOutputs: () => {}, findRepos: () => {}, agentCommands: () => []};
 const backend = new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
 

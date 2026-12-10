@@ -27,6 +27,7 @@ const tests = [
 	'resume-test.mts',
 	'effort-test.mts',
 	'model-args-test.tsx',
+	'model-refresh-test.tsx',
 	'history-test.mts',
 	'listed-test.mts',
 	'continue-test.mts',

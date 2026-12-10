@@ -134,6 +134,7 @@ const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
 		usage: [],
 		models: {m: MODELS},
+		modelless: {m: []},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
 		...more,
@@ -145,6 +146,7 @@ const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 		readOutputs: () => {},
 		findRepos: () => {},
 		agentCommands: () => [],
+		refreshModelCatalog: async () => {},
 		setModel: async (id, model, effort) => {
 			switched.push(`${id} ${model.providerInstanceId}/${model.id} ${effort}`);
 		},
@@ -277,6 +279,7 @@ const elsewhere: Partial<Snapshot> = {
 		{id: 'pa', machineId: 'a', machineName: 'Air', name: 'air-proj', path: '~/a', root: '/a', repo: null, lastUsedAt: Date.now() - 2000, scratch: false},
 	],
 	models: {m: MODELS, s: STUDIO_MODELS},
+	modelless: {m: [], s: []},
 	repos: {m: {state: 'done', repos: []}, s: {state: 'done', repos: []}, a: {state: 'done', repos: []}},
 };
 const onStudio: Thread = {...thread, id: 't2', machineId: 's', machineName: 'Studio', projectId: 'ps', projectName: 'studio-proj'};

@@ -52,6 +52,7 @@ const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent'
 const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: []};
 // The models of each machine whose config has arrived, which a listed machine's has.
 const modelsOf = (omarchy: Partial<Machine>) => ({local: [MODEL, OPUS55], ...(omarchy.listed === false ? {} : {'env-omarchy': [MODEL, OPUS55]})});
+const modellessOf = (omarchy: Partial<Machine>) => ({local: [], ...(omarchy.listed === false ? {} : {'env-omarchy': []})});
 
 // A backend whose snapshot a test can change, as T3's connections would.
 const fakeBackend = (omarchy: Partial<Machine>) => {
@@ -65,6 +66,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		details: {},
 		usage: [],
 		models: modelsOf(omarchy),
+		modelless: modellessOf(omarchy),
 		outputs: new Map(),
 		repos: {},
 	};
@@ -75,12 +77,13 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		readOutputs: () => {},
 		findRepos: () => {},
 		agentCommands: () => [],
+		refreshModelCatalog: async () => {},
 	};
 	const backend = new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
 	// omarchy's connection moving on: connected with its projects, or failed.
 	const omarchyNow = (state: Partial<Machine>) =>
 		acted(() => {
-			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], models: modelsOf(state), projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
+			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], models: modelsOf(state), modelless: modellessOf(state), projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
 			listener();
 		});
 	return {backend, omarchyNow};

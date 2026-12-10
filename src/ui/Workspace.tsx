@@ -27,7 +27,7 @@ import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type Settings} from '../app/settings.ts';
-import {localModels, modelOf, modelsOn, newThreadModel, newThreadStart, whereYouWorked, type Missed} from './defaults.ts';
+import {localModels, modelOf, modellessOn, modelsOn, newThreadModel, newThreadStart, whereYouWorked, type Missed} from './defaults.ts';
 import {initialState as noUpdate} from '../update/policy.ts';
 
 // Where settling a thread is up to (see settleFlow in Workspace).
@@ -1570,10 +1570,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const s = shownSettings;
 		const row = SETTINGS_ROWS.indexOf('model');
 		const models = localModels(snap)!;
+		const here = snap.machines.find(m => m.local)!.id;
 		overlay = (
 			<ModelDialog
 				size={dialogSize}
+				machineId={here}
 				models={models}
+				modelless={modellessOn(snap, here)}
 				usage={snap.usage}
 				currentModel={s.defaultModel.kind === 'last' ? null : (defaultModelOf(s, models)?.name ?? null)}
 				currentEffort={s.defaultModel.kind === 'last' ? null : s.defaultModel.effort}
@@ -1625,7 +1628,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		overlay = (
 			<ModelDialog
 				size={dialogSize}
+				machineId={modelMachine!}
 				models={machineModels}
+				modelless={modellessOn(snap, modelMachine!)}
 				usage={snap.usage}
 				currentModel={draft ? draft.model.name : current!.model}
 				currentEffort={draft ? draft.effort : current!.effort}

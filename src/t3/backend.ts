@@ -33,6 +33,7 @@ import type {
 	OutputRef,
 	Machine,
 	ModelOffer,
+	ModellessAgent,
 	MoveTarget,
 	Msg,
 	NewProject,
@@ -203,6 +204,10 @@ type ServerProvider = {
 	driver: string;
 	displayName?: string;
 	enabled?: boolean;
+	installed: boolean;
+	// What T3 says about the agent's state, such as Antigravity's "Google
+	// account access is not checked yet"; absent when it has nothing to say.
+	message?: string;
 	models?: ServerModel[];
 	usageLimits?: {windows?: {id?: string; label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
 	// The agent's own slash commands (built-ins and skills); a workspace
@@ -1145,6 +1150,11 @@ export const createT3Backend = (): Backend => {
 	// thread's mode until releaseModes sends it.
 	const waitingModes = new Map<string, {mode: string; resolve: () => void; reject: (e: Error) => void}>();
 
+	// Reads a machine's config (its agents, their models and usage) again.
+	const readConfig = async (env: Env, conn: RpcConnection) => {
+		env.config = await conn.call<ServerConfig>('server.getConfig', {});
+		changed();
+	};
 	const changed = () => {
 		cached = null;
 		delegated = null;
@@ -1275,11 +1285,8 @@ export const createT3Backend = (): Backend => {
 			releaseModes();
 		}, undefined, onStart);
 		const refreshConfig = () =>
-			conn.call<ServerConfig>('server.getConfig', {}).then(
-				config => {
-					env.config = config;
-					changed();
-				},
+			readConfig(env, conn).then(
+				() => undefined,
 				(e: Error) => {
 					if (e instanceof ConnectionLost) return;
 					env.state = {state: 'error', detail: `server.getConfig: ${e.message}`};
@@ -1338,11 +1345,14 @@ export const createT3Backend = (): Backend => {
 
 	// ---- view model ----
 
+	// The agents on a machine that t3tui can start threads on: installed and
+	// switched on in T3, whether or not they offer models yet.
+	const agentsOf = (config: ServerConfig): ServerProvider[] => config.providers.filter(p => p.enabled !== false && p.installed && DRIVERS.has(p.driver));
 	// The models a machine's T3 offers, which differ from machine to machine
 	// (an agent installed or signed in on one only).
 	const modelsOf = (config: ServerConfig): ModelOffer[] =>
-		config.providers
-			.filter(p => p.enabled !== false && (p.models ?? []).length && DRIVERS.has(p.driver))
+		agentsOf(config)
+			.filter(p => (p.models ?? []).length)
 			.flatMap(p =>
 				(p.models ?? [])
 					.filter(m => !m.isLegacy)
@@ -1357,6 +1367,11 @@ export const createT3Backend = (): Backend => {
 						aliases: m.aliases ?? [],
 					})),
 			);
+
+	const modellessOf = (config: ServerConfig): ModellessAgent[] =>
+		agentsOf(config)
+			.filter(p => !(p.models ?? []).length)
+			.map(p => ({provider: providerOf(p.driver), providerInstanceId: p.instanceId, message: p.message ?? null}));
 
 	const modelName = (env: Env, sel: ModelSelection) => {
 		const p = (env.config ?? local.config)?.providers.find(x => x.instanceId === sel.instanceId);
@@ -1703,7 +1718,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -2269,6 +2284,23 @@ export const createT3Backend = (): Backend => {
 				waitingModes.set(threadId, {mode, resolve, reject});
 				changed();
 			});
+		},
+		refreshModelCatalog: async machineId => {
+			const env = readyEnv(machineId);
+			await env.conn.call('server.refreshProviders', {modelCatalogOnly: true});
+			await readConfig(env, env.conn);
+		},
+		// One call per agent, all at once: T3 takes about 3 s for the slowest
+		// (agy starting), where a single call for every agent also checks all
+		// of them over and takes about 10 s.
+		refreshModels: async machineId => {
+			const env = readyEnv(machineId);
+			if (!env.config) throw new Error(copy.newThread.noModelsYet(env.label));
+			const agents = agentsOf(env.config);
+			const results = await Promise.allSettled(agents.map(p => env.conn.call('server.refreshProviders', {instanceId: p.instanceId, refreshModels: true})));
+			await readConfig(env, env.conn);
+			const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`${agents[i]!.displayName ?? agents[i]!.instanceId}: ${r.reason instanceof RpcError ? r.reason.detail : (r.reason as Error).message}`] : []));
+			if (failed.length) throw new Error(copy.model.refreshFailed(failed.join('; ')));
 		},
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);

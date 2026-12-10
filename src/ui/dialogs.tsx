@@ -1,8 +1,8 @@
-import {useEffect, useState, type ReactNode} from 'react';
+import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {FoundRepo, Machine, ModelChoice, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
+import type {FoundRepo, Machine, ModelChoice, ModellessAgent, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
 import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {localModels} from './defaults.ts';
@@ -619,9 +619,17 @@ export const effortFor = (levels: string[], picked: PickedEffort): string | null
 // service's heading carries its usage, so you can see the headroom first.
 // /settings' default model adds `last` above them (the thread's own model),
 // which is at index -1, and has a title and footer of its own.
+// An agent with no models yet (Antigravity until agy has been asked for them)
+// is listed under the others with what T3 says about it. As it opens, the
+// dialog asks T3 to look at its list of models again, as T3's own picker
+// does, and `r` has every agent on the machine list its models again.
+const modelKey = (m: ModelChoice) => `${m.providerInstanceId}/${m.id}`;
+type Refresh = {state: 'idle'} | {state: 'running'} | {state: 'done'} | {state: 'failed'; message: string};
 export const ModelDialog = ({
 	size,
+	machineId,
 	models,
+	modelless,
 	usage,
 	currentModel,
 	currentEffort,
@@ -633,7 +641,10 @@ export const ModelDialog = ({
 	footer = copy.model.footer,
 }: {
 	size: Size;
+	// The machine whose models these are.
+	machineId: string;
 	models: ModelChoice[];
+	modelless: ModellessAgent[];
 	usage: Usage;
 	// The current model's name, or null for `last`.
 	currentModel: string | null;
@@ -656,8 +667,27 @@ export const ModelDialog = ({
 	});
 	const m = models[sel];
 	const effort = m ? effortFor(m.efforts, picked) : null;
+	const backend = useBackend();
+	const [refresh, setRefresh] = useState<Refresh>({state: 'idle'});
+	const failed = (e: Error) => setRefresh({state: 'failed', message: e.message});
+	useEffect(() => void backend.refreshModelCatalog(machineId).catch(failed), [backend, machineId]);
+	// A refresh can add models above the chosen one, so the choice follows the
+	// model rather than its place in the list: it is noted when the choice
+	// moves, and not when the list under it changes.
+	const chosen = useRef(m ? modelKey(m) : null);
+	useEffect(() => {
+		if (m) chosen.current = modelKey(m);
+	}, [sel]);
+	useEffect(() => {
+		const i = models.findIndex(x => modelKey(x) === chosen.current);
+		if (i >= 0 && i !== sel) setSel(i);
+	}, [models]);
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
+		if (input === 'r' && !key.ctrl && !key.meta && refresh.state !== 'running') {
+			setRefresh({state: 'running'});
+			return void backend.refreshModels(machineId).then(() => setRefresh({state: 'done'}), failed);
+		}
 		if (key.return && sel === -1 && last) return last.onPick();
 		if (key.return && m) return onPick(m, effort);
 		if (/^[1-9]$/.test(input) && models[Number(input) - 1]) return setSel(Number(input) - 1);
@@ -668,19 +698,22 @@ export const ModelDialog = ({
 		setSel(moveSel(input, key, sel - first, models.length - first, true) + first);
 	}, DIALOG);
 
-	type Row = {kind: 'last'; key: string} | {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number};
+	type Row = {kind: 'last'; key: string} | {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number} | {kind: 'note'; key: string; text: string};
 	const rows: Row[] = last ? [{kind: 'last', key: 'last'}] : [];
+	const service = (x: {provider: ModelChoice['provider']; providerInstanceId: string}): Row => {
+		const u = usage.find(u => u.provider === x.provider);
+		return {kind: 'service', key: `svc-${x.providerInstanceId}`, label: u?.label ?? providerName[x.provider] ?? x.provider, windows: u?.windows ?? null};
+	};
 	models.forEach((x, i) => {
-		if (i === 0 || models[i - 1]!.providerInstanceId !== x.providerInstanceId) {
-			const u = usage.find(u => u.provider === x.provider);
-			rows.push({kind: 'service', key: `svc-${x.providerInstanceId}`, label: u?.label ?? providerName[x.provider] ?? x.provider, windows: u?.windows ?? null});
-		}
-		rows.push({kind: 'model', key: `${x.providerInstanceId}/${x.id}`, index: i});
+		if (i === 0 || models[i - 1]!.providerInstanceId !== x.providerInstanceId) rows.push(service(x));
+		rows.push({kind: 'model', key: modelKey(x), index: i});
 	});
+	for (const a of modelless) rows.push(service(a), ...wrapText(copy.model.modelless(a.message), size.width - 8).map((text, i): Row => ({kind: 'note', key: `note-${a.providerInstanceId}-${i}`, text})));
 	const selRow = sel === -1 ? 0 : rows.findIndex(r => r.kind === 'model' && r.index === sel);
-	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(subtitle, size.width) - 2));
+	const status = refresh.state === 'idle' ? [] : wrapText(refresh.state === 'running' ? copy.model.refreshing : refresh.state === 'done' ? copy.model.refreshed : refresh.message, size.width - 6);
+	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(subtitle, size.width) - 2 - (status.length ? status.length + 1 : 0)));
 	const view = windowAround(rows, selRow, visible);
-	const labelWidth = Math.min(32, Math.max(...models.map(x => x.name.length)) + 4);
+	const labelWidth = Math.min(32, Math.max(0, ...models.map(x => x.name.length)) + 4);
 	return (
 		<Dialog width={size.width} title={title} subtitle={subtitle} footer={footer}>
 			{view.items.map(r =>
@@ -693,10 +726,19 @@ export const ModelDialog = ({
 						{r.windows?.length ? <UsageWindows windows={r.windows} /> : <Text color={c.muted}>{copy.model.noUsage}</Text>}
 					</Text>
 					</Box>
+				) : r.kind === 'note' ? (
+					<Text key={r.key} color={c.muted}>{`    ${r.text}`}</Text>
 				) : (
 					<Choice key={r.key} selected={r.index === sel} number={r.index + 1} label={models[r.index]!.name} current={models[r.index]!.name === currentModel} />
 				),
 			)}
+			{status.length ? (
+				<Box marginTop={1} flexDirection="column">
+					{status.map((l, i) => (
+						<Text key={i} color={refresh.state === 'failed' ? c.err : c.muted}>{`  ${l}`}</Text>
+					))}
+				</Box>
+			) : null}
 			{effort ? (
 				<Box marginTop={1}>
 					<Text>

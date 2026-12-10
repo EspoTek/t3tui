@@ -101,6 +101,7 @@ const fakeBackend = (request: PendingRequest): Backend => {
 		details: {T: {messages, requests: [request], problem: null, queued: [], context: null}},
 		usage: [],
 		models: {},
+		modelless: {},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
 	};

@@ -70,7 +70,7 @@ const machine = (id: string, name: string, state: Partial<Machine> = {}): Machin
 const project = (id: string, machineId: string, lastUsedAt: number, scratch = false): Project => ({id, machineId, machineName: machineId, name: scratch ? 'No project' : id, path: `~/git/${id}`, root: `/git/${id}`, repo: null, lastUsedAt, scratch});
 const thread = (id: string, machineId: string, projectId: string, updatedAt: number): Thread =>
 	({id, machineId, machineName: machineId, projectId, projectName: projectId, title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status: 'attention', reason: null, shelved: false, updatedAt, startedAt: null, branch: null, worktree: null, cwd: '/', pr: null}) as Thread;
-const snapshot = (machines: Machine[], projects: Project[], machinesListed = true): Snapshot => ({connection: {state: 'ready', detail: null}, machines, machinesListed, projects, threads: [], details: {}, usage: [], models: {}, outputs: new Map(), repos: {}});
+const snapshot = (machines: Machine[], projects: Project[], machinesListed = true): Snapshot => ({connection: {state: 'ready', detail: null}, machines, machinesListed, projects, threads: [], details: {}, usage: [], models: {}, modelless: {}, outputs: new Map(), repos: {}});
 
 // This machine is the Mac mini; omarchy is linked to it.
 const mini = machine('local', 'mini', {local: true});

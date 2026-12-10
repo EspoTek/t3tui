@@ -209,6 +209,10 @@ export type ModelChoice = {provider: Provider; providerInstanceId: string; id: s
 // A model as T3 offers it now, with the short names T3 gives it (Claude
 // Opus's `opus`), which /model takes. A draft keeps only the ModelChoice.
 export type ModelOffer = ModelChoice & {aliases: string[]};
+// An agent T3 has installed and switched on that offers no models yet, with
+// what T3 says about it. Antigravity is one until agy has been asked for its
+// models on that machine (a thread on it, or a refresh of the model list).
+export type ModellessAgent = {provider: Provider; providerInstanceId: string; message: string | null};
 
 // A git repo one folder down in a machine's ~/git that T3 has no project for
 // yet. Choosing it in the project list makes it a T3 project. `path` is for
@@ -277,6 +281,9 @@ export type Snapshot = {
 	// The models each machine's T3 offers, by machine id. A machine is missing
 	// until its config has arrived.
 	models: Readonly<Record<string, ModelOffer[]>>;
+	// The agents each machine's T3 offers no models for yet, by machine id,
+	// missing as `models` is.
+	modelless: Readonly<Record<string, ModellessAgent[]>>;
 	// Tools' whole outputs read so far, by outputKey.
 	outputs: ReadonlyMap<string, ToolOutput>;
 	// Each machine's ~/git repos that aren't T3 projects, by machine id. A
@@ -337,6 +344,15 @@ export type Backend = {
 	// A runtime mode T3 can't take yet waits (see Thread.modeWaits), and the
 	// promise settles once it has been sent.
 	setMode: (threadId: string, mode: string) => Promise<void>;
+	// What T3's own model picker asks for as it opens: T3 fetches its list of
+	// models again when its copy is a few minutes old, and checks its agents
+	// again if the list changed. Resolves once the machine's config is read again.
+	refreshModelCatalog: (machineId: string) => Promise<void>;
+	// Each agent on the machine that t3tui starts threads on finds out its
+	// models again, as T3's "Refresh provider status" does (for Antigravity it
+	// starts agy, which takes a few seconds). Rejects naming every agent that
+	// failed, with T3's reason; the others' lists are read in either case.
+	refreshModels: (machineId: string) => Promise<void>;
 	// The slash commands the agent on this machine offers in this folder.
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.

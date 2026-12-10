@@ -254,6 +254,7 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
 		usage: [],
 		models: {},
+		modelless: {},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
 	};

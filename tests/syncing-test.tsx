@@ -71,6 +71,7 @@ const fakeBackend = (threads: Thread[], air: Machine, projects: Project[] = []) 
 		details: {},
 		usage: [],
 		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []}]},
+		modelless: {local: []},
 		outputs: new Map(),
 		repos: {},
 	};

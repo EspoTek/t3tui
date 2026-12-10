@@ -66,7 +66,8 @@ const scriptInput = (thread: Thread, title: string, context: ThreadDetail['conte
 			current_dir: thread.cwd,
 			repo: {name: thread.projectName},
 			// Not in Claude Code's JSON: the machine the thread works on, as T3
-			// names it, which the script shows instead of the machine it runs on.
+			// names it. The script shows a machine only when this gives one,
+			// since the machine it runs on is often not the thread's.
 			machine: thread.machineName,
 			// The worktree of a thread on another machine isn't on this disk, so
 			// the script can't ask git; the branch comes from T3 instead.

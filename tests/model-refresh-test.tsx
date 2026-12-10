@@ -111,6 +111,8 @@ await press('r');
 s = await screenWhen(x => x.includes('Asking each agent for its models again…'));
 check('r: refreshes the dialog’s machine', JSON.stringify(refreshCalls) === '["m"]', JSON.stringify(refreshCalls));
 check('r: says it is asking while it runs', s.includes('Asking each agent for its models again…'), s);
+const asking = s.split('\n').find(l => l.includes('Asking each agent')) ?? '';
+check('r: with the star spinner and the time so far, as the settle check has', g.star.some(star => asking.includes(`${star} Asking each agent for its models again… (`)) && /\(\d+s\)/.test(asking), asking);
 await press('r');
 check('r again while it runs: no second refresh', refreshCalls.length === 1, JSON.stringify(refreshCalls));
 

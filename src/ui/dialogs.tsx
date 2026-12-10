@@ -624,7 +624,7 @@ export const effortFor = (levels: string[], picked: PickedEffort): string | null
 // dialog asks T3 to look at its list of models again, as T3's own picker
 // does, and `r` has every agent on the machine list its models again.
 const modelKey = (m: ModelChoice) => `${m.providerInstanceId}/${m.id}`;
-type Refresh = {state: 'idle'} | {state: 'running'} | {state: 'done'} | {state: 'failed'; message: string};
+type Refresh = {state: 'idle'} | {state: 'running'; since: number} | {state: 'done'} | {state: 'failed'; message: string};
 export const ModelDialog = ({
 	size,
 	machineId,
@@ -670,6 +670,8 @@ export const ModelDialog = ({
 	const backend = useBackend();
 	const [refresh, setRefresh] = useState<Refresh>({state: 'idle'});
 	const failed = (e: Error) => setRefresh({state: 'failed', message: e.message});
+	// The spinner the settle check and a working agent show, while a refresh runs.
+	const tick = useTick(120, refresh.state === 'running');
 	useEffect(() => void backend.refreshModelCatalog(machineId).catch(failed), [backend, machineId]);
 	// A refresh can add models above the chosen one, so the choice follows the
 	// model rather than its place in the list: it is noted when the choice
@@ -685,7 +687,7 @@ export const ModelDialog = ({
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
 		if (input === 'r' && !key.ctrl && !key.meta && refresh.state !== 'running') {
-			setRefresh({state: 'running'});
+			setRefresh({state: 'running', since: Date.now()});
 			return void backend.refreshModels(machineId).then(() => setRefresh({state: 'done'}), failed);
 		}
 		if (key.return && sel === -1 && last) return last.onPick();
@@ -710,7 +712,7 @@ export const ModelDialog = ({
 	});
 	for (const a of modelless) rows.push(service(a), ...wrapText(copy.model.modelless(a.message), size.width - 8).map((text, i): Row => ({kind: 'note', key: `note-${a.providerInstanceId}-${i}`, text})));
 	const selRow = sel === -1 ? 0 : rows.findIndex(r => r.kind === 'model' && r.index === sel);
-	const status = refresh.state === 'idle' ? [] : wrapText(refresh.state === 'running' ? copy.model.refreshing : refresh.state === 'done' ? copy.model.refreshed : refresh.message, size.width - 6);
+	const status = refresh.state === 'idle' ? [] : refresh.state === 'running' ? [copy.model.refreshing] : wrapText(refresh.state === 'done' ? copy.model.refreshed : refresh.message, size.width - 6);
 	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(subtitle, size.width) - 2 - (status.length ? status.length + 1 : 0)));
 	const view = windowAround(rows, selRow, visible);
 	const labelWidth = Math.min(32, Math.max(0, ...models.map(x => x.name.length)) + 4);
@@ -732,7 +734,15 @@ export const ModelDialog = ({
 					<Choice key={r.key} selected={r.index === sel} number={r.index + 1} label={models[r.index]!.name} current={models[r.index]!.name === currentModel} />
 				),
 			)}
-			{status.length ? (
+			{refresh.state === 'running' ? (
+				<Box marginTop={1}>
+					<Text wrap="truncate-end">
+						<Text color={c.claude}>{`  ${g.star[tick % g.star.length]}`}</Text>
+						<Text color={c.shimmer}>{` ${copy.model.refreshing}`}</Text>
+						<Text color={c.muted}>{` (${elapsedText(refresh.since)})`}</Text>
+					</Text>
+				</Box>
+			) : status.length ? (
 				<Box marginTop={1} flexDirection="column">
 					{status.map((l, i) => (
 						<Text key={i} color={refresh.state === 'failed' ? c.err : c.muted}>{`  ${l}`}</Text>

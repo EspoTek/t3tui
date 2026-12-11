@@ -334,8 +334,10 @@ export type Backend = {
 	interrupt: (threadId: string) => Promise<void>;
 	setShelved: (threadId: string, shelved: boolean) => Promise<void>;
 	setModel: (threadId: string, model: ModelChoice, effort: string | null) => Promise<void>;
-	// Rolls files and conversation back to just before this message; resolves to its text.
-	rewind: (threadId: string, userMessageId: string) => Promise<string>;
+	// Rolls the conversation back to just before this message, and the files
+	// too where T3 saved them; resolves to the message's text and whether the
+	// files went back.
+	rewind: (threadId: string, userMessageId: string) => Promise<{text: string; restoredFiles: boolean}>;
 	settle: (threadId: string) => Promise<void>;
 	unsettle: (threadId: string) => Promise<void>;
 	// Whether the thread's work is finished, judged by Claude from the last

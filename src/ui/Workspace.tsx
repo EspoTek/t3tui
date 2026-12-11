@@ -1763,14 +1763,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			<RewindDialog
 				size={dialogSize}
 				messages={detail?.messages ?? []}
-				worktree={!!current.worktree}
+				// A scratch thread's folder isn't a git repository, so T3 keeps no
+				// copy of its files to go back to.
+				worktree={!!current.worktree && snap.projects.some(p => p.id === current.projectId && !p.scratch)}
 				onRewind={id => {
 					close();
 					act(
-						backend.rewind(current.id, id).then(text => {
+						backend.rewind(current.id, id).then(({text, restoredFiles}) => {
 							// Anything you had typed meanwhile stays within reach of ↑.
 							composer.replace(text);
-							showToast(copy.rewind.done);
+							showToast(copy.rewind.done(restoredFiles));
 						}),
 					);
 				}}

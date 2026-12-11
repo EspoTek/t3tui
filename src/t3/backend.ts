@@ -178,11 +178,20 @@ export type RuntimeRequest = {
 	answers?: Record<string, unknown>;
 };
 type GuestShare = {guestName: string | null; messages: {id: string; text: string; status: string}[]};
+// A snapshot T3 took of the thread: one when it started (runId and
+// appRunOrdinal null), then one as each run finishes. `status` is `ready` when
+// the files were saved too and `missing` when they couldn't be (a scratch
+// folder isn't a git repository), which leaves the conversation alone to go
+// back to; T3 marks one `stale` once it no longer counts.
+type Checkpoint = {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number; appRunOrdinal: number | null; status: string; conversationOnly?: boolean};
 export type Projection = {
 	thread: ShellThread & {guestShare?: GuestShare | null};
 	runs: Run[];
 	messages: ThreadMessage[];
-	checkpoints: {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number}[];
+	checkpoints: Checkpoint[];
+	// A scope with a repositoryPath holds the snapshots of one of a task
+	// folder's other repositories, not the thread's own.
+	checkpointScopes: {id: string; repositoryPath?: string}[];
 	runtimeRequests: RuntimeRequest[];
 	// `visibility` is 'local' for the thread's own items; a fork also shows
 	// the ones it inherited, and their cards are answered where they were asked.
@@ -728,6 +737,31 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 // records the turn as "Resumed thread", and the agent picks the turn up in
 // its own session or, when it can't, is sent these words.
 export const CONTINUE_TEXT = 'Continue where you left off.';
+
+// Where a rewind to a message goes back to, by T3 Code 0.1.15's own rule for
+// its "Edit from here" button: the checkpoint T3 took as the run before that
+// message's run finished, or, for the thread's first run, the one it took as
+// the thread started. A message whose earlier run left no checkpoint (it
+// failed, say) can't be rewound to, in T3 either. Files go back too only in a
+// thread with its own worktree, and only from a checkpoint that saved them;
+// T3 refuses to restore files from any other.
+export const rewindPoint = (p: Pick<Projection, 'runs' | 'checkpoints' | 'checkpointScopes'>, messageId: string, worktree: boolean): {checkpoint: Checkpoint; restoreFiles: boolean} => {
+	// A run an earlier rewind took back stays listed, but its messages are gone
+	// from the thread, so it isn't the run before anything.
+	const runs = p.runs.filter(r => r.status !== 'rolled_back').sort((a, b) => a.ordinal - b.ordinal);
+	const at = runs.findIndex(r => r.userMessageId === messageId);
+	if (at === -1) throw new Error('No run started from that message, so there is nothing to rewind');
+	const otherRepositories = new Set(p.checkpointScopes.filter(s => typeof s.repositoryPath === 'string').map(s => s.id));
+	const usable = p.checkpoints.filter(c => !otherRepositories.has(c.scopeId) && c.status !== 'stale');
+	const before = runs[at - 1];
+	const turnCount = before ? usable.findLast(c => c.runId === before.id && c.appRunOrdinal !== null)?.appRunOrdinal : 0;
+	const checkpoint =
+		turnCount === undefined
+			? undefined
+			: usable.findLast(c => c.appRunOrdinal === turnCount || (c.appRunOrdinal === null && c.ordinalWithinScope === turnCount && (turnCount === 0 || c.conversationOnly === true)));
+	if (!checkpoint) throw new Error('T3 has no checkpoint from before that message, so it cannot be rewound');
+	return {checkpoint, restoreFiles: worktree && !checkpoint.conversationOnly && checkpoint.status === 'ready'};
+};
 
 // What /continue carries on, by T3 Code 0.1.12's own rule for its "Resume
 // thread" button (its web client's, which its server checks again): `stopped`
@@ -2460,18 +2494,12 @@ export const createT3Backend = (): Backend => {
 			if (!p) throw new Error('This thread is still loading');
 			const item = p.visibleTurnItems.map(v => v.item).find(i => i.id === userItemId);
 			if (!item) throw new Error('That message is no longer in the thread');
-			const runForMessage = p.runs.find(r => r.userMessageId === item['messageId']);
-			if (!runForMessage) throw new Error('No run started from that message, so there is nothing to rewind');
-			const earlierRuns = new Set(p.runs.filter(r => r.ordinal < runForMessage.ordinal).map(r => r.id));
-			const checkpoint = p.checkpoints.filter(c => c.runId && earlierRuns.has(c.runId)).sort((a, b) => b.ordinalWithinScope - a.ordinalWithinScope)[0];
-			if (!checkpoint) throw new Error('T3 has no checkpoint from before that message, so it cannot be rewound');
-			// T3 restores files only for a thread in its own worktree; in a shared
-			// project folder the conversation goes back and the files stay as they are.
-			const restoreFiles = !!shellThread(threadId).worktreePath;
+			if (typeof item['messageId'] !== 'string') throw new Error(`Turn item ${item.id} has no messageId`);
+			const {checkpoint, restoreFiles} = rewindPoint(p, item['messageId'], !!shellThread(threadId).worktreePath);
 			await dispatch(envOfThread(threadId), {type: 'checkpoint.rollback', threadId, scopeId: checkpoint.scopeId, checkpointId: checkpoint.id, restoreFiles});
 			// The messages after that point are gone, which only a fresh read shows.
 			if (openThreadId === threadId) reread(0);
-			return String(item['text'] ?? '');
+			return {text: String(item['text'] ?? ''), restoredFiles: restoreFiles};
 		},
 		createThread: async t => {
 			const env = [...envs.values()].find(e => e.projects.has(t.projectId));

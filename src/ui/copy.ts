@@ -447,7 +447,10 @@ export const copy = {
 				: 'Move the conversation back to just before a message; that message returns to the input. Files in the project folder stay as they are.',
 		footer: 'Enter to rewind · Esc to cancel',
 		none: 'There are no earlier messages in this thread.',
-		done: 'Rewound; edit the message and press Enter to send it again',
+		done: (restoredFiles: boolean) =>
+			restoredFiles
+				? 'Rewound the files and the conversation; edit the message and press Enter to send it again'
+				: 'Rewound the conversation and left the files as they are; edit the message and press Enter to send it again',
 	},
 	approval: {
 		// Titles by the kind of request T3 reports.

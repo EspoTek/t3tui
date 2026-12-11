@@ -32,6 +32,7 @@ const tests = [
 	'history-test.mts',
 	'listed-test.mts',
 	'continue-test.mts',
+	'rewind-test.mts',
 	'activity-test.mts',
 	'defaults-test.mts',
 	'settings-test.tsx',

@@ -50,6 +50,8 @@ export const copy = {
 		image: (n: number) => `[Image #${n}]`,
 		// The terminal pastes text on cmd+v, in the t3tui app and Terminal.app alike.
 		noImage: 'There’s no image on the clipboard (cmd+v pastes text)',
+		// For cmd+shift+v, which pastes text in full instead of as a placeholder.
+		noText: 'There’s no text on the clipboard',
 	},
 	// The line under the statusline, as Claude Code words it.
 	modes: {
@@ -719,7 +721,7 @@ export const copy = {
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
-		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
+		['shift+tab to cycle modes', 'ctrl+o to expand tool output', ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
 	],
 };

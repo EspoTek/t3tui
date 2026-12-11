@@ -120,6 +120,10 @@ bindings = [
 	# no longer close or minimise it; ⌘Q still quits.
 	{ key = "w", mods = "Command", action = "ReceiveChar" },
 	{ key = "m", mods = "Command", action = "ReceiveChar" },
+	# ⌘⇧V pastes the clipboard's text in full, where ⌘V (Alacritty's own
+	# paste, left as it is) folds a long paste into a placeholder. t3tui reads
+	# the clipboard itself, so the key is passed on as super + shift + v.
+	{ key = "v", mods = "Command|Shift", action = "ReceiveChar" },
 	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
 	{ key = "ArrowUp", mods = "Command", chars = "\u001b[1;2A" },
 	{ key = "ArrowDown", mods = "Command", chars = "\u001b[1;2B" },

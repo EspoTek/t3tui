@@ -51,7 +51,7 @@ export const useComposer = (initial = '', history: string[] = []) => {
 			commit(next);
 			return result;
 		},
-		paste: (text: string) => commit(ed.paste(state(), text)),
+		paste: (text: string, whole = false) => commit(ed.paste(state(), text, whole)),
 		insert: (text: string) => commit(ed.insertText(state(), text)),
 		attachImage: (image: PastedImage) => commit(ed.attachImage(state(), image)),
 		clear: (withNotice: boolean) => commit(ed.clear(state(), withNotice)),

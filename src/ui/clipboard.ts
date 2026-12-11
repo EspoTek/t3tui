@@ -98,6 +98,25 @@ const MAX_BYTES = 10 * 1024 * 1024;
 // which leaves your clipboard alone.
 const PASTEBOARD = process.env['T3TUI_PASTEBOARD'] ?? '';
 
+// The text on a Mac pasteboard, as JSON: a string, or null when it holds no
+// text. osascript adds a newline to what it prints, and JSON keeps the text
+// exact and tells "no text" apart from an empty line.
+const READ_TEXT = `
+ObjC.import('AppKit');
+function run(argv) {
+	const pb = argv[0] ? $.NSPasteboard.pasteboardWithName(argv[0]) : $.NSPasteboard.generalPasteboard;
+	const s = pb.stringForType($.NSPasteboardTypeString);
+	return JSON.stringify(s.isNil() ? null : s.js);
+}`;
+
+// The text on the clipboard of this Mac, for ⌘⇧V in the t3tui app, or null
+// when there is none (an image, say).
+export const readClipboardText = async (): Promise<string | null> => {
+	if (process.env['SSH_TTY']) throw new Error('Over SSH t3tui runs on another machine, so it can’t read the clipboard of the Mac you’re at');
+	if (process.platform !== 'darwin') throw new Error('Pasting with cmd+shift+v needs a Mac’s clipboard; this machine has none t3tui can read');
+	return JSON.parse(await run('osascript', ['-l', 'JavaScript', '-e', READ_TEXT, PASTEBOARD])) as string | null;
+};
+
 // The image on the clipboard of this Mac, for Ctrl+V, or null when there is
 // none. It passes through a private folder that is removed straight after.
 export const readClipboardImage = async (): Promise<{mimeType: string; data: Buffer} | null> => {

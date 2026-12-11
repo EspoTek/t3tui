@@ -323,12 +323,18 @@ const submit = (s: EditorState): Outcome => {
 	return {state, result: {type: 'submit', text: t}};
 };
 
-export const paste = (s: EditorState, raw: string): EditorState => {
-	const t = clean(raw).replace(/\t/g, '    ');
+// Pasted text as it goes into the input: without colour codes, with Unix line
+// ends and with tabs as four spaces.
+export const cleanPaste = (raw: string) => clean(raw).replace(/\t/g, '    ');
+
+// A long paste goes in as a placeholder, unless `whole` (⌘⇧V in the t3tui
+// app), which puts it in as it is, however long.
+export const paste = (s: EditorState, raw: string, whole = false): EditorState => {
+	const t = cleanPaste(raw);
 	if (!t) return s;
 	const lines = t.split('\n').length - 1;
 	const base = {...s, typedAt: null, killRun: false, yank: null};
-	if (t.length <= PASTE_CHARS && lines + 1 <= PASTE_LINES) return insert(base, t);
+	if (whole || (t.length <= PASTE_CHARS && lines + 1 <= PASTE_LINES)) return insert(base, t);
 	const n = s.pasteCount + 1;
 	const label = copy.composer.pasted(n, lines);
 	return {...insert(base, label, {pastes: new Map(s.pastes).set(label, t)}), pasteCount: n};

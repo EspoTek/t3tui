@@ -15,10 +15,10 @@ import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, Que
 import {TerminalPane, startCommandTerminal, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onButton, onMenu, onPointer, onWheel, type Button, type Pointer, type Wheel} from './mouse.ts';
 import {columnsOf, rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
-import {copyImageToClipboard, copyToClipboard, readClipboardImage} from './clipboard.ts';
+import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboardText} from './clipboard.ts';
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
-import {imagesIn, keepImage} from './editor.ts';
+import {cleanPaste, imagesIn, keepImage} from './editor.ts';
 import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
@@ -992,6 +992,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	};
 
+	// ⌘⇧V in the t3tui app: the text on the clipboard goes in at the cursor as
+	// it is, however long, where a paste (⌘V) would fold a long one into a
+	// placeholder. Like Ctrl+V, if you have gone to another thread by the time
+	// it is read, it goes at the end of what you typed there.
+	const pasteWhole = () => {
+		const into = place;
+		act(
+			readClipboardText().then(found => {
+				if (!found) return composer.setNotice(copy.composer.noText);
+				if (placeNow.current === into) return composer.paste(found, true);
+				typed.current.set(into, (typed.current.get(into) ?? '') + cleanPaste(found));
+			}),
+		);
+	};
+
 	// ↑ on a queued message, as in Claude Code: every queued message comes out
 	// of the queue and into the input, above whatever you had typed.
 	const pullQueue = () => {
@@ -1127,6 +1142,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			// Claude Code's key for showing tool output in full.
 			if (isCtrl(input, key, 'o')) return toggleExpanded();
 			if (globalChord(input, key, !sidebarFocused && !!composer.value)) return;
+			// ⌘⇧V, which only the t3tui app's window can send. Into the focused
+			// thread list it goes to the input, as a paste does.
+			if (key.super && key.shift && input === 'v') {
+				if (sidebarFocused) {
+					setSidebarFocused(false);
+					if (prompting) return;
+				}
+				return pasteWhole();
+			}
 			// The focused thread list has no letter keys of its own: settling,
 			// kicking and a new thread are ⌘ keys everywhere. Anything typed goes
 			// back to the input and lands there, so text typed without noticing

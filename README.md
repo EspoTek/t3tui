@@ -116,13 +116,14 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | Drag, double-click, triple-click | Select text in the conversation, the terminal or the input, as in Terminal.app (see [Selecting and copying](#selecting-and-copying)) |
 | `⌘C` | Copy the selection (`⌥C` in Terminal.app) |
 | `Ctrl V` | Paste the image on the clipboard |
+| `⌘⇧V` | Paste the text on the clipboard in full, without folding a long paste into a placeholder (the app's own window only) |
 | `PgUp` / `PgDn` | Scroll the conversation |
 
 Selecting text with the mouse works as it does in Terminal.app; see [Selecting and copying](#selecting-and-copying).
 
 Typing in the input works like Claude Code and a standard macOS text field: `⌥←` and `⌥→` move by a word, `⌥⌫` deletes a word, `Ctrl A` and `Ctrl E` jump to the start and end of the line, `Ctrl K` and `Ctrl U` delete to the end or start of the line, `Ctrl W` deletes the previous word, and `Ctrl Y` puts back whatever was last deleted with those keys. When a message spans several lines, `↑` and `↓` move between lines first and recall earlier messages only after the cursor reaches the top or bottom. In the app's own window, `⌘←` and `⌘→` move to the ends of the line, `⌘⌫` deletes to the start of the line, `⌘Z` undoes, and `Shift Enter` inserts a new line; in Terminal.app and over SSH, press `⌥ Enter` or type a backslash (`\`) before Enter to start a new line.
 
-Pasting inserts the text as one block and never sends the message on its own. If a paste is longer than 800 characters or spans more than 2 lines, the input collapses it to a placeholder such as `[Pasted text #1 +12 lines]` while still sending the full text when you submit.
+Pasting inserts the text as one block and never sends the message on its own. If a paste is longer than 800 characters or spans more than 2 lines, the input collapses it to a placeholder such as `[Pasted text #1 +12 lines]` while still sending the full text when you submit. In the app's own window, `⌘⇧V` pastes the text on the clipboard in full instead, however long, so you can see and edit it. Terminal.app and SSH can't pass `⌘` keys on to t3tui, so there a long paste always becomes a placeholder.
 
 `Ctrl V` pastes the image on the clipboard, as in Claude Code: a screenshot, an image copied from a browser or Preview, or a PNG, JPEG, GIF or WebP file copied in Finder. It goes into the input as a label such as `[Image #1]`, and the image is attached to the message when you send it, with the label left in the text so the message can refer to it. One `Backspace` removes the label and the image with it. An image larger than 2000 pixels on its longest side is scaled down to that, as T3 Code's own client does. This reads the clipboard of the Mac t3tui runs on, so it does not work over SSH.
 

@@ -385,6 +385,11 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	p.key(K.bs);
 	eq('backspace after a placeholder removes all of it', p.s.value.endsWith('y'), true);
 	eq('and forgets its content', [...p.s.pastes.keys()], ['[Pasted text #1 +2 lines]']);
+	// ⌘⇧V: the same cleaning, but in whole however long.
+	const w = new Ed('see ‸');
+	w.s = ed.paste(w.s, 'l1\r\n\tl2\nl3' + 'z'.repeat(801), true);
+	eq('a whole paste goes in as it is, however long', w.marked, 'see l1\n    l2\nl3' + 'z'.repeat(801) + '‸');
+	eq('and leaves no placeholder', [w.s.pastes.size, w.s.pasteCount], [0, 0]);
 	const sub = new Ed('');
 	sub.s = ed.paste(sub.s, 'a\nb\nc');
 	sub.type(' ok');

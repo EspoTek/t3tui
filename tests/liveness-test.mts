@@ -20,6 +20,13 @@ type Msg = {_tag: string; id?: string; tag?: string};
 // Sockets told to go silent keep their connection open and never send again.
 const silent = new Set<WebSocket>();
 const sockets: WebSocket[] = [];
+// When the server last sent each socket anything: the client hears it a
+// moment later, and its 15 s of silence count from then.
+const lastSent = new Map<WebSocket, number>();
+const send = (ws: WebSocket, m: unknown) => {
+	ws.send(JSON.stringify(m));
+	lastSent.set(ws, Date.now());
+};
 let snapshots = 0;
 const server = new WebSocketServer({host: '127.0.0.1', port: 0});
 server.on('connection', ws => {
@@ -27,9 +34,9 @@ server.on('connection', ws => {
 	ws.on('message', data => {
 		if (silent.has(ws)) return;
 		const m = JSON.parse(String(data)) as Msg;
-		if (m._tag === 'Ping') ws.send(JSON.stringify({_tag: 'Pong'}));
-		else if (m._tag === 'Request' && m.tag === 'orchestration.subscribeShell') ws.send(JSON.stringify({_tag: 'Chunk', requestId: m.id, values: [{kind: 'snapshot', n: ++snapshots}]}));
-		else if (m._tag === 'Request' && m.tag === 'server.probe') ws.send(JSON.stringify({_tag: 'Exit', requestId: m.id, exit: {_tag: 'Success', value: {ok: true}}}));
+		if (m._tag === 'Ping') send(ws, {_tag: 'Pong'});
+		else if (m._tag === 'Request' && m.tag === 'orchestration.subscribeShell') send(ws, {_tag: 'Chunk', requestId: m.id, values: [{kind: 'snapshot', n: ++snapshots}]});
+		else if (m._tag === 'Request' && m.tag === 'server.probe') send(ws, {_tag: 'Exit', requestId: m.id, exit: {_tag: 'Success', value: {ok: true}}});
 	});
 });
 await new Promise(done => server.once('listening', done));
@@ -52,10 +59,12 @@ const [quietSocket] = sockets;
 
 // omarchy's socket goes silent and stays open.
 silent.add(quietSocket!);
-const wentSilent = Date.now();
 check('a silent connection is given up on', await until(() => quiet.states.some(s => s.state === 'error'), 30_000), JSON.stringify(quiet.states));
-const after = (Date.now() - wentSilent) / 1000;
-check('after T3’s 15 s timeout, not before', after >= 15 && after < 25, `${after.toFixed(1)} s`);
+// Timed from the last thing the socket was sent, as t3tui times its silence
+// from the last thing it heard. Timing from when the socket was told to go
+// silent, a little later, can make a give-up on time look early.
+const after = (Date.now() - lastSent.get(quietSocket!)!) / 1000;
+check('after T3’s 15 s timeout, not before', after >= 15 && after < 25, `${after.toFixed(2)} s`);
 const lost = quiet.states.find(s => s.state === 'error');
 check('it says the machine stopped answering and is reconnecting', lost?.detail === 'omarchy stopped answering; reconnecting', JSON.stringify(lost));
 

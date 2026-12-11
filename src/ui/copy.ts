@@ -669,6 +669,7 @@ export const copy = {
 		notConnected: (machine: string) => `t3tui isn’t connected to ${machine} (run t3tui link)`,
 		noProject: (repo: string) => `no project there has ${repo}, and t3tui clones only from GitHub`,
 		// Why the thread can't be moved at all.
+		subagent: 'A subagent’s thread can’t be moved on its own; it goes with the thread that started it when that thread is moved',
 		scratch: 'A No project thread can’t be moved, because a move carries the thread’s work as git history and No project’s folder isn’t a git repository',
 		noRemote: (project: string) => `The thread’s project is found on the other machine by its git remote, and ${project} has none, so this thread can’t be moved`,
 		noSession: 'This thread hasn’t started an agent session yet, so there is nothing to move; start it here instead',

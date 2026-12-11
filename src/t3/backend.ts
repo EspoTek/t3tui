@@ -67,8 +67,9 @@ export const kicked = (status: Thread['status'], tags: string[] | undefined): bo
 // have it open, so that answering it doesn't take it off the screen under you.
 // Every other thread is: one you started, one T3 imported, and one an agent
 // launched, which T3 tells its agents to do only when you ask for a new
-// thread. (A subagent T3 started on the thread's own machine is never listed:
-// its requests show in the thread that started it.)
+// thread. (A subagent's thread, on the thread's own machine, is listed only
+// while you have it open, from a link to it: its requests show in the thread
+// that started it.)
 export const listed = (t: {delegatedFrom?: unknown; latestUserAuthoredMessageAt: string | null}, waitsOnYou: boolean, open: boolean): boolean =>
 	!t.delegatedFrom || t.latestUserAuthoredMessageAt !== null || waitsOnYou || open;
 
@@ -1524,8 +1525,9 @@ export const createT3Backend = (): Backend => {
 	// Whether t3tui shows a thread, in the list and as the open thread, with
 	// `open` saying whether it is the one you have open.
 	const shown = (env: Env, t: ShellThread, open: boolean): boolean => {
-		// A sub-agent's thread belongs to its parent; a fork is a thread of its own.
-		if (t.archivedAt || t.deletedAt || t.lineage?.relationshipToParent === 'subagent') return false;
+		// A sub-agent's thread belongs to its parent, so it shows only while you
+		// have it open (from a link); a fork is a thread of its own.
+		if (t.archivedAt || t.deletedAt || (t.lineage?.relationshipToParent === 'subagent' && !open)) return false;
 		if (!listed(t, waitsOnYou(env, t), open)) return false;
 		const project = env.projects.get(t.projectId);
 		return project !== undefined && !project.archivedAt;
@@ -2126,7 +2128,6 @@ export const createT3Backend = (): Backend => {
 			if (!env) throw new Error('That thread is on a machine t3tui isn’t connected to');
 			const t = env.threads.get(threadId);
 			if (!t) throw new Error(env.state.state === 'ready' ? `There’s no thread ${threadId} on ${env.label}; it may have been archived or deleted` : `${env.label} is not connected`);
-			if (t.lineage?.relationshipToParent === 'subagent') throw new Error(`“${t.title}” is a subagent’s thread, which t3tui doesn’t open; its requests show in the thread that started it`);
 			if (!shown(env, t, true)) throw new Error(`“${t.title}” or its project is archived, so t3tui doesn’t show it`);
 			return t.id;
 		},
@@ -2409,7 +2410,10 @@ export const createT3Backend = (): Backend => {
 		// projects), or what the move would make one of first.
 		moveTargets: async threadId => {
 			const env = envOfThread(threadId);
-			const project = env.projects.get(shellThread(threadId).projectId);
+			const t = shellThread(threadId);
+			// T3 doesn't move a subagent's thread on its own either (canMoveWorkspace).
+			if (t.lineage?.relationshipToParent === 'subagent') throw new Error(copy.move.subagent);
+			const project = env.projects.get(t.projectId);
 			if (!project) throw new Error(`The thread's project isn't on ${env.label}`);
 			if (project.workspaceRoot === env.config?.scratchWorkspaceRoot) throw new Error(copy.move.scratch);
 			const repo = project.repositoryIdentity;

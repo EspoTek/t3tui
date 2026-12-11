@@ -322,7 +322,8 @@ const start = async (local: boolean) => {
 	await ws.click(save.col + 2, save.row);
 	check('Save to Downloads puts it there under its own name', await until(() => existsSync(join(downloads, 'shot.png')), 5000));
 	check('with its contents', existsSync(join(downloads, 'shot.png')) && readFileSync(join(downloads, 'shot.png')).equals(PNG));
-	check('and says where', await until(async () => ws.shows(`Saved shot.png as ${join(downloads, 'shot.png')}`), 5000));
+	// The scratch folder's path can be longer than the line (macOS's /var/folders/…), so only its start is sure to show.
+	check('and says where', await until(async () => ws.shows(`Saved shot.png as ${join(downloads, 'shot.png').slice(0, 20)}`), 5000));
 	await ws.rightClick(shot.col + 2, shot.row);
 	await ws.click(save.col + 2, save.row);
 	check('a second save takes the next free name, as a browser does', await until(() => existsSync(join(downloads, 'shot (1).png')), 5000));

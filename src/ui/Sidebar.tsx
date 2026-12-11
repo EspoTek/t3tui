@@ -98,6 +98,7 @@ export const Sidebar = ({
 	flashId,
 	scroll,
 	onLayout,
+	rowIds,
 }: {
 	// What to draw, from threadList.
 	list: ListSection[];
@@ -114,6 +115,10 @@ export const Sidebar = ({
 	// and the largest first row there can be (0 when everything fits).
 	scroll: number | null;
 	onLayout: (layout: {offset: number; max: number}) => void;
+	// Filled in on every draw: the thread or unsent new thread on each row
+	// under the title, top to bottom (undefined on a heading or a gap), for a
+	// right-click on a row (see ContextMenu.tsx).
+	rowIds: {current: (string | undefined)[]};
 }) => {
 	// The list keeps its own time: the spinners turn and the elapsed times count
 	// while something is working, and "4m ago" moves on every half minute.
@@ -270,6 +275,7 @@ export const Sidebar = ({
 		offset = scroll === null ? (at > body - 3 ? Math.min(at - body + 3, max) : 0) : Math.max(0, Math.min(scroll, max));
 		lines = all.slice(offset, offset + body);
 	}
+	rowIds.current = lines.map(l => l.id);
 	// Braces: an effect may only return a cleanup function, never the callback's result.
 	useEffect(() => {
 		onLayout({offset, max});

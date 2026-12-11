@@ -52,6 +52,7 @@ export const useComposer = (initial = '', history: string[] = []) => {
 			return result;
 		},
 		paste: (text: string) => commit(ed.paste(state(), text)),
+		insert: (text: string) => commit(ed.insertText(state(), text)),
 		attachImage: (image: PastedImage) => commit(ed.attachImage(state(), image)),
 		clear: (withNotice: boolean) => commit(ed.clear(state(), withNotice)),
 		set: (value: string) => commit(ed.setValue(state(), value)),
@@ -132,6 +133,7 @@ export const ComposerView = ({
 		// The input's window follows the cursor, so a drag can't move it.
 		scroll: null,
 		link: null,
+		code: null,
 	});
 	const rule = <Text color={c.rule}>{'─'.repeat(width)}</Text>;
 	const promptColour = focused && !dim ? c.text : c.muted;

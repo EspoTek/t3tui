@@ -58,6 +58,10 @@ export type PaneHandle = {
 	// null where there is none. A click asks the pane it landed in. Null for a
 	// pane that draws no links of its own (the terminal, the input).
 	link: ((cell: Cell) => string | null) | null;
+	// The whole text of the fenced code block a row of the content is part
+	// of, or null where there is none; for the menu (ContextMenu.tsx). Null for
+	// a pane that draws no Markdown.
+	code: ((cell: Cell) => string | null) | null;
 };
 
 // What a pane drawn from rows (rows.ts: the conversation, a prompt) says of
@@ -74,6 +78,9 @@ export const linkIn = (row: Row | undefined, col: number): string | null => {
 	}
 	return null;
 };
+
+// The whole text of the code block a row is part of, or null (see Span.code).
+export const codeIn = (row: Row | undefined): string | null => row?.find(s => s.code !== undefined)?.code ?? null;
 
 // How a pane hands itself to the workspace: on every draw, and taken back when
 // the pane goes away (unless another pane of the same kind has taken its place).

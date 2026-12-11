@@ -261,7 +261,9 @@ export type NewProject = {machineId: string; name: string; privateRepo: boolean}
 export type SearchHit = {threadId: string; before: string; match: string; after: string};
 
 // A thread's own shell, or the terminal /feedback runs Claude Code's form in.
-export type TerminalKind = 'shell' | 'feedback';
+// A thread's shell, or a terminal of its own that runs one command (Claude
+// Code's /feedback, an editor) and is opened afresh for each.
+export type TerminalKind = 'shell' | 'command';
 export type TerminalSession = {
 	write: (data: string) => void;
 	resize: (cols: number, rows: number) => void;

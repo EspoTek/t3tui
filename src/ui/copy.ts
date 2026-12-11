@@ -4,6 +4,7 @@
 // Claude Code writes keys (opt+p): cmd in the t3tui Dock app, opt in
 // Terminal.app and over SSH.
 
+import {homedir} from 'node:os';
 import {DOCK} from '../app/launch.ts';
 
 const M = DOCK ? 'cmd' : 'opt';
@@ -202,6 +203,40 @@ export const copy = {
 		opened: (name: string) => `Opened ${name}`,
 		openedCopy: (name: string, machine: string) => `Opened a copy of ${name} fetched from ${machine}`,
 		openedUrl: (url: string) => `Opened ${url} in your browser`,
+	},
+	// The right-click menu (ContextMenu.tsx): its headings, its items, and
+	// what is said once an item has done its job.
+	menu: {
+		open: 'Open',
+		openInBrowser: 'Open in your browser',
+		openCopy: 'Open a copy here',
+		saveToDownloads: 'Save to Downloads',
+		reveal: process.platform === 'darwin' ? 'Show in Finder' : 'Show in the file manager',
+		edit: (line: number | null) => (line ? `Edit at line ${line} in the terminal` : 'Edit in the terminal'),
+		copy: 'Copy',
+		copyPath: 'Copy path',
+		copyAddress: 'Copy address',
+		copyLink: 'Copy link',
+		copyImage: 'Copy image',
+		copyCode: 'Copy code',
+		quote: 'Quote in your message',
+		settle: 'Settle',
+		unsettle: 'Unsettle',
+		kick: 'Kick',
+		unkick: 'Unkick',
+		onMachine: (name: string, machine: string) => `${name} on ${machine}`,
+		threadLink: 'Link to a thread',
+		selection: 'Selected text',
+		codeBlock: 'Code block',
+		path: 'the path',
+		address: 'the address',
+		link: 'the link',
+		code: 'the code',
+		copied: (what: string) => `Copied ${what}`,
+		saved: (name: string, file: string) => `Saved ${name} as ${file.replace(homedir(), '~')}`,
+		// Said by the shell after "EDITOR:" when $EDITOR isn't set; it goes
+		// inside ${EDITOR:?…}, so it holds no braces, quotes or dollars.
+		noEditor: 'is not set, so there is no editor to open the file in',
 	},
 	connection: {
 		connecting: 'Connecting to T3…',

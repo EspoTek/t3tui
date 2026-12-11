@@ -334,7 +334,7 @@ const codeRows = (code: Tokens.Code, width: number): Row[] => {
 		!lang && code.codeBlockStyle !== 'indented'
 			? code.text.split('\n').map((line): Row => (line ? [{text: line, color: reply.code}] : []))
 			: highlightedLines(code.text, lowlight.registered(lang) ? lang : lowlight.registered(word) ? word : 'plaintext');
-	return lines.map((line): Row => [{text: '  ', chrome: true}, ...cut(expandRowTabs(line), width - 2)]);
+	return lines.map((line): Row => [{text: '  ', chrome: true, code: code.text}, ...cut(expandRowTabs(line), width - 2)]);
 };
 
 // ---- lists

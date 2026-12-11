@@ -12,16 +12,18 @@ import {Header, LoadingLine, Transcript, WorkingLine} from './Transcript.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
-import {TerminalPane, startFeedbackTerminal, wheelTerminal} from './Terminal.tsx';
-import {WHEEL_LINES, onButton, onWheel, type Button, type Wheel} from './mouse.ts';
-import {rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
-import {copyToClipboard, readClipboardImage} from './clipboard.ts';
+import {TerminalPane, startCommandTerminal, wheelTerminal} from './Terminal.tsx';
+import {WHEEL_LINES, onButton, onMenu, onPointer, onWheel, type Button, type Pointer, type Wheel} from './mouse.ts';
+import {columnsOf, rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
+import {copyImageToClipboard, copyToClipboard, readClipboardImage} from './clipboard.ts';
+import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
+import {saveToDownloads} from '../t3/fetched.ts';
 import {imagesIn, keepImage} from './editor.ts';
 import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
-import {linkTarget, openOnThisMachine} from './links.ts';
+import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
@@ -119,8 +121,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// ⌘B shows and hides the thread list; ← on an empty input puts the keys there.
 	const [sidebarOpen, setSidebarOpen] = useState(W >= SIDEBAR_AUTO_WIDTH);
 	const [sidebarFocused, setSidebarFocused] = useState(false);
-	// feedback: the thread whose /feedback terminal the pane shows instead of its shell.
-	const [term, setTerm] = useState<{open: boolean; focused: boolean; feedback: string | null}>({open: false, focused: false, feedback: null});
+	// command: the thread whose command terminal (/feedback, an editor) the pane shows instead of its shell.
+	const [term, setTerm] = useState<{open: boolean; focused: boolean; command: string | null}>({open: false, focused: false, command: null});
 	const [expanded, setExpanded] = useState(false);
 	// A settled thread that is open without Settled having been opened: one
 	// you settled while it was on screen, or one you opened from Search. Settled
@@ -137,6 +139,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => onWheel(w => wheel.current(w)), []);
 	const button = useRef<(b: Button) => void>(() => {});
 	useEffect(() => onButton(b => button.current(b)), []);
+	// The menu a right-click opened (see ContextMenu.tsx), and the item chosen in it.
+	const [menu, setMenu] = useState<Menu | null>(null);
+	const [menuSel, setMenuSel] = useState(0);
+	const menuClick = useRef<(at: Pointer) => void>(() => {});
+	useEffect(() => onMenu(at => menuClick.current(at)), []);
+	const pointerMoved = useRef<(at: Pointer) => void>(() => {});
+	useEffect(() => onPointer(at => pointerMoved.current(at)), []);
+	// The thread on each row of the thread list under its title, as last drawn.
+	const sideRows = useRef<(string | undefined)[]>([]);
 	// Text selected with the mouse (see selection.ts): the pane it is in, the
 	// cell it began on and the cell it has reached, what it goes by (characters,
 	// words or lines), whether it is a rectangle, and the text it covered when
@@ -240,7 +251,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setDrafts(ds => [d, ...ds]);
 		setOpenDraftId(d.id);
 		setDialog(now => (now === 'search' ? null : now));
-		setTerm({open: false, focused: false, feedback: null});
+		setTerm({open: false, focused: false, command: null});
 		setSidebarFocused(false);
 		setScroll(null);
 	};
@@ -400,6 +411,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// changes under it: another thread or screen, a different width or folding
 	// (which lay the conversation out again), or an edit to the input.
 	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open]);
+	// So does a menu, which is about something on screen, and it goes with any
+	// change of window size or anything opening over it.
+	useEffect(() => setMenu(null), [place, dialog, W, H, sidebarOpen, expanded, term.open, settleFlow]);
 	useEffect(() => setSelection(s => (s?.pane === 'composer' ? null : s)), [composer.value]);
 	// It lasts only while you stay on that thread. Once you have moved away it
 	// is a settled thread like any other, and moving back onto it opens the
@@ -578,7 +592,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const toggleTerminal = () => {
 		if (!current || draft) return;
-		setTerm(t => (!t.open ? {open: true, focused: true, feedback: null} : t.focused ? {open: false, focused: false, feedback: null} : {...t, focused: true}));
+		setTerm(t => (!t.open ? {open: true, focused: true, command: null} : t.focused ? {open: false, focused: false, command: null} : {...t, focused: true}));
 	};
 	const toggleExpanded = () => {
 		setExpanded(e => !e);
@@ -592,8 +606,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const feedback = (t: Thread, description: string) =>
 		act(
 			backend.claudeSession(t.id).then(({sessionId, cwd}) => {
-				startFeedbackTerminal(t.id, `cd ${quote(cwd)} && exec claude --resume ${sessionId} --fork-session ${quote(`/feedback ${description}`.trim())}`);
-				setTerm({open: true, focused: true, feedback: t.id});
+				startCommandTerminal(t.id, `cd ${quote(cwd)} && exec claude --resume ${sessionId} --fork-session ${quote(`/feedback ${description}`.trim())}`);
+				setTerm({open: true, focused: true, command: t.id});
 				showToast(copy.feedback.opened);
 			}),
 		);
@@ -1216,7 +1230,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
 	const mainW = sidebarOpen ? W - sideW - 1 : W;
-	const termKind = term.feedback && term.feedback === current?.id ? 'feedback' : 'shell';
+	const termKind = term.command && term.command === current?.id ? 'command' : 'shell';
 	const searching = dialog === 'search';
 	const termH = term.open && current && !draft && !searching ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
@@ -1228,6 +1242,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The wheel scrolls whatever is under the pointer: the thread list, the
 	// terminal pane, or (anywhere else) the conversation.
 	wheel.current = w => {
+		// What the menu was about moves away under it.
+		setMenu(null);
 		if (sidebarOpen && w.x <= sideW) {
 			const {offset, max} = sideLayout.current;
 			if (w.x < sideW && max) setSideScroll(s => Math.max(0, Math.min((s ?? offset) + w.delta * WHEEL_LINES, max)));
@@ -1378,6 +1394,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// comes up, for ⌘C. A press and release on one cell is a click, which opens
 	// the link there.
 	button.current = b => {
+		// With a menu open, a press on one of its items does that item, and a
+		// press anywhere outside it only closes it.
+		if (menu) {
+			if (b.type !== 'press') return;
+			const i = itemAt(menu, W, H, b.x, b.y);
+			if (i !== null) return pickFromMenu(menu.sections.flatMap(s => s.items)[i]!);
+			if (!insideMenu(menu, W, H, b.x, b.y)) setMenu(null);
+			return;
+		}
 		if (b.type === 'press') {
 			stopDragScroll();
 			const at = cellAt(b.x, b.y);
@@ -1415,6 +1440,113 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const target = at && panes[at.pane].current!.link?.(at.cell);
 		if (target && view) openLink(view, target);
 	};
+// ---------------------------------------------------------------- the menu
+	const pickFromMenu = (item: MenuItem) => {
+		setMenu(null);
+		item.run();
+	};
+	const copyText = (text: string, what: string) => act(copyToClipboard(text).then(() => showToast(copy.menu.copied(what))));
+	// $EDITOR on the thread's machine, in a terminal of its own in the pane
+	// (the one /feedback uses), at the line the agent cited. Leaving the
+	// editor ends that terminal. Without $EDITOR the shell says so there.
+	const editInTerminal = (t: Thread, path: string, line: number | null) => {
+		startCommandTerminal(t.id, `exec \${EDITOR:?${copy.menu.noEditor}} ${line ? `+${line} ` : ''}${quote(path)}`);
+		setTerm({open: true, focused: true, command: t.id});
+	};
+	// The MIME type of an image a tool returned, from the extension its name
+	// was given for that type (Transcript.tsx).
+	const imageType = (name: string): string => {
+		const type = ({png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp'} as Record<string, string>)[name.split('.').pop()!.toLowerCase()];
+		if (!type) throw new Error(`No image type for ${name}`);
+		return type;
+	};
+	// What a link in thread `t`'s conversation or prompt offers.
+	const linkSections = (t: Thread, raw: string): MenuSection[] => {
+		const target = linkTarget(raw);
+		if (!target) return [];
+		const open = {label: copy.menu.open, run: () => openLink(t, raw)};
+		if (target.kind === 'url') return [{title: target.url, items: [{...open, label: copy.menu.openInBrowser}, {label: copy.menu.copyAddress, run: () => copyText(target.url, copy.menu.address)}]}];
+		if (target.kind === 'thread') return [{title: copy.menu.threadLink, items: [open, {label: copy.menu.copyLink, run: () => copyText(raw, copy.menu.link)}]}];
+		if (target.kind === 'asset') {
+			const {asset} = target;
+			const mimeType = asset.kind === 'attachment' ? asset.mimeType : imageType(asset.name);
+			const fetched = () => backend.fetchAsset(t.id, asset);
+			const items: MenuItem[] = [open, {label: copy.menu.saveToDownloads, run: () => act(fetched().then(f => showToast(copy.menu.saved(asset.name, saveToDownloads(f.path)))))}];
+			if (mimeType.startsWith('image/')) items.push({label: copy.menu.copyImage, run: () => act(fetched().then(f => copyImageToClipboard(f.path, mimeType)).then(() => showToast(copy.menu.copied(asset.name))))});
+			return [{title: asset.name, items}];
+		}
+		const {path, line} = target;
+		const name = `${basename(path)}${line ? `:${line}` : ''}`;
+		const machine = snap.machines.find(m => m.id === t.machineId);
+		if (!machine) throw new Error(`Thread ${t.id} is on machine ${t.machineId}, which isn't among T3's machines`);
+		const items: MenuItem[] = machine.local
+			? [open, {label: copy.menu.reveal, run: () => act(revealOnThisMachine(path))}]
+			: [
+					{...open, label: copy.menu.openCopy},
+					{label: copy.menu.saveToDownloads, run: () => act(backend.localFile(t.id, path).then(f => showToast(copy.menu.saved(basename(path), saveToDownloads(f.path)))))},
+				];
+		// The terminal pane is the open thread's.
+		if (current?.id === t.id && !draft) items.push({label: copy.menu.edit(line), run: () => editInTerminal(t, path, line)});
+		items.push({label: copy.menu.copyPath, run: () => copyText(path, copy.menu.path)});
+		return [{title: machine.local ? name : copy.menu.onMachine(name, machine.name), items}];
+	};
+	// What a thread in the thread list offers.
+	const threadSections = (t: Thread): MenuSection[] => {
+		const items: MenuItem[] = [];
+		if (t.id !== here) items.push({label: copy.menu.open, run: () => select(t.id)});
+		items.push({label: t.status === 'settled' ? copy.menu.unsettle : copy.menu.settle, run: () => toggleSettle(t)});
+		// A settled thread stays in Settled whatever its kick says (toggleShelve).
+		if (t.status !== 'settled') items.push({label: t.shelved ? copy.menu.unkick : copy.menu.kick, run: () => toggleShelve(t)});
+		// T3's link names the machine by T3's id for it, which t3tui learns once it has connected.
+		const environmentId = snap.machines.find(m => m.id === t.machineId)?.environmentId;
+		if (environmentId) items.push({label: copy.menu.copyLink, run: () => copyText(threadLinkText({environmentId, threadId: t.id}), copy.menu.link)});
+		return [{title: t.title, items}];
+	};
+	// Everything the menu offers for what is under a cell of the screen: the
+	// selection, if the cell is in it; the link drawn there; the code block it
+	// is part of; or the thread on that row of the thread list (an unsent new
+	// thread has nothing to offer).
+	const menuAt = (x: number, y: number): MenuSection[] => {
+		if (sidebarOpen && x < sideW) {
+			const id = sideRows.current[y - 1];
+			const t = id === undefined ? undefined : snap.threads.find(th => th.id === id);
+			return t ? threadSections(t) : [];
+		}
+		const at = cellAt(x, y);
+		if (!at) return [];
+		const sections: MenuSection[] = [];
+		const range = selection?.pane === at.pane ? rangeIn(selection) : null;
+		const cols = range && columnsOf(range, at.cell.row);
+		if (selection && cols && at.cell.col >= cols[0] && at.cell.col < cols[1]) {
+			const s = selection;
+			const items: MenuItem[] = [{label: copy.menu.copy, run: () => copySelection(s)}];
+			// Into the input as a Markdown quote, while the input is there to take it.
+			if (at.pane !== 'composer' && typing) items.push({label: copy.menu.quote, run: () => composer.insert(`${textIn(s).trimEnd().split('\n').map(l => `> ${l}`).join('\n')}\n\n`)});
+			sections.push({title: copy.menu.selection, items});
+		}
+		const handle = panes[at.pane].current!;
+		const raw = handle.link?.(at.cell);
+		if (raw && view) sections.push(...linkSections(view, raw));
+		const code = handle.code?.(at.cell);
+		if (code) sections.push({title: copy.menu.codeBlock, items: [{label: copy.menu.copyCode, run: () => copyText(code, copy.menu.code)}]});
+		return sections;
+	};
+	// A right-click: the menu for what is under it, or none (and any open one
+	// closes) where nothing there has one.
+	menuClick.current = at => {
+		held.current = null;
+		stopDragScroll();
+		const sections = menuAt(at.x, at.y);
+		setMenu(sections.length ? {x: at.x, y: at.y, sections} : null);
+		setMenuSel(0);
+	};
+	// The pointer chooses the item it is over.
+	pointerMoved.current = at => {
+		if (!menu) return;
+		const i = itemAt(menu, W, H, at.x, at.y);
+		if (i !== null && i !== menuSel) setMenuSel(i);
+	};
+
 	const selectedIn = (pane: PaneName) => (selection?.pane === pane ? rangeIn(selection) : null);
 	// Terminal.app drops a selection once the text under it changes: new
 	// output in the conversation or the terminal that lands where it was.
@@ -1781,7 +1913,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			<Text color={below ? c.accent : c.muted}>{rightText}</Text>
 		</Text>
 	);
-	const menu = (width: number) => <SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={width} max={SLASH_ROWS} />;
+	const slashMenu = (width: number) => <SlashMenu items={slashItems} sel={Math.min(slashSel, slashItems.length - 1)} width={width} max={SLASH_ROWS} />;
 
 	// Only Claude agents act on the keywords the input colours (see keywords.ts).
 	const keywords = (draft ? draft.model.provider : view?.provider) === 'claude';
@@ -1832,7 +1964,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				<ComposerView composer={composer} width={newW} focused={typing} dim={false} placeholder={placeholder} keywords={keywords} pane={panes.composer} selected={selectedIn('composer')} maxRows={inputRows} />
 				<Box width={newW} height={SLASH_ROWS} flexDirection="column" flexShrink={0} overflow="hidden">
 					{slashItems.length ? (
-						menu(newW)
+						slashMenu(newW)
 					) : (
 						<>
 							<NewThreadTarget
@@ -1864,7 +1996,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				{prompted ? noticeLine(mainW) : null}
 				{overlay ?? (
 					<>
-						{slashItems.length ? menu(mainW) : noticeLine(mainW)}
+						{slashItems.length ? slashMenu(mainW) : noticeLine(mainW)}
 						<ComposerView composer={composer} width={mainW} focused={typing} dim={working} placeholder={placeholder} keywords={keywords} pane={panes.composer} selected={selectedIn('composer')} maxRows={inputRows} />
 					</>
 				)}
@@ -1892,6 +2024,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						onLayout={l => {
 							sideLayout.current = l;
 						}}
+						rowIds={sideRows}
 					/>
 					<Box width={1} height={H} flexShrink={0} flexDirection="column">
 						{Array.from({length: H}, (_, i) => (
@@ -1944,6 +2077,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					<Text color={c.attention}>{badge}</Text>
 				</Text>
 			</Box>
+			{menu ? <ContextMenu menu={menu} width={W} height={H} sel={menuSel} onSel={setMenuSel} onPick={pickFromMenu} onClose={() => setMenu(null)} /> : null}
 		</Box>
 	);
 };

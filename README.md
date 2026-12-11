@@ -6,7 +6,7 @@ t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code 
 
 ## Requirements
 
-- An Apple Silicon Mac, or x86-64 Linux. A release carries its own Node, and on a Mac its own terminal, so there is nothing else to install for t3tui itself. On Linux, opening a link uses `xdg-open` (from xdg-utils) and copying uses `wl-copy` (from wl-clipboard, in a Wayland session), so those two need to be installed for links and `⌘C` to work there. A link that t3tui opens from a copy it fetched through T3 (a page an agent rendered, an image, an attached file, or a file on another machine) doesn't open on Linux yet, because t3tui marks each such copy as a download with a macOS tool before opening it, and Linux has neither the tool nor the mark.
+- An Apple Silicon Mac, or x86-64 Linux. A release carries its own Node, and on a Mac its own terminal, so there is nothing else to install for t3tui itself. On Linux, opening a link uses `xdg-open` (from xdg-utils) and copying uses `wl-copy` (from wl-clipboard, in a Wayland session), so those two need to be installed for links and `⌘C` to work there. A copy t3tui fetches through T3 (a page an agent rendered, an image, an attached file, or a file on another machine) carries macOS's quarantine mark on a Mac; Linux has no such mark, so there the copy is only kept from being run by being written without the executable bit.
 - A running T3 Code server on this machine: the T3 Code desktop app, `t3 serve`, or the background service from `t3 up`.
 - `curl` for installing. Updating needs nothing that isn't in the release.
 - For working on t3tui from a checkout: Node 22 or newer, and `uv` and Google Chrome if you want to run the screenshot tool.
@@ -112,6 +112,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `Shift Enter` | Insert a new line (`⌥ Enter` in Terminal.app; `\` then `Enter` works everywhere) |
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | Click a link | Open a file or web link in the conversation (see [Links](#links)) |
+| Right-click (or `Ctrl`-click, or `⌘`-click in the t3tui app) | A menu of what can be done with what is under the pointer, when there is something: a link, a code block, the selection or a thread in the thread list (see [The right-click menu](#the-right-click-menu)) |
 | Drag, double-click, triple-click | Select text in the conversation, the terminal or the input, as in Terminal.app (see [Selecting and copying](#selecting-and-copying)) |
 | `⌘C` | Copy the selection (`⌥C` in Terminal.app) |
 | `Ctrl V` | Paste the image on the clipboard |
@@ -198,6 +199,23 @@ Search is a full screen in place of the conversation, opened with `⌘F` or with
 T3 tells its agents to link the files they mention by absolute path, as in `[index.html](/Users/you/project/index.html)`, with a line number after a colon where they mean one. In the conversation those links, and links to `http` and `https` addresses, are underlined in the accent colour, and clicking one opens it (the same goes for a link in a prompt, such as one in a plan): a web link in your browser, and a file with macOS `open` (`xdg-open` on Linux), in whatever app owns its type (the line number is dropped). If it can't be opened, the line above the input says why, in the words of the program that tried. When the thread is on another machine, t3tui fetches the file from that machine through T3 and opens a copy kept in this Mac's temporary folder, so edits to the copy don't reach the original. The copy is treated as a download from somewhere untrusted: it goes into a new folder of its own under its file name alone, it is not executable, and it carries macOS's quarantine mark, so a script or app that an agent on another machine links to is stopped by Gatekeeper instead of being run by the click. A file that isn't there is reported under the conversation.
 
 T3 also gives its agents a `t3-thread://` link for every thread they mention, such as a thread they launched for you or a task they delegated, and clicking one opens that thread in t3tui, on whichever connected machine it is. A delegated task you haven't written in stays listed while it is open. A thread t3tui doesn't show is reported under the conversation instead: a subagent's own thread on the machine that started it, an archived one, or one on a machine t3tui isn't connected to. Other links, such as relative paths, are underlined without the accent colour and can't be clicked.
+
+### The right-click menu
+
+Right-click on something to see what can be done with it. `Ctrl`-click does the same (it is the Mac's right-click), and so does `⌘`-click in the t3tui app. Terminal.app can't tell t3tui that `⌘` is held during a click, so `⌘`-click works only in the app. A right-click on anything else opens no menu. `↑`/`↓` or the pointer choose an item, `Enter` or a click does it, and `Esc` or a click elsewhere closes the menu.
+
+| Under the pointer | The menu offers |
+| --- | --- |
+| A file on this machine | Open; Show in Finder (the file manager on Linux); Edit (at the cited line) in the terminal; Copy path |
+| A file on another machine | Open a copy here; Save to Downloads (fetched through T3); Edit (at the cited line) in the terminal; Copy path |
+| A web address | Open in your browser; Copy address |
+| A page, image or attachment an agent gave you | Open; Save to Downloads; Copy image (for images) |
+| A link to a thread | Open; Copy link |
+| A thread in the thread list | Open; Settle or Unsettle; Kick or Unkick; Copy link |
+| Selected text | Copy; Quote in your message |
+| A code block | Copy code |
+
+Where more than one of these applies, such as a link inside the selection, the menu has a part for each. Edit runs `$EDITOR` with the file on the thread's machine, in a terminal of its own in the terminal pane, so the file it edits is the original. Leaving the editor ends that terminal, and `⌘T` hides the pane. Save to Downloads puts the file in `~/Downloads` (on Linux, the folder `xdg-user-dir DOWNLOAD` names) under its own name, or as `name (1).ext` when that is taken, marked as a download as an opened copy is.
 
 ## Keywords
 

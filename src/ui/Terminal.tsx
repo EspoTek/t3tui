@@ -15,7 +15,8 @@ import {columnsOf, screenRect, usePane, type PaneHandle, type Range} from './sel
 // emulator so full-screen programs and colours work. Sessions and their
 // emulators live here, outside React, so hiding the pane and showing it again
 // finds the same screen while the shell keeps running on the server.
-// A thread has its shell, and /feedback gets a terminal of its own so it never
+// A thread has its shell, and a command (/feedback, an editor opened from the
+// menu) gets a terminal of its own so it never
 // types into something already running in that shell.
 
 type Entry = {emulator: xterm.Terminal; session: TerminalSession | null; error: string | null; listeners: Set<() => void>};
@@ -50,10 +51,10 @@ const ensure = (backend: Backend, threadId: string, kind: TerminalKind, cols: nu
 	return entry;
 };
 
-// Sets up a fresh feedback terminal for the thread that runs `command` when
+// Sets up a fresh command terminal for the thread that runs `command` when
 // the pane opens it, replacing any earlier one.
-export const startFeedbackTerminal = (threadId: string, command: string) => {
-	const key = keyOf(threadId, 'feedback');
+export const startCommandTerminal = (threadId: string, command: string) => {
+	const key = keyOf(threadId, 'command');
 	const old = entries.get(key);
 	if (old) {
 		old.session?.close();
@@ -184,7 +185,7 @@ export const TerminalPane = ({
 	const backend = useBackend();
 	const cols = Math.max(10, width);
 	const rows = Math.max(2, height - 1);
-	// Looked up on every render, so a fresh feedback terminal replaces the old one.
+	// Looked up on every render, so a fresh command terminal replaces the old one.
 	const entry = ensure(backend, threadId, kind, cols, rows);
 	const [, redraw] = useReducer((x: number) => x + 1, 0);
 
@@ -220,6 +221,7 @@ export const TerminalPane = ({
 			redraw();
 		},
 		link: null,
+		code: null,
 	});
 
 	useEffect(() => {

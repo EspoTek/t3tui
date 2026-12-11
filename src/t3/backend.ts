@@ -2618,9 +2618,9 @@ export const createT3Backend = (): Backend => {
 			if (!env.conn) throw new Error(`${env.label} is not connected`);
 			const t = shellThread(threadId);
 			const cwd = threadFolder(threadId);
-			const terminalId = (kind === 'shell' ? `t3tui-${threadId}` : `t3tui-feedback-${threadId}`).slice(0, 128);
-			// Feedback starts in a new shell each time; closing one that isn't open is a no-op.
-			if (kind === 'feedback') await env.conn.call('terminal.close', {threadId, terminalId});
+			const terminalId = (kind === 'shell' ? `t3tui-${threadId}` : `t3tui-command-${threadId}`).slice(0, 128);
+			// A command starts in a new shell each time; closing one that isn't open is a no-op.
+			if (kind === 'command') await env.conn.call('terminal.close', {threadId, terminalId});
 			await env.conn.call('terminal.open', {threadId, terminalId, cwd, ...(t.worktreePath ? {worktreePath: t.worktreePath} : {}), cols, rows});
 			const listeners = new Set<(d: string) => void>();
 			const cancel = env.conn.stream('terminal.attach', {threadId, terminalId, cols, rows, restartIfNotRunning: true}, values => {

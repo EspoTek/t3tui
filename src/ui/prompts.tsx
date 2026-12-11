@@ -7,7 +7,7 @@ import type {AgentCommand, Approval, ApprovalDecision, FeedbackRequest, GuestMes
 import {RowView, plainRows, planBoxRows} from './Transcript.tsx';
 import {isCtrl, isText, useKeys, type Handler, type PasteHandler} from './keys.tsx';
 import {markdownOpens} from './links.ts';
-import {columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import type {Row, Span} from './rows.ts';
 import {trunc, wrapText} from './ui.tsx';
 import * as ed from './editor.ts';
@@ -106,6 +106,7 @@ const PromptRows = ({rows, width, mouse}: {rows: Row[]; width: number; mouse: Pr
 		// A prompt is drawn whole, so there is nothing to scroll.
 		scroll: null,
 		link: cell => linkIn(rows[cell.row], cell.col),
+		code: cell => codeIn(rows[cell.row]),
 	});
 	const said = rows.map(row => row.map(s => s.text).join('')).join('\n');
 	const changed = useRef(mouse.onChanged);

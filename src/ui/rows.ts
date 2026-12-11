@@ -20,6 +20,9 @@ export type Span = {
 	// Drawn, but not part of the text: a bullet, a gutter, an indent. Left out
 	// when the row is copied.
 	chrome?: boolean;
+	// On the first span of each row of a fenced code block: the block's whole
+	// text, which its menu copies (see ContextMenu.tsx).
+	code?: string;
 	// On the last span of a row whose line carries on in the next row: what the
 	// wrap took out between the two ('' when the line was cut mid-word, a space
 	// when it was wrapped at one). Copying puts it back, so a wrapped paragraph

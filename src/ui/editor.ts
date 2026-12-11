@@ -334,6 +334,11 @@ export const paste = (s: EditorState, raw: string): EditorState => {
 	return {...insert(base, label, {pastes: new Map(s.pastes).set(label, t)}), pasteCount: n};
 };
 
+// Puts text in at the cursor as it is, however long: what the menu's Quote
+// in your message adds, which you mean to see and answer under, so it is
+// never folded into a placeholder as a long paste is.
+export const insertText = (s: EditorState, t: string): EditorState => insert({...s, typedAt: null, killRun: false, yank: null}, t);
+
 // Puts a kept image's label in at the cursor, with a space after it, as
 // Claude Code does, so you can type straight on, and one before it when it
 // would otherwise run into a word.

@@ -27,6 +27,31 @@ export const copyToClipboard = (text: string): Promise<void> => {
 	});
 };
 
+// Puts an image file on the clipboard, for pasting into another app. On a
+// Mac, AppKit reads the file and offers it in the forms other apps take
+// (writeObjects with an NSImage); on Linux, wl-copy offers the file's own
+// bytes as its type. OSC 52 carries only text, so over SSH there is no way to
+// reach your clipboard. With T3TUI_COPY the stand-in is given the bytes.
+const WRITE_IMAGE = `
+ObjC.import('AppKit');
+function run(argv) {
+	const image = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+	if (image.isNil()) throw new Error('not an image AppKit can read: ' + argv[0]);
+	const pb = $.NSPasteboard.generalPasteboard;
+	pb.clearContents;
+	if (!pb.writeObjects($([image]))) throw new Error('the pasteboard refused the image');
+	return '';
+}`;
+
+export const copyImageToClipboard = async (file: string, mimeType: string): Promise<void> => {
+	if (process.env['SSH_TTY']) throw new Error('Over SSH t3tui runs on another machine, and a terminal can only be handed text to copy, not an image');
+	if (named !== undefined) return runProgram(named, [], {input: await readFile(file)});
+	if (process.platform === 'darwin') return void (await run('osascript', ['-l', 'JavaScript', '-e', WRITE_IMAGE, file]));
+	return runProgram('wl-copy', ['--type', mimeType], {input: await readFile(file)}).catch((e: Error) => {
+		throw new Error(`Couldn't copy: ${e.message.split('\n')[0]}`);
+	});
+};
+
 // Runs a program and resolves to what it printed, or rejects with the first
 // line of what it said went wrong.
 const run = (program: string, args: string[]): Promise<string> =>

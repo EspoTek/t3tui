@@ -41,9 +41,9 @@ eq('a command is not', coloured('/rename ultrathink'), []);
 eq('part of a longer word is not', coloured('ultrathinking megaultrathink'), []);
 eq('ultraplan and ultrareview stay plain', coloured('ultraplan ultrareview'), []);
 
-eq('a file path', linkTarget('/Users/x/index.html'), {kind: 'file', path: '/Users/x/index.html'});
-eq('the line is dropped', linkTarget('/Users/x/http.ts:42'), {kind: 'file', path: '/Users/x/http.ts'});
-eq('line and column are dropped', linkTarget('/Users/x/http.ts:42:7'), {kind: 'file', path: '/Users/x/http.ts'});
+eq('a file path', linkTarget('/Users/x/index.html'), {kind: 'file', path: '/Users/x/index.html', line: null});
+eq('the line is kept apart from the path', linkTarget('/Users/x/http.ts:42'), {kind: 'file', path: '/Users/x/http.ts', line: 42});
+eq('and so is the column, which is dropped', linkTarget('/Users/x/http.ts:42:7'), {kind: 'file', path: '/Users/x/http.ts', line: 42});
 eq('a web address', linkTarget('https://example.com/a:1'), {kind: 'url', url: 'https://example.com/a:1'});
 eq('a relative path is not opened', linkTarget('src/http.ts'), null);
 // T3 hands its agents each thread's link with the machine's id and the thread's,

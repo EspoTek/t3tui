@@ -9,7 +9,7 @@ import {assetLink} from './links.ts';
 import {useTick} from './keys.tsx';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
 import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
-import {columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {keywordColours} from './keywords.ts';
 import {expandRowTabs, expandTabs, type Row, type Span} from './rows.ts';
 import {shortPath, trunc} from './ui.tsx';
@@ -395,7 +395,7 @@ export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, wid
 export const RowView = memo(({row}: {row: Row}) => (
 	<Text wrap="truncate-end">
 		{row.length
-			? row.map(({text, link: _link, chrome: _chrome, wrap: _wrap, ...style}, i) => (
+			? row.map(({text, link: _link, chrome: _chrome, wrap: _wrap, code: _code, ...style}, i) => (
 					<Text key={i} {...style}>
 						{text}
 					</Text>
@@ -541,6 +541,7 @@ export const Transcript = ({
 		line: r => rowLine(rows[r]),
 		scroll: scrollBy,
 		link: cell => linkIn(rows[cell.row], cell.col),
+		code: cell => codeIn(rows[cell.row]),
 	});
 	return (
 		<Box flexGrow={1} flexShrink={1} flexBasis={0} width={width} flexDirection="column">

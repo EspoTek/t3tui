@@ -25,7 +25,7 @@ import {join} from 'node:path';
 //
 // The program is started apart from t3tui (detached), so quitting t3tui takes
 // neither the app you opened nor the text you copied with it.
-export const runProgram = (program: string, args: string[], {input, lingers}: {input?: string; lingers?: number} = {}): Promise<void> =>
+export const runProgram = (program: string, args: string[], {input, lingers}: {input?: string | Buffer; lingers?: number} = {}): Promise<void> =>
 	new Promise((resolve, reject) => {
 		const dir = mkdtempSync(join(tmpdir(), 't3tui-said-'));
 		const file = join(dir, 'said');

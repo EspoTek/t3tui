@@ -279,7 +279,18 @@ await drive(<QuestionPrompt {...promptProps} request={question([multi])} onSubmi
 same('question: a blank typed answer leaves the ticks alone (T3’s rule)', answers, [[{tops: ['Cheese']}]]);
 answers.length = 0;
 await drive(<QuestionPrompt {...promptProps} request={question([multi])} onSubmit={take} onCancel={never} />, ['space', 'down', 'down', 'down', 'extra', 'enter', 'enter']);
-same('question: a typed answer replaces the ticks (T3’s rule)', answers, [[{tops: 'extra'}]]);
+same('question: ticks with a typed note go as one line, the ticks and then the note', answers, [[{tops: 'Cheese — extra'}]]);
+answers.length = 0;
+await drive(<QuestionPrompt {...promptProps} request={question([preview])} onSubmit={take} onCancel={never} />, ['keep it tidy', 'up', 'enter']);
+same('question: a note typed before choosing goes with the choice', answers, [[{layout: 'Top — keep it tidy'}]]);
+answers.length = 0;
+frame = await drive(<QuestionPrompt {...promptProps} request={question([preview, multi])} onSubmit={take} onCancel={never} />, ['2', 'left', 'note', 'tab', 'tab', 'enter']);
+same('question: a note typed after coming back to a choice goes with it', answers, [[{layout: 'Top — note', tops: []}]]);
+frame = await drive(<QuestionPrompt {...promptProps} request={question([preview, multi])} onSubmit={never} onCancel={never} />, ['2', 'left']);
+check('question: coming back to a single choice shows which option is chosen', frame.includes('( ) Sidebar') && frame.includes('(•) Top'));
+answers.length = 0;
+await drive(<QuestionPrompt {...promptProps} request={question([preview, multi])} onSubmit={take} onCancel={never} />, ['2', 'left', '2', 'just text', 'tab', 'tab', 'enter']);
+same('question: choosing a chosen option again takes it back, leaving the typed answer alone', answers, [[{layout: 'just text', tops: []}]]);
 // The typed answer edits as the input does (editor.ts).
 const ctrl = (letter: string): [string, Key] => [letter, K({ctrl: true})];
 Object.assign(keyOf, {backspace: ['', K({backspace: true})], 'ctrl+a': ctrl('a'), 'ctrl+e': ctrl('e'), 'ctrl+k': ctrl('k'), 'opt+left': ['', K({leftArrow: true, meta: true})]});

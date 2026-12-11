@@ -495,7 +495,7 @@ export const copy = {
 	},
 	question: {
 		other: 'Type something',
-		otherPlaceholder: 'Type your answer',
+		otherPlaceholder: 'Type your answer, or a note to go with the option you choose',
 		of: (i: number, n: number) => `${i} of ${n}`,
 		// The last tab, where the answers are read back before they are sent.
 		submitTab: 'Submit',

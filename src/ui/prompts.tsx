@@ -133,10 +133,11 @@ const inset = (rows: Row[], by = 1): Row[] => rows.map(row => [gap(by), ...row])
 const textRows = (text: string, width: number, style: Omit<Span, 'text'> = {}): Row[] => inset(plainRows(text, width - 2, style));
 const dashRule = (width: number): Row => [{text: g.dash.repeat(width), color: c.subtle, chrome: true}];
 
-const optionRow = ({selected, n, label, width, check}: {selected: boolean; n: number; label: string; width: number; check?: boolean}): Row => [
+// A box to tick, or with `round` the mark of the one option chosen.
+const optionRow = ({selected, n, label, width, check, round}: {selected: boolean; n: number; label: string; width: number; check?: boolean; round?: boolean}): Row => [
 	{text: selected ? ` ${g.prompt} ` : '   ', color: c.accent, chrome: true},
 	{text: `${n}. `, color: c.muted},
-	...(check === undefined ? [] : [{text: check ? '[✓] ' : '[ ] ', color: check ? c.ok : c.muted}]),
+	...(check === undefined ? [] : [{text: round ? (check ? '(•) ' : '( ) ') : check ? '[✓] ' : '[ ] ', color: check ? c.ok : c.muted}]),
 	{text: trunc(label, width - 7 - (check === undefined ? 0 : 4)), color: selected ? c.accent : undefined},
 ];
 
@@ -291,15 +292,20 @@ export const ApprovalPrompt = ({
 
 // A question's answer so far: the options chosen (by value) and what you typed.
 type Draft = {selected: string[]; custom: string};
-// The answer a question would be sent with, or null while it has none, by
-// T3's own rule: typed text wins over the options chosen, a multi-select
-// question can be sent with none chosen unless it says it needs one, and an
-// optional question with no options can be left blank.
+// The answer a question would be sent with, or null while it has none.
+// Options chosen with text typed as well go as one line of text, the options
+// joined by ", " as T3 joins them for the agent, then the text after " — ":
+// T3 takes one answer per question, and gives it to the agent as text either
+// way. Otherwise it is T3's own rule: typed text alone is the answer, a
+// multi-select question can be sent with none chosen unless it says it needs
+// one, and an optional question with no options can be left blank.
 export const resolveAnswer = (q: QuestionItem, d: Draft): string | string[] | null => {
-	const typed = !q.allowCustom ? null : q.initialAnswer === null ? d.custom.trim() || null : d.custom;
+	const note = q.allowCustom ? d.custom.trim() : '';
+	if (d.selected.length) return note ? `${d.selected.join(', ')} — ${note}` : q.multiSelect ? d.selected : d.selected[0]!;
+	const typed = !q.allowCustom ? null : q.initialAnswer === null ? note || null : d.custom;
 	if (typed !== null && typed.length > 0) return typed;
 	if (q.required === false && q.options.length === 0) return '';
-	return q.multiSelect ? (d.selected.length ? d.selected : (typed ?? (q.required ? null : []))) : (d.selected[0] ?? typed);
+	return q.multiSelect ? (typed ?? (q.required ? null : [])) : typed;
 };
 const shownAnswer = (a: string | string[] | null) => (a === null ? null : Array.isArray(a) ? a.join(', ') : a || copy.question.blank);
 
@@ -334,17 +340,11 @@ export const QuestionPrompt = ({
 	const questionAt = (t: number) => (t < items.length ? items[t]! : null);
 	const answersNow = () => Object.fromEntries(items.map(x => [x.id, resolveAnswer(x, drafts.get()[x.id]!)]));
 	const setRow = (r: number) => rows.set(rs => rs.map((x, i) => (i === tab.get() ? r : x)));
-	// Typed text is the answer on its own, so once it says something it
-	// clears what was chosen (T3's rule; blank text leaves the choices alone).
+	// Typed text leaves what was chosen alone; the two go together (resolveAnswer).
 	const typeInto = (q: QuestionItem, line: Line) => {
 		lines.set(ls => ({...ls, [q.id]: line}));
 		const custom = lineText(line);
-		drafts.set(ds => {
-			const d = ds[q.id]!;
-			// Moving the cursor changes nothing that was chosen.
-			if (custom === d.custom) return ds;
-			return {...ds, [q.id]: {custom, selected: custom.trim() || q.initialAnswer !== null ? [] : d.selected}};
-		});
+		drafts.set(ds => (custom === ds[q.id]!.custom ? ds : {...ds, [q.id]: {...ds[q.id]!, custom}}));
 	};
 	const submit = () => {
 		const answers = answersNow();
@@ -360,14 +360,15 @@ export const QuestionPrompt = ({
 		if (!review) return onSubmit({[q.id]: answer});
 		tab.set(t => Math.min(tabs - 1, t + 1));
 	};
+	// Choosing keeps what was typed, to go with the choice. Choosing a
+	// single-choice question's option again takes it back, so its typed text
+	// can be the answer on its own.
 	const pick = (q: QuestionItem, i: number) => {
 		const value = q.options[i]!.value;
-		drafts.set(ds => {
-			const now = ds[q.id]!.selected;
-			return {...ds, [q.id]: {custom: '', selected: !q.multiSelect ? [value] : now.includes(value) ? now.filter(v => v !== value) : [...now, value]}};
-		});
-		lines.set(ls => ({...ls, [q.id]: newLine()}));
-		if (!q.multiSelect) advance(q);
+		const now = drafts.get()[q.id]!.selected;
+		const selected = now.includes(value) ? now.filter(v => v !== value) : q.multiSelect ? [...now, value] : [value];
+		drafts.set(ds => ({...ds, [q.id]: {...ds[q.id]!, selected}}));
+		if (!q.multiSelect && selected.length) advance(q);
 	};
 	usePromptKeys(
 		(input, key) => {
@@ -472,7 +473,16 @@ export const QuestionPrompt = ({
 	const typed = lines.get()[q.id]!;
 	const list: Row[] = [
 		...q.options.flatMap((o, i): Row[] => [
-			optionRow({selected: i === row, n: i + 1, label: o.label, width: listW, check: q.multiSelect ? draft.selected.includes(o.value) : undefined}),
+			optionRow({
+				selected: i === row,
+				n: i + 1,
+				label: o.label,
+				width: listW,
+				// A single choice is marked only once there is one, which is when
+				// you have come back to it from a later tab.
+				check: q.multiSelect || draft.selected.length ? draft.selected.includes(o.value) : undefined,
+				round: !q.multiSelect,
+			}),
 			...(o.description ? [[gap(6), {text: trunc(o.description, listW - 7), color: c.muted}]] : []),
 		]),
 		...(q.allowCustom

@@ -1,6 +1,6 @@
 // The right-click menu, end to end in the real Workspace against a fake
 // backend, with mouse reports sent through the app's own filter (mouse.ts):
-// what a right-click, a Ctrl+click and a ⌘-click open on a web address, a
+// what a right-click, a Ctrl+click and a ⌥-click open on a web address, a
 // file, a code block, an image, the selection and a row of the thread list,
 // what each item does, and that a right-click on nothing in particular opens
 // nothing. What would be opened, copied and shown in the file manager goes to
@@ -255,20 +255,21 @@ const start = async (local: boolean) => {
 	await ws.rightClick(that.col + 2, that.row);
 	check('a right-click on plain text opens no menu', !(await ws.shows('Copy')) && !(await ws.shows('╭')));
 
-	// ⌘-click in the Dock app: the ⌘ key's own reports, as Alacritty 0.17.0
-	// sends them with every key reported (see kitty-keys-test.tsx).
-	await ws.report('\x1b[57444;9u');
-	await ws.click(docs.col + 2, docs.row);
-	check('a click with ⌘ held opens the menu', await ws.shows('Open in your browser'));
+	// ⌥-click: ⌥ adds 8 to the button in a mouse report.
+	await ws.click(docs.col + 2, docs.row, 8);
+	check('a ⌥-click opens the menu', await ws.shows('Open in your browser'));
 	check('and no link opens', !opens.ran());
-	await ws.report('\x1b[57444;1:3u');
 	await ws.key('', {escape: true});
-	await ws.click(docs.col + 2, docs.row);
-	same('once ⌘ is let go, a click opens the link again', await opens.next(), 'https://example.com/docs');
-	await ws.report('\x1b[57450;9u\x1b[O\x1b[I');
 	// Another cell, or the two clicks would be a double click.
 	await ws.click(docs.col + 4, docs.row);
-	same('the window losing focus counts as letting go of ⌘', await opens.next(), 'https://example.com/docs');
+	same('a plain click still opens the link', await opens.next(), 'https://example.com/docs');
+	const all = await ws.at('That is all');
+	await ws.report(`\x1b[<8;${all.col + 1};${all.row + 1}M`);
+	await ws.report(`\x1b[<40;${all.col + 4};${all.row + 1}M`);
+	await ws.report(`\x1b[<8;${all.col + 4};${all.row + 1}m`);
+	check('a ⌥-drag opens no menu', !(await ws.shows('╭')));
+	await ws.key('c', {meta: true});
+	same('and still selects, as a rectangle', await copies.next(), 'That');
 
 	// A file on this machine.
 	const file = await ws.at('http.ts:42');
@@ -303,6 +304,9 @@ const start = async (local: boolean) => {
 	await ws.drag([working.col, working.row], [working.col + 12, working.row]);
 	await ws.rightClick(working.col + 4, working.row);
 	check('a right-click in the selection offers it', (await ws.shows('Selected text')) && (await ws.shows('Quote in your message')));
+	await ws.key('', {escape: true});
+	await ws.click(working.col + 4, working.row, 8);
+	check('so does a ⌥-click, which leaves the selection in place for it', await ws.shows('Selected text'));
 	await ws.key('\r', {return: true});
 	same('Copy copies it', await copies.next(), 'Working on it');
 	await ws.rightClick(working.col + 4, working.row);

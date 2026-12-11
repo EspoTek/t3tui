@@ -158,7 +158,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
-	const held = useRef<{x: number; y: number; making: Omit<Selected, 'head' | 'text'> | null; dragged: boolean; pointer: {x: number; y: number}} | null>(null);
+	// `alt` is whether ⌥ was held as it went down: a ⌥-click opens the menu.
+	const held = useRef<{x: number; y: number; making: Omit<Selected, 'head' | 'text'> | null; dragged: boolean; pointer: {x: number; y: number}; alt: boolean} | null>(null);
 	// The last press, for counting a double or triple click.
 	const lastPress = useRef({x: -1, y: -1, at: 0, count: 0});
 	// Scrolls a pane while a drag is held past its top or bottom.
@@ -1392,7 +1393,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// the pane the press was in, by what the press selected: characters (or a
 	// rectangle with ⌥), words or lines. What is selected stays when the button
 	// comes up, for ⌘C. A press and release on one cell is a click, which opens
-	// the link there.
+	// the link there, or with ⌥ held, the menu for what is there (a ⌥-click
+	// leaves the selection as it is until it turns out to be a drag, so the
+	// menu can offer it).
 	button.current = b => {
 		// With a menu open, a press on one of its items does that item, and a
 		// press anywhere outside it only closes it.
@@ -1408,7 +1411,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			const at = cellAt(b.x, b.y);
 			if (b.shift && selection && at?.pane === selection.pane) {
 				const making = {pane: selection.pane, anchor: selection.anchor, unit: selection.unit, block: selection.block};
-				held.current = {x: b.x, y: b.y, making, dragged: true, pointer: {x: b.x, y: b.y}};
+				held.current = {x: b.x, y: b.y, making, dragged: true, pointer: {x: b.x, y: b.y}, alt: false};
 				return selectText({...making, head: at.cell});
 			}
 			const now = Date.now();
@@ -1417,8 +1420,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			lastPress.current = {x: b.x, y: b.y, at: now, count};
 			const unit: Unit = count === 1 ? 'char' : count === 2 ? 'word' : 'line';
 			const making = at && {pane: at.pane, anchor: at.cell, unit, block: b.alt && count === 1};
-			held.current = {x: b.x, y: b.y, making, dragged: count > 1, pointer: {x: b.x, y: b.y}};
-			return making && count > 1 ? selectText({...making, head: making.anchor}) : setSelection(null);
+			const alt = b.alt && count === 1;
+			held.current = {x: b.x, y: b.y, making, dragged: count > 1, pointer: {x: b.x, y: b.y}, alt};
+			if (making && count > 1) return selectText({...making, head: making.anchor});
+			if (!alt) setSelection(null);
+			return;
 		}
 		const h = held.current;
 		if (!h) return;
@@ -1435,6 +1441,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		held.current = null;
 		stopDragScroll();
 		if (h.making && (h.dragged || moved)) return selectText({...h.making, head: cellAt(b.x, b.y, h.making.pane)!.cell});
+		if (h.alt) return moved ? undefined : menuClick.current({x: b.x, y: b.y});
 		// A click: the link drawn under it, in whichever pane it landed in.
 		const at = cellAt(b.x, b.y);
 		const target = at && panes[at.pane].current!.link?.(at.cell);

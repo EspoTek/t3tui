@@ -5,8 +5,8 @@ import {POPUP, useKeys} from './keys.tsx';
 import {moveSel} from './dialogs.tsx';
 import {pad, trunc} from './ui.tsx';
 
-// The menu a right-click opens (a Ctrl+click too, and a ⌘-click in the Dock
-// app; see mouse.ts) on whatever is under the pointer. What it offers depends
+// The menu a right-click opens (a Ctrl+click or ⌥-click too; see mouse.ts
+// and the workspace's mouse buttons) on whatever is under the pointer. What it offers depends
 // on what that is, and the workspace puts it together (menuAt in Workspace):
 // a link (a file, a web address, a page or image an agent gave you, a thread),
 // a code block, the selected text, or a thread in the thread list. Where none

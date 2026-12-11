@@ -2,16 +2,13 @@ import {createContext, useContext, useEffect, useRef, useState} from 'react';
 import type {Key, KittyKeyboardOptions} from 'ink';
 import {DOCK} from '../app/launch.ts';
 
-// In the app's own window, t3tui turns on these parts of the kitty keyboard
+// In the app's own window, t3tui turns on two parts of the kitty keyboard
 // protocol: "disambiguate", which has Alacritty send the ⌘ keys it lets
-// through (dock/alacritty.toml) as super + key; "report event types", which
-// marks a held key's repeats and reports keys coming up, so that a ⌘
-// shortcut acts once per press however long it is held (see dispatch below);
-// and "report associated text", which has every key reported as a key, with
-// the text it types alongside. That last one is for ⌘ on its own: a mouse
-// report can't say ⌘ is held, so a ⌘-click is told from a click by the ⌘
-// key's own reports (mouse.ts). Terminal.app has no such protocol.
-export const KITTY_KEYBOARD: KittyKeyboardOptions | undefined = DOCK ? {mode: 'enabled', flags: ['disambiguateEscapeCodes', 'reportEventTypes', 'reportAssociatedText']} : undefined;
+// through (dock/alacritty.toml) as super + key, and "report event types",
+// which marks a held key's repeats and reports keys coming up, so that a ⌘
+// shortcut acts once per press however long it is held (see dispatch below).
+// Terminal.app has no such protocol.
+export const KITTY_KEYBOARD: KittyKeyboardOptions | undefined = DOCK ? {mode: 'enabled', flags: ['disambiguateEscapeCodes', 'reportEventTypes']} : undefined;
 
 // One Ink useInput lives in the harness. It hands every key that isn't a
 // harness command to a single handler: the one with the highest priority,
@@ -112,10 +109,6 @@ export const createBus = () => {
 		// repeats as it does anywhere.
 		if (key.eventType === 'release') return;
 		if (key.eventType === 'repeat' && isChord(key)) return;
-		// With every key reported (the app's window), Ink gives Enter the text
-		// "\r"; in Terminal.app it has none. The handlers go by key.return, and
-		// get the same empty text from both.
-		if (key.return) input = '';
 		const t = top();
 		if (isCtrl(input, key, 'c') && !t?.ctrlC) return (interrupt ?? quit)();
 		// A shortcut means the same thing with a popup open as without one: the

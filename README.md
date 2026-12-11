@@ -112,7 +112,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `Shift Enter` | Insert a new line (`⌥ Enter` in Terminal.app; `\` then `Enter` works everywhere) |
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | Click a link | Open a file or web link in the conversation (see [Links](#links)) |
-| Right-click (or `Ctrl`-click, or `⌘`-click in the t3tui app) | A menu of what can be done with what is under the pointer, when there is something: a link, a code block, the selection or a thread in the thread list (see [The right-click menu](#the-right-click-menu)) |
+| Right-click (or `Ctrl`-click, or `⌥`-click) | A menu of what can be done with what is under the pointer, when there is something: a link, a code block, the selection or a thread in the thread list (see [The right-click menu](#the-right-click-menu)) |
 | Drag, double-click, triple-click | Select text in the conversation, the terminal or the input, as in Terminal.app (see [Selecting and copying](#selecting-and-copying)) |
 | `⌘C` | Copy the selection (`⌥C` in Terminal.app) |
 | `Ctrl V` | Paste the image on the clipboard |
@@ -202,7 +202,7 @@ T3 also gives its agents a `t3-thread://` link for every thread they mention, su
 
 ### The right-click menu
 
-Right-click on something to see what can be done with it. `Ctrl`-click does the same (it is the Mac's right-click), and so does `⌘`-click in the t3tui app. Terminal.app can't tell t3tui that `⌘` is held during a click, so `⌘`-click works only in the app. A right-click on anything else opens no menu. `↑`/`↓` or the pointer choose an item, `Enter` or a click does it, and `Esc` or a click elsewhere closes the menu.
+Right-click on something to see what can be done with it. `Ctrl`-click does the same (it is the Mac's right-click), and so does `⌥`-click; `⌥`-drag still selects a rectangle. A right-click on anything else opens no menu. `↑`/`↓` or the pointer choose an item, `Enter` or a click does it, and `Esc` or a click elsewhere closes the menu.
 
 | Under the pointer | The menu offers |
 | --- | --- |

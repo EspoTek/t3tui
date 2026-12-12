@@ -122,7 +122,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [sidebarOpen, setSidebarOpen] = useState(W >= SIDEBAR_AUTO_WIDTH);
 	const [sidebarFocused, setSidebarFocused] = useState(false);
 	// command: the thread whose command terminal (/feedback, an editor) the pane shows instead of its shell.
-	const [term, setTerm] = useState<{open: boolean; focused: boolean; command: string | null}>({open: false, focused: false, command: null});
+	// client: the pane shows the thread's client terminal, a shell on this machine (⌘⇧T), instead.
+	const [term, setTerm] = useState<{open: boolean; focused: boolean; command: string | null; client: boolean}>({open: false, focused: false, command: null, client: false});
 	const [expanded, setExpanded] = useState(false);
 	// A settled thread that is open without Settled having been opened: one
 	// you settled while it was on screen, or one you opened from Search. Settled
@@ -252,7 +253,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setDrafts(ds => [d, ...ds]);
 		setOpenDraftId(d.id);
 		setDialog(now => (now === 'search' ? null : now));
-		setTerm({open: false, focused: false, command: null});
+		setTerm({open: false, focused: false, command: null, client: false});
 		setSidebarFocused(false);
 		setScroll(null);
 	};
@@ -411,10 +412,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A selection is of what was on screen when it was made. It goes when that
 	// changes under it: another thread or screen, a different width or folding
 	// (which lay the conversation out again), or an edit to the input.
-	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open]);
+	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open, term.client]);
 	// So does a menu, which is about something on screen, and it goes with any
 	// change of window size or anything opening over it.
-	useEffect(() => setMenu(null), [place, dialog, W, H, sidebarOpen, expanded, term.open, settleFlow]);
+	useEffect(() => setMenu(null), [place, dialog, W, H, sidebarOpen, expanded, term.open, term.client, settleFlow]);
 	useEffect(() => setSelection(s => (s?.pane === 'composer' ? null : s)), [composer.value]);
 	// It lasts only while you stay on that thread. Once you have moved away it
 	// is a settled thread like any other, and moving back onto it opens the
@@ -591,9 +592,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			},
 		);
 	};
-	const toggleTerminal = () => {
+	// ⌘T for the shell on the thread's machine, ⌘⇧T for the one on this
+	// machine. Each shows and focuses its terminal, hides it when it is
+	// focused, and in place of the other one shows it instead.
+	const toggleTerminal = (client: boolean) => {
 		if (!current || draft) return;
-		setTerm(t => (!t.open ? {open: true, focused: true, command: null} : t.focused ? {open: false, focused: false, command: null} : {...t, focused: true}));
+		setTerm(t =>
+			!t.open || t.client !== client ? {open: true, focused: true, command: null, client} : t.focused ? {open: false, focused: false, command: null, client: false} : {...t, focused: true},
+		);
 	};
 	const toggleExpanded = () => {
 		setExpanded(e => !e);
@@ -608,7 +614,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		act(
 			backend.claudeSession(t.id).then(({sessionId, cwd}) => {
 				startCommandTerminal(t.id, `cd ${quote(cwd)} && exec claude --resume ${sessionId} --fork-session ${quote(`/feedback ${description}`.trim())}`);
-				setTerm({open: true, focused: true, command: t.id});
+				setTerm({open: true, focused: true, command: t.id, client: false});
 				showToast(copy.feedback.opened);
 			}),
 		);
@@ -823,7 +829,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			case '/resume':
 				return setDialog('search');
 			case '/terminal':
-				return toggleTerminal();
+				return toggleTerminal(false);
 			case '/usage':
 				return setDialog('usage');
 			case '/effort':
@@ -1095,10 +1101,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					if (machineModels || dialog === 'model') toggleDialog('model');
 					else showToast(copy.newThread.noModelsYet(machineName(modelMachine)), c.err);
 					return true;
+				// With Shift (⌘⇧T), the terminal on this machine instead of the thread's.
 				case 't':
 					setDialog(null);
 					setSidebarFocused(false);
-					toggleTerminal();
+					toggleTerminal(key.shift);
 					return true;
 				// Shows and hides the thread list, and nothing else: the keys stay
 				// where they were. ⌘1 to ⌘9 are how you move in it from here.
@@ -1255,7 +1262,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const mainH = H - footerH;
 	const sideW = sidebarOpen ? Math.max(30, Math.min(42, Math.round(W * 0.26))) : 0;
 	const mainW = sidebarOpen ? W - sideW - 1 : W;
-	const termKind = term.command && term.command === current?.id ? 'command' : 'shell';
+	// The machine t3tui runs on, where a client terminal opens.
+	const localMachine = snap.machines.find(m => m.local)!;
+	const termKind = term.client ? 'client' : term.command && term.command === current?.id ? 'command' : 'shell';
 	const searching = dialog === 'search';
 	const termH = term.open && current && !draft && !searching ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
@@ -1482,7 +1491,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// editor ends that terminal. Without $EDITOR the shell says so there.
 	const editInTerminal = (t: Thread, path: string, line: number | null) => {
 		startCommandTerminal(t.id, `exec \${EDITOR:?${copy.menu.noEditor}} ${line ? `+${line} ` : ''}${quote(path)}`);
-		setTerm({open: true, focused: true, command: t.id});
+		setTerm({open: true, focused: true, command: t.id, client: false});
 	};
 	// The MIME type of an image a tool returned, from the extension its name
 	// was given for that type (Transcript.tsx).
@@ -2075,7 +2084,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						key={current.id}
 						threadId={current.id}
 						kind={termKind}
-						label={`${current.machineName}  ${current.cwd}`}
+						machine={termKind === 'client' ? localMachine.name : current.machineName}
 						width={mainW}
 						height={termH}
 						focused={term.focused && !dialog}

@@ -2646,14 +2646,21 @@ export const createT3Backend = (): Backend => {
 			return {path: saveFetchedCopy(path, await download(env, {_tag: 'media-file', threadId, path, disposition: 'attachment'}, path)), copiedFrom: env.label};
 		},
 		openTerminal: async (threadId, kind, cols, rows) => {
-			const env = envOfThread(threadId);
+			const home = envOfThread(threadId);
+			// A client terminal is a shell on this machine, the one t3tui runs
+			// on, opened by its own T3 under the thread's id: T3 keeps a terminal
+			// for any id it is given, whether or not the thread is one of its own.
+			// It starts in the thread's folder when the thread is on this machine
+			// too, and otherwise in your home folder here.
+			const env = kind === 'client' ? local : home;
 			if (!env.conn) throw new Error(`${env.label} is not connected`);
 			const t = shellThread(threadId);
-			const cwd = threadFolder(threadId);
-			const terminalId = (kind === 'shell' ? `t3tui-${threadId}` : `t3tui-command-${threadId}`).slice(0, 128);
+			const onThreadsMachine = kind !== 'client' || home.local;
+			const cwd = onThreadsMachine ? threadFolder(threadId) : homedir();
+			const terminalId = {shell: `t3tui-${threadId}`, command: `t3tui-command-${threadId}`, client: `t3tui-client-${threadId}`}[kind].slice(0, 128);
 			// A command starts in a new shell each time; closing one that isn't open is a no-op.
 			if (kind === 'command') await env.conn.call('terminal.close', {threadId, terminalId});
-			await env.conn.call('terminal.open', {threadId, terminalId, cwd, ...(t.worktreePath ? {worktreePath: t.worktreePath} : {}), cols, rows});
+			const opened = await env.conn.call<{cwd: string}>('terminal.open', {threadId, terminalId, cwd, ...(onThreadsMachine && t.worktreePath ? {worktreePath: t.worktreePath} : {}), cols, rows});
 			const listeners = new Set<(d: string) => void>();
 			const cancel = env.conn.stream('terminal.attach', {threadId, terminalId, cols, rows, restartIfNotRunning: true}, values => {
 				for (const v of values as {type: string; data?: string; snapshot?: {history?: string}}[]) {
@@ -2664,6 +2671,7 @@ export const createT3Backend = (): Backend => {
 			// Failures show up inside the terminal pane itself.
 			const report = (what: string) => (e: Error) => listeners.forEach(fn => fn(`\r\n\u001b[31m[t3tui: ${what} failed: ${e.message}]\u001b[0m\r\n`));
 			const session: TerminalSession = {
+				cwd: opened.cwd,
 				write: data => void env.conn!.call('terminal.write', {threadId, terminalId, data}).catch(report('write')),
 				resize: (c, r) => void env.conn!.call('terminal.resize', {threadId, terminalId, cols: c, rows: r}).catch(report('resize')),
 				onData: fn => {

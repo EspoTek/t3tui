@@ -17,7 +17,8 @@ import {columnsOf, screenRect, usePane, type PaneHandle, type Range} from './sel
 // finds the same screen while the shell keeps running on the server.
 // A thread has its shell, and a command (/feedback, an editor opened from the
 // menu) gets a terminal of its own so it never
-// types into something already running in that shell.
+// types into something already running in that shell. Both are on the
+// thread's machine; its client terminal (⌘⇧T) is a shell on this one.
 
 type Entry = {emulator: xterm.Terminal; session: TerminalSession | null; error: string | null; listeners: Set<() => void>};
 const entries = new Map<string, Entry>();
@@ -155,7 +156,7 @@ const bytesFor = (input: string, key: Key, appCursor: boolean): string => {
 export const TerminalPane = ({
 	threadId,
 	kind,
-	label,
+	machine,
 	width,
 	height,
 	focused,
@@ -166,11 +167,12 @@ export const TerminalPane = ({
 }: {
 	threadId: string;
 	kind: TerminalKind;
-	label: string;
+	// The machine the shell runs on; the folder comes from T3 once it is open.
+	machine: string;
 	width: number;
 	height: number;
 	focused: boolean;
-	// t3tui's own shortcuts go to the workspace first (⌘T hides this pane);
+	// t3tui's own shortcuts go to the workspace first (⌘T or ⌘⇧T hides this pane);
 	// anything it doesn't use is passed to the shell.
 	onGlobal: (input: string, key: Key) => boolean;
 	// For selecting text with the mouse (see selection.ts): the pane fills in
@@ -251,8 +253,8 @@ export const TerminalPane = ({
 		text => send(entry.emulator.modes.bracketedPasteMode ? `\u001b[200~${text}\u001b[201~` : text),
 	);
 
-	const title = copy.terminal.title(label);
-	const hint = `${MOD}+t ${focused ? copy.terminal.hide : copy.terminal.focus}`;
+	const title = copy.terminal.title(entry.session ? `${machine}  ${entry.session.cwd}` : machine);
+	const hint = `${MOD}+${kind === 'client' ? 'shift+' : ''}t ${focused ? copy.terminal.hide : copy.terminal.focus}`;
 	const buf = entry.emulator.buffer.active;
 	const cursorRow = focused && buf.viewportY === buf.baseY ? buf.cursorY : -1;
 	return (

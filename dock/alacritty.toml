@@ -124,6 +124,9 @@ bindings = [
 	# paste, left as it is) folds a long paste into a placeholder. t3tui reads
 	# the clipboard itself, so the key is passed on as super + shift + v.
 	{ key = "v", mods = "Command|Shift", action = "ReceiveChar" },
+	# ⌘⇧T opens a terminal on this Mac, where ⌘T opens one on the thread's
+	# machine. It is passed on as super + shift + t, in place of Alacritty's own.
+	{ key = "t", mods = "Command|Shift", action = "ReceiveChar" },
 	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
 	{ key = "ArrowUp", mods = "Command", chars = "\u001b[1;2A" },
 	{ key = "ArrowDown", mods = "Command", chars = "\u001b[1;2B" },

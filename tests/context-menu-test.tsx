@@ -5,7 +5,9 @@
 // what each item does, and that a right-click on nothing in particular opens
 // nothing. What would be opened, copied and shown in the file manager goes to
 // stand-in programs that write it to files, and Downloads is a scratch
-// folder. Each step waits for what it changed (acted.mts, until.mts).
+// folder. Last, ⌥⇧T and ⌥T switching the terminal pane between a shell
+// on this machine and one on the thread's. Each step waits for what it
+// changed (acted.mts, until.mts).
 //   npx tsx tests/context-menu-test.tsx
 import {PassThrough} from 'node:stream';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -127,9 +129,11 @@ const fakeBackend = (local: boolean): Backend => {
 		setShelved: async (id, shelved) => void calls.push(`setShelved ${id} ${shelved}`),
 		fetchAsset: async (id, asset) => (calls.push(`fetchAsset ${id} ${asset.name}`), {path: fetchedCopy(asset.name, PNG), copiedFrom: null}),
 		localFile: async (id, path) => (calls.push(`localFile ${id} ${path}`), {path: fetchedCopy('http.ts', Buffer.from('export {};\n')), copiedFrom: 'omarchy'}),
+		// T3 says which folder it opened the shell in: for the client terminal
+		// of a thread on another machine, the home folder here.
 		openTerminal: async (id, kind) => {
 			calls.push(`openTerminal ${id} ${kind}`);
-			return {write: data => void calls.push(`write ${data}`), resize: () => {}, onData: () => () => {}, close: () => {}};
+			return {cwd: kind === 'client' && !local ? '/Users/me' : '/w', write: data => void calls.push(`write ${data}`), resize: () => {}, onData: () => () => {}, close: () => {}};
 		},
 	};
 	return new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
@@ -368,6 +372,19 @@ const start = async (local: boolean) => {
 	check('Save to Downloads fetches it and puts it there', await until(() => existsSync(join(downloads, 'http.ts')), 5000));
 	check('fetched through T3 from its own machine', calls.includes('localFile T /w/src/http.ts'), JSON.stringify(calls));
 	same('with its contents', existsSync(join(downloads, 'http.ts')) ? readFileSync(join(downloads, 'http.ts'), 'utf8') : null, 'export {};\n');
+
+	// ⌥⇧T (⌘⇧T in the app): a shell on this machine, not the thread's.
+	await ws.key('T', {meta: true, shift: true});
+	check('⌥⇧T opens the thread’s client terminal', await until(() => calls.includes('openTerminal T client'), 5000), JSON.stringify(calls));
+	check('titled with this machine and the folder T3 opened it in', await until(() => ws.shows('terminal  Mac  /Users/me'), 5000));
+	check('and hidden with the same key', await ws.shows('opt+shift+t hides it'));
+	await ws.key('t', {meta: true});
+	check('⌥T then shows the shell on the thread’s machine in its place', await until(() => calls.includes('openTerminal T shell'), 5000), JSON.stringify(calls));
+	check('titled with that machine', await until(() => ws.shows('terminal  omarchy  /w'), 5000));
+	await ws.key('T', {meta: true, shift: true});
+	check('⌥⇧T goes back to the client terminal', await until(() => ws.shows('terminal  Mac  /Users/me'), 5000));
+	await ws.key('T', {meta: true, shift: true});
+	check('and pressed again hides it', !(await ws.shows('terminal  ')));
 	ws.stop();
 }
 

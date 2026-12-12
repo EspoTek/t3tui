@@ -99,7 +99,8 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `⌘K` | Kick the current thread, or bring it back (`/kick`, `/unkick`) |
 | `⌘S` | Settle the current thread, or unsettle it (`/settle`, `/unsettle`). A thread whose work isn't finished asks first (see below), and pressing `⌘S` again settles it without waiting for the check (`/force-settle`) |
 | `⌘B` | Show or hide the thread list (the keys stay where they were) |
-| `⌘T` | Show and focus the terminal, or hide it when focused (the shell keeps running) |
+| `⌘T` | Show and focus the terminal on the thread's machine, or hide it when focused (the shell keeps running) |
+| `⌘⇧T` | The same for a terminal on the machine t3tui runs on (the Mac, in the app), which opens in the thread's folder when the thread is on that machine and in your home folder when it is on another. Each thread has its own, and `⌘T` and `⌘⇧T` switch the pane between the two |
 | `⌘U` | Show usage for every agent |
 | `Ctrl O` or `⌘O` | Show or fold full tool output |
 | `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |

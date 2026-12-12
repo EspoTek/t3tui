@@ -14,7 +14,8 @@ import {dirname, join} from 'node:path';
 //   {
 //     "defaultMachine": "last" | "<environment id>",
 //     "defaultProject": "last" | "none" | "<project id>",
-//     "defaultModel": "last" | {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high" | null}
+//     "defaultModel": "last" | {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high" | null},
+//     "usageRelay": "<ssh host>"
 //   }
 //
 // "last" is the machine you used last, the project you opened last and the
@@ -25,16 +26,21 @@ import {dirname, join} from 'node:path';
 // project needs a machine named too. `effort` is null for a model T3 offers
 // no effort levels for.
 //
+// usageRelay is the ssh host the Usage view reads every machine's usage
+// through (src/usage/types.ts explains how). It is optional: without it the
+// Usage view isn't set up, and says how to set it up. /settings doesn't edit
+// it, but keeps it when it writes the file.
+//
 // T3TUI_SETTINGS names a different file (the tests use a scratch one).
 export const SETTINGS_FILE = process.env['T3TUI_SETTINGS'] ?? join(homedir(), '.config', 't3tui', 'settings.json');
 
 export type DefaultMachine = {kind: 'last'} | {kind: 'machine'; environmentId: string};
 export type DefaultProject = {kind: 'last'} | {kind: 'none'} | {kind: 'project'; projectId: string};
 export type DefaultModel = {kind: 'last'} | {kind: 'model'; instanceId: string; model: string; effort: string | null};
-export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModel: DefaultModel};
+export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModel: DefaultModel; usageRelay: string | null};
 
 // With no settings file, as before there were settings.
-export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModel: {kind: 'last'}};
+export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModel: {kind: 'last'}, usageRelay: null};
 
 // A settings file t3tui can't use, with what is wrong with it.
 export class SettingsError extends Error {}
@@ -63,9 +69,10 @@ export const parseSettings = (text: string, file: string): Settings => {
 	}
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SettingsError(`${file} should hold a JSON object with ${KEYS.join(' and ')}`);
 	const o = raw as Record<string, unknown>;
-	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel');
+	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel' && k !== 'usageRelay');
 	if (unknown.length) throw new SettingsError(`${file} has settings t3tui doesn't know: ${unknown.join(', ')}`);
 	for (const k of KEYS) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs ${k} as a non-empty string`);
+	if ('usageRelay' in o && (typeof o['usageRelay'] !== 'string' || !o['usageRelay'])) throw new SettingsError(`${file} needs usageRelay as a non-empty string (an ssh host), or no usageRelay at all`);
 	const machine = o['defaultMachine'] as string;
 	const project = o['defaultProject'] as string;
 	const settings: Settings = {
@@ -73,6 +80,8 @@ export const parseSettings = (text: string, file: string): Settings => {
 		defaultProject: project === 'last' ? {kind: 'last'} : project === 'none' ? {kind: 'none'} : {kind: 'project', projectId: project},
 		// Left out by a file written before there was a default model.
 		defaultModel: 'defaultModel' in o ? parseModel(o['defaultModel'], file) : {kind: 'last'},
+		// Optional: left out until the Usage view is set up.
+		usageRelay: 'usageRelay' in o ? (o['usageRelay'] as string) : null,
 	};
 	if (settings.defaultProject.kind === 'project' && settings.defaultMachine.kind === 'last') throw new SettingsError(`${file} names a project in defaultProject, so defaultMachine has to name its machine instead of "last"`);
 	return settings;
@@ -84,6 +93,7 @@ export const settingsText = (s: Settings): string =>
 			defaultMachine: s.defaultMachine.kind === 'last' ? 'last' : s.defaultMachine.environmentId,
 			defaultProject: s.defaultProject.kind === 'project' ? s.defaultProject.projectId : s.defaultProject.kind,
 			defaultModel: s.defaultModel.kind === 'last' ? 'last' : {instanceId: s.defaultModel.instanceId, model: s.defaultModel.model, effort: s.defaultModel.effort},
+			...(s.usageRelay === null ? {} : {usageRelay: s.usageRelay}),
 		},
 		null,
 		2,

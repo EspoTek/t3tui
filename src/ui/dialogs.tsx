@@ -562,10 +562,9 @@ export const SettledPanel = ({width, threadId, thread, celebration, onDone}: {wi
 	);
 };
 
-// ---------------------------------------------------------------- usage
+// ---------------------------------------------------------------- usage on the model picker
 
-const fmtReset = (ms: number | null) => (ms ? new Date(ms).toLocaleString('en-AU', {weekday: 'short', hour: 'numeric', minute: '2-digit'}) : '');
-
+// How much of each limit a service has used, on its heading in the model picker.
 const UsageWindows = ({windows}: {windows: Usage[number]['windows']}) => (
 	<>
 		{windows.map(w => (
@@ -577,30 +576,6 @@ const UsageWindows = ({windows}: {windows: Usage[number]['windows']}) => (
 		))}
 	</>
 );
-
-export const UsageDialog = ({size, snapshot, onClose}: {size: Size; snapshot: Snapshot; onClose: () => void}) => {
-	useKeys((input, key) => {
-		if (key.escape || key.return || (isChord(key) && input === 'u')) onClose();
-	}, DIALOG);
-	return (
-		<Dialog width={size.width} title={copy.usage.title} footer={copy.usage.footer}>
-			{snapshot.usage.length === 0 ? <Text color={c.muted}>{copy.usage.none}</Text> : null}
-			{snapshot.usage.map(u => (
-				<Box key={u.label} flexDirection="column" flexShrink={0}>
-					<Text bold>{u.label}</Text>
-					{u.windows.map(w => (
-						<Text key={w.label}>
-							<Text color={c.muted}>{'  ' + pad(w.label, 16)}</Text>
-							<Text color={pctColor(w.usedPct)}>{bar(w.usedPct)}</Text>
-							<Text color={pctColor(w.usedPct)}>{` ${w.usedPct}%`.padStart(5)}</Text>
-							<Text color={c.muted}>{w.resetsAt ? '  ' + copy.usage.resets(fmtReset(w.resetsAt)) : ''}</Text>
-						</Text>
-					))}
-				</Box>
-			))}
-		</Dialog>
-	);
-};
 
 // ---------------------------------------------------------------- model
 

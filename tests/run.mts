@@ -43,6 +43,8 @@ const tests = [
 	'providers-test.mts',
 	'nightly-dialog-test.tsx',
 	'liveness-test.mts',
+	'usage-view-test.tsx',
+	'usage-test.mts',
 	// Checks the quarantine mark and Gatekeeper's verdict, which only macOS has.
 	...(process.platform === 'darwin' ? ['fetched-test.mts'] : []),
 ];

@@ -1,0 +1,221 @@
+// Reads a UsageReport through the relay (see types.ts): the sources file from
+// the relay, then every source at once, each with all of its runs at once
+// (its history, and one more run per window that has been used).
+import {spawn} from 'node:child_process';
+import {SSH_OPTIONS} from '../t3/ssh.ts';
+import {ccusageCommand, parseCcusage} from './ccusage.ts';
+import {chadLlmCommand, parseChadLlm, rowSpend, type ChadLlmUsage} from './chadllm.ts';
+import {fetchPrices, type PriceList} from './pricing.ts';
+import {SOURCES_FILE, parseSources} from './sources.ts';
+import {randomBytes} from 'node:crypto';
+import {batchScript, parseBatch, sshArgsVia} from './shell.ts';
+import {addSpend, sumDays} from './spend.ts';
+import {AGY_USAGE, agyWindows, parseAgyUsage} from './agy.ts';
+import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from './time.ts';
+import type {Entity, ModelSpend, RelayLimit, SourceConfig, SourceProgress, SourceStatus, UsageReport, WindowRef, WindowSplit} from './types.ts';
+
+export type CollectOptions = {
+	relay: string; // ssh host of the relay, from settings.json's usageRelay
+	windows: WindowRef[]; // the windows to split, from T3's live usage
+	tz: string; // IANA zone to cut days in (the machine t3tui runs on)
+	days: number; // how many days of history, today included (365)
+	onProgress: (p: SourceProgress[]) => void; // called whenever a source's state changes
+	signal: AbortSignal; // closing the view cancels the read (kills the ssh processes)
+};
+
+const lastLines = (s: string, n: number) =>
+	s
+		.split('\n')
+		.map(l => l.trimEnd())
+		.filter(Boolean)
+		.slice(-n)
+		.join('\n');
+
+type Ran = {stdout: string; stderr: string};
+
+// Runs this machine's ssh; rejects with the last lines it (or the command at
+// the far end) wrote to stderr. Aborting kills it.
+const runSsh = (args: string[], signal: AbortSignal): Promise<Ran> =>
+	new Promise((resolve, reject) => {
+		const child = spawn('ssh', args, {signal, stdio: ['ignore', 'pipe', 'pipe']});
+		let stdout = '';
+		let stderr = '';
+		child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
+		child.stderr.setEncoding('utf8').on('data', (d: string) => (stderr += d));
+		child.on('error', reject);
+		child.on('close', (code, sig) => {
+			if (code === 0) resolve({stdout, stderr});
+			else reject(new Error(`${lastLines(stderr, 4) || 'no error output'} (exit ${code ?? sig})`));
+		});
+	});
+
+// What one source gave: its status, its entities, and its part of each
+// window's split (by the window's index in opts.windows).
+type SourceResult = {
+	status: SourceStatus;
+	entities: Entity[];
+	splits: Map<number, {countedFrom: number; byEntity: Record<string, ModelSpend[]>}>;
+	unpriced: string[];
+};
+
+type Read = Omit<SourceResult, 'status'> & {note: string | null};
+
+type Context = {
+	opts: CollectOptions;
+	days: string[];
+	used: [number, WindowRef][]; // the windows with something to split, by index
+	prices: () => Promise<PriceList>;
+	progress: (detail: string) => void;
+};
+
+// All of a source's commands, run at once over one ssh connection (see
+// batchScript). A command that fails fails the source, with its error lines.
+const runAll = async (source: SourceConfig, ctx: Context, commands: string[]): Promise<Ran[]> => {
+	ctx.progress(`${source.kind}, ${commands.length} ${commands.length === 1 ? 'run' : 'runs at once'}`);
+	const nonce = randomBytes(8).toString('hex');
+	const {stdout} = await runSsh(sshArgsVia(ctx.opts.relay, source.ssh, batchScript(commands, nonce)), ctx.opts.signal);
+	return parseBatch(stdout, nonce, commands.length).map(r => {
+		if (r.code !== 0) throw new Error(`${lastLines(r.stderr, 4) || 'no error output'} (exit ${r.code})`);
+		return {stdout: r.stdout, stderr: r.stderr};
+	});
+};
+
+const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> => {
+	const cuts = ctx.used.map(([i, w]) => [i, wholeHourCut(w.start)] as const);
+	const ran = await runAll(source, ctx, [ccusageCommand(ctx.opts.tz, ctx.days[0]!.replaceAll('-', '')), ...cuts.map(([, cut]) => ccusageCommand(cut.zone, cut.since))]);
+	const [history, ...windows] = ran.map(r => parseCcusage(r.stdout, r.stderr));
+	const days = Object.keys(history!.daily).sort();
+	const entity: Entity = {id: source.name, label: source.name, group: source.group, source: source.name, historyFrom: days[0] ?? null, daily: history!.daily};
+	const splits = new Map(cuts.map(([i, cut], k) => [i, {countedFrom: cut.at, byEntity: {[entity.id]: sumDays(windows[k]!.daily)}}]));
+	return {entities: [entity], splits, unpriced: [...new Set([history!, ...windows].flatMap(r => r.unpriced))], note: null};
+};
+
+const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> => {
+	const ran = await runAll(source, ctx, [startOfDay(ctx.days[0]!, ctx.opts.tz), ...ctx.used.map(([, w]) => w.start)].map(since => chadLlmCommand(isoWithOffset(since), ctx.opts.tz)));
+	const [history, ...windows]: ChadLlmUsage[] = ran.map(r => parseChadLlm(r.stdout));
+	const first = history!.firstMinute;
+	if (first === null) return {entities: [], splits: new Map(), unpriced: [], note: 'nothing recorded yet'};
+	const all = [history!, ...windows].flatMap(u => u.rows);
+	const prices = all.some(r => r.billedUsd === null) ? await ctx.prices() : null;
+	const unpriced = new Set<string>();
+	const spendOf = (row: (typeof all)[number]) => {
+		const s = rowSpend(row, prices);
+		if (s.usd === null) unpriced.add(s.model);
+		return s;
+	};
+	const idOf = (app: string) => `${source.name}/${app}`;
+	const byApp = new Map<string, Entity>();
+	for (const row of history!.rows) {
+		let e = byApp.get(row.app);
+		if (!e) byApp.set(row.app, (e = {id: idOf(row.app), label: row.app, group: source.group, source: source.name, historyFrom: dateIn(first, ctx.opts.tz), daily: {}}));
+		addSpend((e.daily[row.period] ??= []), spendOf(row));
+	}
+	const splits = new Map(
+		ctx.used.map(([i, w], k) => {
+			const byEntity: Record<string, ModelSpend[]> = Object.fromEntries([...byApp.values()].map(e => [e.id, []]));
+			for (const row of windows[k]!.rows) addSpend((byEntity[idOf(row.app)] ??= []), spendOf(row));
+			// Nothing was recorded before the first minute, so a window that
+			// began earlier is counted from there.
+			return [i, {countedFrom: Math.max(w.start, first), byEntity}];
+		}),
+	);
+	return {entities: [...byApp.values()], splits, unpriced: [...unpriced], note: null};
+};
+
+export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> => {
+	const {relay, signal, tz} = opts;
+	signal.throwIfAborted();
+	const where = `${relay}:${SOURCES_FILE}`;
+	let content: string;
+	try {
+		// The ~ is left for the relay's shell to expand.
+		content = (await runSsh([...SSH_OPTIONS, relay, '--', `cat ${SOURCES_FILE}`], signal)).stdout;
+	} catch (e) {
+		signal.throwIfAborted();
+		throw new Error(`Couldn't read ${where}: ${(e as Error).message}`);
+	}
+	const all = parseSources(content, where);
+	const sources = all.filter((s): s is SourceConfig & {kind: 'ccusage' | 'chad_llm'} => s.kind !== 'agy-limits');
+	const agyEntry = all.find(s => s.kind === 'agy-limits') ?? null; // documented as optional: none is 'not set up'
+	const days = reportDays(Date.now(), tz, opts.days);
+
+	const progress = new Map<string, SourceProgress>(all.map(s => [s.name, {name: s.name, state: s === agyEntry ? 'reading' : 'waiting', detail: null}]));
+	const report = (p: SourceProgress) => {
+		progress.set(p.name, p);
+		opts.onProgress([...progress.values()]);
+	};
+	opts.onProgress([...progress.values()]);
+
+	// Antigravity's limits come first: their windows are split like T3's, so
+	// the sources' cuts are known only once they are in. agy failing is that
+	// entry's failure alone: the report goes on without Antigravity's limits.
+	let agyStatus: SourceStatus | null = null;
+	let relayLimits: RelayLimit[] = [];
+	if (agyEntry) {
+		const started = performance.now();
+		const base = {name: agyEntry.name, kind: agyEntry.kind, group: agyEntry.group};
+		try {
+			relayLimits = parseAgyUsage((await runSsh(sshArgsVia(relay, agyEntry.ssh, AGY_USAGE), signal)).stdout);
+			agyStatus = {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null};
+			report({name: agyEntry.name, state: 'done', detail: null});
+		} catch (e) {
+			signal.throwIfAborted();
+			const error = (e as Error).message;
+			agyStatus = {...base, ok: false, error, seconds: Math.round((performance.now() - started) / 100) / 10};
+			report({name: agyEntry.name, state: 'failed', detail: error});
+		}
+	}
+	const allWindows = [...opts.windows, ...agyWindows(relayLimits)];
+	const used = allWindows.flatMap((w, i): [number, WindowRef][] => (w.usedPct > 0 ? [[i, w]] : []));
+
+	// LiteLLM's prices, fetched once, and only if a source has tokens to price.
+	let prices: Promise<PriceList> | null = null;
+	const getPrices = () =>
+		(prices ??= fetchPrices(signal).catch((e: unknown) => {
+			throw new Error(`Couldn't read LiteLLM's prices: ${(e as Error).message}`);
+		}));
+
+	const readSource = async (source: (typeof sources)[number]): Promise<SourceResult> => {
+		const started = performance.now();
+		const seconds = () => Math.round((performance.now() - started) / 100) / 10;
+		const base = {name: source.name, kind: source.kind, group: source.group};
+		const ctx: Context = {opts, days, used, prices: getPrices, progress: detail => report({name: source.name, state: 'reading', detail})};
+		try {
+			const read = source.kind === 'ccusage' ? await readCcusage(source, ctx) : await readChadLlm(source, ctx);
+			report({name: source.name, state: 'done', detail: read.note});
+			return {status: {...base, ok: true, entities: read.entities.map(e => e.id), seconds: seconds(), note: read.note}, entities: read.entities, splits: read.splits, unpriced: read.unpriced};
+		} catch (e) {
+			// Closing the view ends the whole read; any other failure is this source's alone.
+			signal.throwIfAborted();
+			const error = (e as Error).message;
+			report({name: source.name, state: 'failed', detail: error});
+			return {status: {...base, ok: false, error, seconds: seconds()}, entities: [], splits: new Map(), unpriced: []};
+		}
+	};
+	const results = await Promise.all(sources.map(readSource));
+	signal.throwIfAborted();
+
+	const windows: WindowSplit[] = allWindows.map((window, i) => {
+		const split: WindowSplit = {window, countedFrom: {}, byEntity: {}};
+		for (const [k, r] of results.entries()) {
+			const part = r.splits.get(i);
+			if (!part) continue;
+			split.countedFrom[sources[k]!.name] = part.countedFrom;
+			Object.assign(split.byEntity, part.byEntity);
+		}
+		return split;
+	});
+	return {
+		readAt: Date.now(),
+		tz,
+		days,
+		entities: results.flatMap(r => r.entities),
+		windows,
+		// In the file's order, the agy-limits entry's where it is listed.
+		sources: all.map(s => (s === agyEntry ? agyStatus! : results[sources.indexOf(s as (typeof sources)[number])]!.status)),
+		unpricedModels: [...new Set(results.flatMap(r => r.unpriced))].sort(),
+		relayLimits,
+		agyLimits: agyStatus === null ? 'not set up' : agyStatus.ok ? 'read' : 'failed',
+	};
+};
+

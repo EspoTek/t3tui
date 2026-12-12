@@ -1,0 +1,132 @@
+// The usage report behind the Usage view (⌘U): what every machine's coding
+// agents spent, read through one relay machine that can reach them all.
+//
+// Where the figures come from:
+// - The relay is a machine named by `usageRelay` in settings.json (an ssh host,
+//   e.g. my-relay). It holds the list of sources in
+//   ~/.config/t3tui/usage-sources.json (see SourceConfig), so the machine
+//   names and ssh routes stay out of this public repo and in one place.
+// - A `ccusage` source is a machine whose agent logs ccusage reads (Claude
+//   Code, Codex, Antigravity, Hermes, ...). It becomes one Entity.
+// - A `chad_llm` source is a server whose apps call models through chad_llm,
+//   which records per-minute token totals per app (`python -m chad_llm.usage`).
+//   It becomes one Entity per app. Its tokens are priced here from LiteLLM's
+//   price list, the list ccusage prices with.
+// - An `agy-limits` entry names the machine Antigravity's limits are read
+//   on with `agy -p /usage` (RelayLimit), since T3 doesn't report them: a
+//   machine where agy is signed in in a way an ssh session can use (not a
+//   Mac, whose keychain an ssh session can't open). There is at most one.
+// - The other accounts' limits (used %, reset time) come live from T3
+//   (Snapshot.usage). The report splits each window's API-equivalent $ by
+//   machine and model.
+//
+// Dollars are API-equivalent: what the tokens would cost at list price.
+// Subscriptions aren't billed; only `billed` agents are real money.
+
+// One entry of ~/.config/t3tui/usage-sources.json on the relay:
+//   {"sources": [{"name": "mbp", "group": "Workstations", "kind": "ccusage", "ssh": ["mbp"]}, ...]}
+// `ssh` is the argument list for `ssh` run ON THE RELAY (host alias, -J, -p,
+// -o options, user@host): the relay's own ssh config and keys do the work.
+// An empty list means the relay itself: the command runs there directly.
+export type SourceKind = 'ccusage' | 'chad_llm' | 'agy-limits';
+export type SourceConfig = {name: string; group: string; kind: SourceKind; ssh: string[]};
+
+// What one agent spent on one model. `agent` is ccusage's agent id (claude,
+// codex, antigravity, hermes, opencode, ...) or, for chad_llm, its transport
+// (codex, claude-cli, anthropic-api, openrouter). `usd` is null when no price
+// is known for the model: the tokens are real, the $ is unknown, never 0.
+export type ModelSpend = {agent: string; model: string; usd: number | null; tokens: number};
+
+export type Entity = {
+	id: string; // unique across the report: the source name, or `${source}/${app}`
+	label: string; // what the view shows: the machine name, or the app name
+	group: string; // from the source config (e.g. Workstations, Hermes, Prod, Other)
+	source: string; // the SourceConfig name it came from
+	// The first day (YYYY-MM-DD in the report's time zone) with any record.
+	// Days before it are unknown and must not be shown as $0. null = no record at all.
+	historyFrom: string | null;
+	// Day (YYYY-MM-DD in the report's tz) -> spend on that day. A day missing
+	// on/after historyFrom spent nothing.
+	daily: Record<string, ModelSpend[]>;
+};
+
+// A usage window as T3 reports it, with its start worked out from its length.
+export type WindowRef = {
+	account: 'claude' | 'codex' | 'agy';
+	label: string; // e.g. '7d', '5h'
+	// A per-model window counts only those models' use: 'Fable' keeps models
+	// whose name contains "fable"; Antigravity's 'Gemini' keeps "gemini" and
+	// its 'Claude and GPT' keeps "claude" or "gpt" (the words around " and ").
+	model: string | null;
+	start: number; // ms
+	resetsAt: number; // ms
+	usedPct: number;
+};
+
+// One window's API-equivalent spend, split by entity. Each ccusage source is
+// read from the whole hour nearest the window's start (ccusage groups by day
+// in a time zone, and whole-hour zones are what exist), so `countedFrom` can
+// differ from window.start by up to 30 minutes; chad_llm sources are cut at
+// the exact minute. `byEntity` holds every agent and model; the view keeps
+// the agents that draw on the window's account and, for a per-model window,
+// only that model.
+export type WindowSplit = {
+	window: WindowRef;
+	countedFrom: Record<string, number>; // source name -> ms its figures start at
+	byEntity: Record<string, ModelSpend[]>; // entity id -> spend since countedFrom
+};
+
+export type SourceStatus =
+	| {name: string; kind: SourceKind; group: string; ok: true; entities: string[]; seconds: number; note: string | null}
+	| {name: string; kind: SourceKind; group: string; ok: false; error: string; seconds: number};
+
+// An Antigravity limit as `agy -p /usage` gives it, read through the relay,
+// on the machine the agy-limits entry names (T3 doesn't report
+// Antigravity's). agy prints one tab-separated line per window, e.g.
+//   Gemini Models\tWeekly Limit Remaining\t15%\t2026-12-13T03:11:18Z
+//   Claude and GPT models\tFive Hour Limit Remaining\t100%\t
+// `model` is the model group ('Gemini', 'Claude and GPT'); resetsAt is null
+// for a window nothing has used yet (agy gives no reset time for one, and
+// then reports 100% remaining). Read once per report, so it is as fresh as
+// the report, not live like T3's.
+export type RelayLimit = {account: 'agy'; label: '7d' | '5h'; model: string; usedPct: number; resetsAt: number | null};
+
+export type UsageReport = {
+	readAt: number; // ms, when the read finished
+	tz: string; // IANA zone the days are cut in
+	days: string[]; // every day of the report, oldest first, today last
+	entities: Entity[];
+	windows: WindowSplit[];
+	sources: SourceStatus[];
+	unpricedModels: string[]; // models with tokens but no known price
+	// Antigravity's limits, read through the relay, on the machine the
+	// agy-limits entry names. Their windows (those with a reset time) are
+	// split like T3's: they are in `windows` too.
+	relayLimits: RelayLimit[];
+	// Whether relayLimits holds Antigravity's limits: 'read' it does; 'failed'
+	// the agy-limits entry's read failed (its SourceStatus has the error);
+	// 'not set up' the sources file has no agy-limits entry. relayLimits is
+	// empty unless 'read'.
+	agyLimits: 'read' | 'failed' | 'not set up';
+};
+
+// Progress while a report is read (several seconds over ssh): the view shows
+// each source's state as it changes.
+export type SourceProgress = {name: string; state: 'waiting' | 'reading' | 'done' | 'failed'; detail: string | null};
+
+// The agents and what each one draws on. `account` is the subscription whose
+// limits it uses; null for none (or unknown, e.g. Hermes, whose account isn't
+// known). `billed` marks real money.
+export const AGENTS: Record<string, {label: string; account: WindowRef['account'] | null; billed: boolean}> = {
+	claude: {label: 'Claude Code', account: 'claude', billed: false},
+	'claude-cli': {label: 'Claude (chad_llm)', account: 'claude', billed: false},
+	codex: {label: 'Codex', account: 'codex', billed: false},
+	antigravity: {label: 'Antigravity', account: 'agy', billed: false},
+	hermes: {label: 'Hermes', account: null, billed: false},
+	opencode: {label: 'OpenCode', account: null, billed: false},
+	'anthropic-api': {label: 'Anthropic API', account: null, billed: true},
+	openrouter: {label: 'OpenRouter', account: null, billed: true},
+};
+// An agent not in the table above (ccusage knows ~25) has no account and isn't
+// billed; it is shown by its own id.
+export const agentInfo = (agent: string) => AGENTS[agent] ?? {label: agent, account: null, billed: false};

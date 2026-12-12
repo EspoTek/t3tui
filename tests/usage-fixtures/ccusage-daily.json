@@ -1,0 +1,198 @@
+{
+  "daily": [
+    {
+      "period": "2026-12-09",
+      "agent": "all",
+      "agents": [
+        {
+          "agent": "claude",
+          "totalCost": 322.80075260500024,
+          "modelBreakdowns": [
+            {
+              "modelName": "claude-opus-5-5",
+              "cost": 223.80775199999968,
+              "inputTokens": 2918,
+              "outputTokens": 1539499,
+              "cacheCreationTokens": 14858161,
+              "cacheReadTokens": 390534360
+            },
+            {
+              "modelName": "claude-fable-5-2",
+              "cost": 98.8657568,
+              "inputTokens": 668,
+              "outputTokens": 730738,
+              "cacheCreationTokens": 2308409,
+              "cacheReadTokens": 166279334
+            },
+            {
+              "modelName": "claude-haiku-5-5",
+              "cost": 0.127243805,
+              "inputTokens": 32,
+              "outputTokens": 42369,
+              "cacheCreationTokens": 257023,
+              "cacheReadTokens": 176131
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "period": "2026-12-10",
+      "agent": "all",
+      "agents": [
+        {
+          "agent": "antigravity",
+          "totalCost": 1.3038444,
+          "modelBreakdowns": [
+            {
+              "modelName": "gemini-4-neon",
+              "cost": 1.3038444,
+              "inputTokens": 251182,
+              "outputTokens": 17645,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 879356
+            },
+            {
+              "modelName": "gemini-4-hydrogen-tiered-high",
+              "cost": 0.0,
+              "inputTokens": 46427,
+              "outputTokens": 4791,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 111375,
+              "missingPricing": true
+            }
+          ]
+        },
+        {
+          "agent": "claude",
+          "totalCost": 998.2178450749981,
+          "modelBreakdowns": [
+            {
+              "modelName": "claude-fable-5-2",
+              "cost": 572.0454942000009,
+              "inputTokens": 5106,
+              "outputTokens": 4163164,
+              "cacheCreationTokens": 10871952,
+              "cacheReadTokens": 1161036091
+            },
+            {
+              "modelName": "claude-opus-5-5",
+              "cost": 426.03267779999993,
+              "inputTokens": 7344,
+              "outputTokens": 3540159,
+              "cacheCreationTokens": 20623737,
+              "cacheReadTokens": 985543149
+            },
+            {
+              "modelName": "claude-haiku-5-5",
+              "cost": 0.13967307500000004,
+              "inputTokens": 134,
+              "outputTokens": 100620,
+              "cacheCreationTokens": 590246,
+              "cacheReadTokens": 1195085
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "totalCost": 0.21556495999999997,
+          "modelBreakdowns": [
+            {
+              "modelName": "gpt-6.2-sol",
+              "cost": 0.20168439999999999,
+              "inputTokens": 74897,
+              "outputTokens": 1614,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 357504
+            },
+            {
+              "modelName": "gpt-6-luna",
+              "cost": 0.01388056,
+              "inputTokens": 94048,
+              "outputTokens": 1420,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 376576
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "period": "2026-12-11",
+      "agent": "all",
+      "agents": [
+        {
+          "agent": "antigravity",
+          "totalCost": 6.23488605,
+          "modelBreakdowns": [
+            {
+              "modelName": "gemini-4-neon",
+              "cost": 6.23488605,
+              "inputTokens": 433240,
+              "outputTokens": 92361,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 191407
+            }
+          ]
+        },
+        {
+          "agent": "claude",
+          "totalCost": 935.8685603150026,
+          "modelBreakdowns": [
+            {
+              "modelName": "claude-opus-5-5",
+              "cost": 774.546159800003,
+              "inputTokens": 15354,
+              "outputTokens": 10326380,
+              "cacheCreationTokens": 32388612,
+              "cacheReadTokens": 1778207594
+            },
+            {
+              "modelName": "claude-fable-5-2",
+              "cost": 123.65111000000002,
+              "inputTokens": 778,
+              "outputTokens": 460280,
+              "cacheCreationTokens": 4816361,
+              "cacheReadTokens": 140859550
+            },
+            {
+              "modelName": "claude-sonnet-5-5",
+              "cost": 37.41192050000003,
+              "inputTokens": 1988,
+              "outputTokens": 1184008,
+              "cacheCreationTokens": 7189484,
+              "cacheReadTokens": 70749685
+            },
+            {
+              "modelName": "claude-haiku-5-5",
+              "cost": 0.259370015,
+              "inputTokens": 80,
+              "outputTokens": 97968,
+              "cacheCreationTokens": 868976,
+              "cacheReadTokens": 767081
+            }
+          ]
+        },
+        {
+          "agent": "codex",
+          "totalCost": 1.4753591999999998,
+          "modelBreakdowns": [
+            {
+              "modelName": "gpt-6.2-sol",
+              "cost": 1.4753591999999998,
+              "inputTokens": 298411,
+              "outputTokens": 22511,
+              "cacheCreationTokens": 0,
+              "cacheReadTokens": 6534272
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "unpricedModels": [
+      "gemini-4-hydrogen-tiered-high"
+    ]
+  }
+}

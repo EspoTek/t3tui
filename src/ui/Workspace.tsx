@@ -19,10 +19,13 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, UsageDialog, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
+import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
+import {UsageView} from './UsageView.tsx';
+import {collectUsage} from '../usage/collect.ts';
+import type {UsageReport} from '../usage/types.ts';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
@@ -94,6 +97,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
+	// The last usage report read (⌘U), kept while t3tui runs so the Usage view
+	// shows it at once when opened again; r there reads it again.
+	const [usageReport, setUsageReport] = useState<UsageReport | null>(null);
 	// What /move has heard from T3 about where the open thread can go. Each
 	// /move asks afresh, and only the latest ask's answer is kept.
 	const [moveList, setMoveList] = useState<MoveList>({state: 'asking'});
@@ -1283,6 +1289,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The wheel scrolls whatever is under the pointer: the thread list, the
 	// terminal pane, or (anywhere else) the conversation.
 	wheel.current = w => {
+		// The Usage view covers the whole window and takes no mouse input.
+		if (dialog === 'usage') return;
 		// What the menu was about moves away under it.
 		setMenu(null);
 		if (sidebarOpen && w.x <= sideW) {
@@ -1437,6 +1445,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// leaves the selection as it is until it turns out to be a drag, so the
 	// menu can offer it).
 	button.current = b => {
+		if (dialog === 'usage') return;
 		// With a menu open, a press on one of its items does that item, and a
 		// press anywhere outside it only closes it.
 		if (menu) {
@@ -1581,6 +1590,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A right-click: the menu for what is under it, or none (and any open one
 	// closes) where nothing there has one.
 	menuClick.current = at => {
+		if (dialog === 'usage') return;
 		held.current = null;
 		stopDragScroll();
 		const sections = menuAt(at.x, at.y);
@@ -1810,8 +1820,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				onClose={close}
 			/>
 		);
-	} else if (dialog === 'usage') {
-		overlay = <UsageDialog size={dialogSize} snapshot={snap} onClose={close} />;
 	} else if (dialog === 'model' && (draft || current) && machineModels) {
 		overlay = (
 			<ModelDialog
@@ -2052,6 +2060,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			</Box>
 		);
 	}
+
+	// The Usage view takes the whole window, thread list and all, for its table.
+	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.usage} kept={usageReport} onRead={setUsageReport} read={collectUsage} onClose={close} />;
 
 	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
 	// The thread list takes the whole height of the window on the left. Beside

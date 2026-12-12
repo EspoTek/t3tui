@@ -32,8 +32,8 @@ const throws = (name: string, fn: () => unknown, says: string) => {
 
 const F = '/x/settings.json';
 same('parse: last and last', parseSettings('{"defaultMachine": "last", "defaultProject": "last"}', F), UNSET);
-same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}});
-same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultModel: {kind: 'last'}});
+same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}, usageRelay: null});
+same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultModel: {kind: 'last'}, usageRelay: null});
 const LL = '"defaultMachine": "last", "defaultProject": "last"';
 same('parse: the last used model', parseSettings(`{${LL}, "defaultModel": "last"}`, F), UNSET);
 same('parse: a model and its effort', parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}}`, F).defaultModel, {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'});
@@ -48,17 +48,20 @@ throws('parse: not an object', () => parseSettings('["last"]', F), 'should hold 
 throws('parse: a setting missing', () => parseSettings('{"defaultMachine": "last"}', F), 'needs defaultProject');
 throws('parse: an empty setting', () => parseSettings('{"defaultMachine": "", "defaultProject": "last"}', F), 'needs defaultMachine');
 throws('parse: a setting t3tui doesn’t know', () => parseSettings('{"defaultMachine": "last", "defaultProject": "last", "defaultMode": "x"}', F), 'defaultMode');
+same('parse: the usage relay', parseSettings(`{${LL}, "usageRelay": "relay-host"}`, F), {...UNSET, usageRelay: 'relay-host'});
+throws('parse: an empty usage relay', () => parseSettings(`{${LL}, "usageRelay": ""}`, F), 'needs usageRelay as a non-empty string');
+throws('parse: a usage relay that isn’t a string', () => parseSettings(`{${LL}, "usageRelay": ["relay-host"]}`, F), 'needs usageRelay as a non-empty string');
 throws('parse: a project without its machine', () => parseSettings('{"defaultMachine": "last", "defaultProject": "p-t3tui"}', F), 'has to name its machine');
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-settings-'));
 const file = join(dir, 'sub', 'settings.json');
 same('read: no file is last and last', readSettings(file), UNSET);
-const ours: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}};
+const ours: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}, usageRelay: null};
 await writeSettings(ours, file);
 same('write: read back as written', readSettings(file), ours);
 same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none', defaultModel: {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}});
 same('write: leaves nothing else in the folder', readdirSync(join(dir, 'sub')), ['settings.json']);
-for (const s of [UNSET, ours, {defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}, defaultModel: {kind: 'model', instanceId: 'i', model: 'm', effort: null}} as Settings]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
+for (const s of [UNSET, ours, {defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}, defaultModel: {kind: 'model', instanceId: 'i', model: 'm', effort: null}, usageRelay: null} as Settings, {...UNSET, usageRelay: 'relay-host'}]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
 writeFileSync(file, '{"defaultMachine": "last"}');
 throws('read: a broken file is refused, naming it', () => readSettings(file), file);
 rmSync(dir, {recursive: true});
@@ -77,7 +80,7 @@ const mini = machine('local', 'mini', {local: true});
 const omarchy = machine('env-omarchy', 'omarchy');
 const projects = [project('t3tui', 'local', 300), project('shop', 'local', 100), project('notes', 'env-omarchy', 200), project('scratch-o', 'env-omarchy', 50, true)];
 const inT3tui = thread('a', 'local', 't3tui', 1000);
-const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}};
+const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModel: {kind: 'last'}, usageRelay: null};
 const at = (s: Settings, snap: Snapshot, from: Thread | null, canWait = false) => {
 	const {start, missed} = newThreadStart(s, snap, from, canWait);
 	return {start: start.kind === 'project' ? `project ${start.project.id}` : start.kind === 'scratch' ? `make No project on ${start.machine.name}` : start.kind === 'wait' ? `wait for ${start.machine}` : 'nothing', missed};

@@ -39,6 +39,7 @@ const tests = [
 	'syncing-test.tsx',
 	'move-test.tsx',
 	'nightly-test.mts',
+	'providers-test.mts',
 	'nightly-dialog-test.tsx',
 	'liveness-test.mts',
 	// Checks the quarantine mark and Gatekeeper's verdict, which only macOS has.

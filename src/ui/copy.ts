@@ -406,7 +406,7 @@ export const copy = {
 	// Asked as t3tui starts while the nightly update is neither installed nor declined.
 	nightly: {
 		title: 'Keep t3tui and T3 Code up to date every night?',
-		body: "At 03:00 each night, a scheduled job will run `t3tui update` to update t3tui and this machine's T3 Code. If a turn is still running when T3 needs to restart, it will wait for up to 90 minutes before restarting anyway.",
+		body: "At 03:00 each night, a scheduled job will run `t3tui update` to update t3tui, this machine's T3 Code and the agents T3 runs (Codex, Claude Code and Antigravity). If a turn is still running when T3 needs to restart, it will wait for up to 90 minutes before restarting anyway.",
 		install: 'Yes, update every night',
 		decline: "No, and don't ask again",
 		footer: '↑↓ to choose · Enter to confirm · Esc to decide next time',

@@ -1,22 +1,26 @@
-// `t3tui update`: updates t3tui and this machine's T3, without opening t3tui.
+// `t3tui update`: updates t3tui, this machine's T3 and the agents T3 runs,
+// without opening t3tui.
 // The nightly job runs it (update/nightly.ts), and you can too.
 //
 // t3tui goes first, with the same updater /update uses: checked against the
 // signed manifest, installed in place of the copy this runs from, and every
 // t3tui open on this machine asked to restart as the new build, as the
 // installer asks them. Then T3 (update/t3.ts), whose restart waits for the
-// turns in progress. The two are independent, so a failure in the first
-// doesn't keep the second from running; either one failing makes the
-// command exit with 1, so the job's log and status show it.
+// turns in progress. Then the agents T3 runs (update/providers.ts), last so
+// that it is the server T3 now runs that checks them again. The three are
+// independent, so a failure in one doesn't keep the others from running; any
+// one failing makes the command exit with 1, so the job's log and status
+// show it.
 //
 // `t3tui update --install-schedule` installs the nightly job instead.
 
-import {homedir} from 'node:os';
+import {homedir, userInfo} from 'node:os';
 import type {Build, Platform} from '../update/install.ts';
 import {askToRestart, readRelease} from '../update/install.ts';
 import {createUpdater, type Progress} from '../update/updater.ts';
 import {installNightly, logsHint, NIGHTLY_HOUR} from '../update/nightly.ts';
 import {realT3World, updateT3} from '../update/t3.ts';
+import {realProvidersWorld, updateProviders} from '../update/providers.ts';
 import {MANIFEST_URL, UPDATE_PUBLIC_KEY} from './build.ts';
 import {log} from './log.ts';
 
@@ -56,5 +60,6 @@ export const updateCommand = async (args: string[], build: Build | null, platfor
 	};
 	await step('updating t3tui', () => updateSelf(build, platform, target));
 	await step('updating T3', () => updateT3(realT3World(homedir(), platform.kind, say)));
+	await step('updating the agents T3 runs', () => updateProviders(realProvidersWorld(platform.kind, userInfo().username, say)));
 	return failed ? 1 : 0;
 };

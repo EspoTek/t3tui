@@ -35,8 +35,9 @@ ${UNOFFICIAL}
 
 Usage: t3tui            open t3tui
        t3tui link       give t3tui a login on each linked machine (over ssh)
-       t3tui update     update t3tui and this machine's T3 now; T3's restart
-                        waits up to 90 minutes for turns in progress to end
+       t3tui update     update t3tui, this machine's T3 and the agents T3 runs
+                        now; T3's restart waits up to 90 minutes for turns in
+                        progress to end
        t3tui update --install-schedule
                         run \`t3tui update\` at 03:00 every night
        t3tui --version  print the commit this build was made from

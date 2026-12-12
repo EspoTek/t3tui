@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {SERVER_RUNTIME_FILE, localConnection, localToken, parseRunning, type Running} from '../t3/backend.ts';
 import type {Platform} from './install.ts';
 
-// `t3tui update`'s second half: bringing this machine's T3 up to date.
+// `t3tui update`'s second part: bringing this machine's T3 up to date.
 //
 // `t3 update` run with no terminal and without --yes downloads the newest
 // release, checks it against T3's database, and switches the t3 command and

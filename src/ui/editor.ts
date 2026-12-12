@@ -28,9 +28,12 @@ export type EditorState = {
 	killRun: boolean; // the previous key was a kill
 	yank: {start: number; end: number; index: number} | null; // the text the previous key yanked
 	base: readonly string[]; // history from outside, oldest first
-	// This session's texts, oldest first: what was sent, and what was typed and
-	// then cleared or replaced without being sent, so ↑ can bring any of it back.
+	place: string; // the thread or draft the history is of; '' until setHistory names one
+	// This session's texts in `place`, oldest first: what was sent, and what was
+	// typed and then cleared or replaced without being sent, so ↑ can bring any
+	// of it back.
 	session: readonly string[];
+	elsewhere: ReadonlyMap<string, readonly string[]>; // the same for every place left so far
 	historyIndex: number | null;
 	draft: Snapshot | null; // what was in the input before history recall began
 	notice: string | null;
@@ -60,7 +63,9 @@ export const createEditor = (value = '', base: readonly string[] = []): EditorSt
 	killRun: false,
 	yank: null,
 	base,
+	place: '',
 	session: [],
+	elsewhere: new Map(),
 	historyIndex: null,
 	draft: null,
 	notice: null,
@@ -385,9 +390,13 @@ export const clear = (s: EditorState, withNotice: boolean): EditorState => {
 	};
 };
 
-export const setBase = (s: EditorState, entries: readonly string[]): EditorState => {
-	if (entries.length === s.base.length && entries.every((e, i) => e === s.base[i])) return s;
-	return {...s, base: [...entries], session: keepDraft(s), historyIndex: null, draft: null};
+// The history ↑ reaches is that of one place, a thread or a draft: `entries`
+// from outside, and this session's texts there, which wait while you are
+// somewhere else.
+export const setHistory = (s: EditorState, place: string, entries: readonly string[]): EditorState => {
+	if (place === s.place && entries.length === s.base.length && entries.every((e, i) => e === s.base[i])) return s;
+	const elsewhere = new Map(s.elsewhere).set(s.place, keepDraft(s));
+	return {...s, place, base: [...entries], session: elsewhere.get(place) ?? [], elsewhere, historyIndex: null, draft: null};
 };
 
 // History oldest first: the base, then this session's prompts that the base

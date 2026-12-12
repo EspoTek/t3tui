@@ -56,7 +56,7 @@ const CLICK_MS = 500;
 const DRAG_SCROLL_MS = 50;
 // The first message of a new thread, drawn from the moment it is sent until
 // T3's own copy of the thread and its conversation has arrived.
-type Starting = {thread: Thread; messages: Msg[]};
+type Starting = {draftId: string; thread: Thread; messages: Msg[]};
 
 const SIDEBAR_AUTO_WIDTH = 120;
 const SLASH_ROWS = 8;
@@ -193,6 +193,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// What you've typed belongs to the thread or the draft you typed it in (memory only).
 	// It never touches the disk, except to cross a restart into a new build.
 	const typed = useRef(new Map<string, string>(resume ? resume.typed : []));
+	// The draft each thread started in this session was sent from, whose
+	// history it carries on.
+	const sentFrom = useRef(new Map<string, string>());
 	// The drafts that have been kept in Needs attention at least once.
 	const kept = useRef(new Set<string>(resume ? resume.drafts.map(d => d.id) : []));
 	// After a restart the input holds what it held before, for the same place.
@@ -748,20 +751,23 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		() => (detail ? (detail.queued.length ? [...detail.messages, ...detail.queued.map((q): Msg => ({kind: 'queued', id: `queued-${q.id}`, text: q.text}))] : detail.messages) : (starting?.messages ?? null)),
 		[detail?.messages, detail?.queued, starting],
 	);
-	// ↑ recalls what you sent before, newest first: this thread's messages as
-	// T3 has them, and everything sent from t3tui in this project (see history.ts).
-	const projectId = draft ? draft.project.id : (current?.projectId ?? null);
+	// ↑ recalls what you sent before in this thread, newest first: its messages
+	// as T3 has them, and what was sent in it from t3tui (see history.ts), which
+	// adds t3tui's own commands and messages T3 no longer has. A draft has only
+	// what you did in it this session, which goes with it into its thread.
+	const threadId = draft ? null : (current?.id ?? null);
+	const historyPlace = threadId ? (sentFrom.current.get(threadId) ?? threadId) : (draft?.id ?? starting?.draftId ?? NOWHERE);
 	const [sends, setSends] = useState(0);
 	const sent = useMemo(() => {
 		const here = (detail?.messages ?? []).flatMap(m => (m.kind === 'user' ? [{text: m.text, at: m.at}] : []));
-		const texts = [...(projectId ? sentIn(projectId) : []), ...here].sort((a, b) => a.at - b.at).map(e => e.text);
+		const texts = [...(threadId ? sentIn(threadId) : []), ...here].sort((a, b) => a.at - b.at).map(e => e.text);
 		// A message sent more than once is recalled once, at its latest place.
 		return texts.filter((t, i) => texts.indexOf(t, i + 1) === -1);
-	}, [detail?.messages, projectId, sends]);
-	useEffect(() => composer.setHistory(sent), [sent]);
+	}, [detail?.messages, threadId, sends]);
+	useEffect(() => composer.setHistory(historyPlace, sent), [historyPlace, sent]);
 	const remember = (text: string) => {
-		if (!projectId) return;
-		recordSent(text, projectId);
+		if (!threadId) return;
+		recordSent(text, threadId);
 		setSends(n => n + 1);
 	};
 
@@ -943,13 +949,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			setDrafts(ds => ds.filter(x => x.id !== d.id));
 			setOpenDraftId(null);
 			// The message and the spinner show now; T3's thread takes their place when it arrives.
-			setStarting({thread: {...pseudo, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
+			setStarting({draftId: d.id, thread: {...pseudo, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
 			awaiting.current = 'starting';
 			setCurrentId(null);
 			act(
 				backend
 					.createThread({projectId: d.project.id, model: d.model, effort: d.effort, worktree: d.worktree, mode: d.mode, text, images: imagesIn(text)})
 					.then(id => {
+						sentFrom.current.set(id, d.id);
 						awaiting.current = id;
 						setCurrentId(id);
 					})

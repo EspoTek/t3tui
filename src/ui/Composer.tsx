@@ -58,7 +58,7 @@ export const useComposer = (initial = '', history: string[] = []) => {
 		set: (value: string) => commit(ed.setValue(state(), value)),
 		// Like set, for when the text already there would otherwise be lost: ↑ can still reach it.
 		replace: (value: string) => commit(ed.setValue(state(), value, true)),
-		setHistory: (entries: string[]) => commit(ed.setBase(state(), entries)),
+		setHistory: (place: string, entries: string[]) => commit(ed.setHistory(state(), place, entries)),
 		// Called by ComposerView while drawing; it does not re-render.
 		setWidth: (w: number) => {
 			width.current = w;

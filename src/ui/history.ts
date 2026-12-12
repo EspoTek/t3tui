@@ -4,19 +4,22 @@ import {dirname, join} from 'node:path';
 
 // What you send is saved, as Claude Code saves its history, so ↑ still finds it
 // after a restart: one JSON line per message in a file only you can read, kept
-// by project as Claude Code keeps its history by folder. Only what was sent is
-// written here; what you type and don't send never is.
+// by thread, so ↑ in a thread never finds what you sent in another. Only what
+// was sent is written here; what you type and don't send never is.
+//
+// Lines from before December 2026 name a project in place of a thread. They are
+// in no thread's history, and go as the file is cut back.
 //
 // T3TUI_HISTORY names a different file (the tests use a scratch one).
 
-type Sent = {text: string; at: number; project: string};
+type Sent = {text: string; at: number; thread: string};
 
 const FILE = process.env['T3TUI_HISTORY'] ?? join(homedir(), '.config', 't3tui', 'history.jsonl');
 // The file is cut back to KEEP lines once it passes LIMIT, and ↑ reaches the
-// last PER_PROJECT messages of a project, as Claude Code's reaches 100.
-const LIMIT = 2000;
-const KEEP = 1000;
-const PER_PROJECT = 100;
+// last PER_THREAD messages of a thread, as Claude Code's reaches 100.
+const LIMIT = 20_000;
+const KEEP = 10_000;
+const PER_THREAD = 100;
 
 let loaded: Sent[] | null = null;
 const all = (): Sent[] => {
@@ -37,14 +40,14 @@ const all = (): Sent[] => {
 	return loaded;
 };
 
-// The messages sent in a project, oldest first.
-export const sentIn = (project: string): {text: string; at: number}[] =>
+// The messages sent in a thread, oldest first.
+export const sentIn = (thread: string): {text: string; at: number}[] =>
 	all()
-		.filter(e => e.project === project)
-		.slice(-PER_PROJECT);
+		.filter(e => e.thread === thread)
+		.slice(-PER_THREAD);
 
-export const recordSent = (text: string, project: string) => {
-	const entry: Sent = {text, at: Date.now(), project};
+export const recordSent = (text: string, thread: string) => {
+	const entry: Sent = {text, at: Date.now(), thread};
 	all().push(entry);
 	mkdirSync(dirname(FILE), {recursive: true});
 	appendFileSync(FILE, JSON.stringify(entry) + '\n', {mode: 0o600});

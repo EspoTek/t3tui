@@ -30,6 +30,7 @@ const tests = [
 	'model-args-test.tsx',
 	'model-refresh-test.tsx',
 	'history-test.mts',
+	'thread-history-test.tsx',
 	'listed-test.mts',
 	'continue-test.mts',
 	'rewind-test.mts',

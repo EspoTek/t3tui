@@ -9,8 +9,10 @@ import type {ModelSpend} from './types.ts';
 export const CCUSAGE = 'ccusage@20.1.3';
 export const CCUSAGE_ENV = 'CCUSAGE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1';
 
-// Every agent's daily totals since `since` (YYYYMMDD), days cut in `tz`.
-export const ccusageCommand = (tz: string, since: string): string => `${CCUSAGE_ENV} npx -y ${CCUSAGE} daily --json --by-agent --offline -z ${shellQuote(tz)} --since ${since}`;
+// Every agent's daily totals since `since` (YYYYMMDD), days cut in `tz`. Priced
+// from the live list, since the one inside a ccusage release has no price for
+// a model that came out after it.
+export const ccusageCommand = (tz: string, since: string): string => `${CCUSAGE_ENV} npx -y ${CCUSAGE} daily --json --by-agent --no-offline -z ${shellQuote(tz)} --since ${since}`;
 
 export type CcusageDays = {
 	daily: Record<string, ModelSpend[]>; // day (YYYY-MM-DD) -> spend

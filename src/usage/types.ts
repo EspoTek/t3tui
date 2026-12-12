@@ -160,14 +160,15 @@ export type UsageReport = {
 export type SourceProgress = {name: string; state: 'waiting' | 'reading' | 'done' | 'failed'; detail: string | null};
 
 // The agents and what each one draws on. `account` is the subscription whose
-// limits it uses; null for none (or unknown, e.g. Hermes, whose account isn't
-// known). `billed` marks real money.
-export const AGENTS: Record<string, {label: string; account: WindowRef['account'] | null; billed: boolean}> = {
+// limits it uses, 'by model' for one signed in to several (Hermes: see
+// accountOf), or null for none, or none known. `billed` marks real money.
+type AgentInfo = {label: string; account: WindowRef['account'] | 'by model' | null; billed: boolean};
+export const AGENTS: Record<string, AgentInfo> = {
 	claude: {label: 'Claude Code', account: 'claude', billed: false},
 	'claude-cli': {label: 'Claude (chad_llm)', account: 'claude', billed: false},
 	codex: {label: 'Codex', account: 'codex', billed: false},
 	antigravity: {label: 'Antigravity', account: 'agy', billed: false},
-	hermes: {label: 'Hermes', account: null, billed: false},
+	hermes: {label: 'Hermes', account: 'by model', billed: false},
 	opencode: {label: 'OpenCode', account: null, billed: false},
 	'anthropic-api': {label: 'Anthropic API', account: null, billed: true},
 	openrouter: {label: 'OpenRouter', account: null, billed: true},
@@ -177,4 +178,14 @@ export const AGENTS: Record<string, {label: string; account: WindowRef['account'
 export const FOLDER_AGENTS = ['claude', 'codex', 'antigravity'];
 // An agent not in the table above (ccusage knows ~25) has no account and isn't
 // billed; it is shown by its own id.
-export const agentInfo = (agent: string) => AGENTS[agent] ?? {label: agent, account: null, billed: false};
+export const agentInfo = (agent: string): AgentInfo => AGENTS[agent] ?? {label: agent, account: null, billed: false};
+
+// The subscription that use of a model by an agent counts toward, or null.
+// Hermes runs GPT models on the Codex subscription and Claude models on the
+// Claude one, which it can name by family alone ("opus").
+export const accountOf = ({agent, model}: {agent: string; model: string}): WindowRef['account'] | null => {
+	const {account} = agentInfo(agent);
+	if (account !== 'by model') return account;
+	if (/^gpt-/i.test(model)) return 'codex';
+	return /^(claude-|(opus|sonnet|haiku|fable)\b)/i.test(model) ? 'claude' : null;
+};

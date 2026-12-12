@@ -7,13 +7,13 @@
 //   days says whether it is known at all (null), a lower bound (`partial`,
 //   some of its days unknown) or the whole figure.
 // - A limit's use is split by machine only when that split is right: only the
-//   agents that draw on the window's account count (Hermes, whose account
-//   isn't known, never does), a per-model window counts only that model, a
+//   use that draws on the window's account counts (Hermes's goes by the model
+//   it ran), a per-model window counts only that model, a
 //   window with nothing used isn't split, and a window that can't be placed
 //   in time isn't split at all. The same split is cut by project.
 import type {Provider, Thread, Usage, UsageWindow} from '../ui/model.ts';
 import {addSpend} from './spend.ts';
-import {FOLDER_AGENTS, agentInfo, type Entity, type FolderInfo, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
+import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -93,13 +93,13 @@ export const splitFor = (report: UsageReport, l: Limit): WindowSplit | null => {
 	return report.windows.find(s => s.window.account === ref.account && s.window.label === ref.label && s.window.model === ref.model && Math.abs(s.window.resetsAt - ref.resetsAt) < SAME_WINDOW_MS) ?? null;
 };
 
-// The spend that draws on a window: agents on its account, and for a
+// The spend that draws on a window: use of its account, and for a
 // per-model window only the models it covers. A window's model is one name
 // ('Fable') or a group ('Claude and GPT'), whose names are the words around
 // " and "; a model is kept when its name contains any of them, in any case.
 export const modelWords = (model: string) => model.toLowerCase().split(' and ').map(w => w.trim()).filter(Boolean);
 export const keeps = (ref: WindowRef, s: ModelSpend) => {
-	if (agentInfo(s.agent).account !== ref.account) return false;
+	if (accountOf(s) !== ref.account) return false;
 	if (ref.model === null) return true;
 	const name = s.model.toLowerCase();
 	return modelWords(ref.model).some(w => name.includes(w));
@@ -297,11 +297,11 @@ export const historyOfSource = (report: UsageReport, source: string): string | n
 	const days = report.entities.filter(e => e.source === source && e.historyFrom !== null).map(e => e.historyFrom!);
 	return days.length ? days.sort()[0]! : null;
 };
-// Agents with use in the report that draw on none of the three accounts
-// (Hermes, OpenCode, ...), not counting billed ones: their use is in no limit.
+// Agents with use in the report that draws on none of the three accounts
+// (OpenCode, ...), not counting billed ones: their use is in no limit.
 export const unaccountedAgents = (report: UsageReport): string[] => {
 	const seen = new Set<string>();
-	for (const e of report.entities) for (const day of Object.values(e.daily)) for (const s of day) if (agentInfo(s.agent).account === null && !agentInfo(s.agent).billed) seen.add(s.agent);
+	for (const e of report.entities) for (const day of Object.values(e.daily)) for (const s of day) if (accountOf(s) === null && !agentInfo(s.agent).billed) seen.add(s.agent);
 	return [...seen];
 };
 

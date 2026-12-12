@@ -14,7 +14,7 @@ import {addSpend, sumDays} from './spend.ts';
 import {foldersCommand, folderMismatch, parseFolders, type Cut} from './folders.ts';
 import {AGY_USAGE, agyWindows, parseAgyUsage} from './agy.ts';
 import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from './time.ts';
-import {FOLDER_AGENTS, agentInfo, type Entity, type FolderProblem, type FolderSpend, type ModelSpend, type RelayLimit, type SourceConfig, type SourceProgress, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
+import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderProblem, type FolderSpend, type ModelSpend, type RelayLimit, type SourceConfig, type SourceProgress, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 export type CollectOptions = {
 	reader: Shell; // the machine the read goes through: this one (ssh null), or one reached over ssh
@@ -136,7 +136,7 @@ const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 			entity: entity.id,
 			folder,
 			daily: Object.fromEntries(Object.entries(read.get(0) ?? {}).map(([day, spend]) => [day, spend.filter(adds)])),
-			windows: Object.fromEntries(windows.map(({i, w, cut}) => [i, sumDays(read.get(cut) ?? {}).filter(s => adds(s) && agentInfo(s.agent).account === w.account)])),
+			windows: Object.fromEntries(windows.map(({i, w, cut}) => [i, sumDays(read.get(cut) ?? {}).filter(s => adds(s) && accountOf(s) === w.account)])),
 		}));
 	} catch (e) {
 		folderProblems.push({agents: FOLDER_AGENTS, error: (e as Error).message});

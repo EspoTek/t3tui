@@ -70,11 +70,14 @@ const onPath = process.env.PATH.split(delimiter).map(d => join(d, 'ccusage')).fi
 if (!onPath) throw new Error('npx put no ccusage on the PATH');
 const CCUSAGE = realpathSync(onPath);
 const ccusage = async (args, cut, env) => {
-	const all = [...args, '--json', '--offline', '-z', cut.tz, '--since', cut.since];
+	const all = [...args, '--json', '--no-offline', '-z', cut.tz, '--since', cut.since];
 	const {code, out, err} = await run(process.execPath, [CCUSAGE, ...all], env);
 	if (code !== 0) throw new Error('ccusage ' + all.join(' ') + ' ended with ' + code + ': ' + err.slice(-400));
 	return JSON.parse(out);
 };
+// Where ccusage keeps the price list it fetched: without it, every made-up
+// home would fetch the list again.
+const PRICES = [join(home, '.cache', 'ccusage')];
 const filesUnder = dir => existsSync(dir) ? readdirSync(dir, {recursive: true, withFileTypes: true}).filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).sort() : [];
 // A log's lines, read only as far as they are asked for: some machines hold
 // gigabytes of logs.
@@ -206,7 +209,7 @@ const git = async folder => {
 };
 
 try {
-	await Promise.all([claude(), linked('codex', codexFiles(), [join(home, '.codex', 'config.toml')]), linked('antigravity', agyFiles(), [])]);
+	await Promise.all([claude(), linked('codex', codexFiles(), [join(home, '.codex', 'config.toml'), ...PRICES]), linked('antigravity', agyFiles(), PRICES)]);
 	const spent = new Set(spend.map(s => s.folder));
 	const found = [...folders.values()].filter(f => spent.has(f.index));
 	await each(found, git);

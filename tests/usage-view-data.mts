@@ -11,7 +11,8 @@
 // - mini: records from 2 days ago, so its 7 days are a lower bound, and it is
 //   partway through every window whatever the time of day (a window counted
 //   from the whole hour nearest its start can begin on the next day).
-// - bot-1: Hermes, whose account isn't known, so it counts toward no limit.
+// - bot-1: Hermes, whose GPT use is on the Codex account and whose Claude use
+//   is on the Claude one, and OpenCode, whose account isn't known.
 // - shop and scraper: apps on one server through chad_llm, shop with billed
 //   Anthropic API use (real money).
 // - nas: read fine with no records; oldbox couldn't be read.
@@ -30,7 +31,7 @@
 import type {Thread, Usage} from '../src/ui/model.ts';
 import type {Entity, FolderInfo, FolderProblem, FolderSpend, ModelSpend, RelayLimit, SourceStatus, UsageReport, WindowRef, WindowSplit} from '../src/usage/types.ts';
 import {dayIn, relayLimitsOf, windowRefs} from '../src/usage/model.ts';
-import {FOLDER_AGENTS, agentInfo} from '../src/usage/types.ts';
+import {FOLDER_AGENTS, accountOf} from '../src/usage/types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -118,7 +119,7 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		},
 		{id: 'laptop', label: 'laptop', group: 'Workstations', source: 'laptop', historyFrom: from(200), daily: daily(tz, now, 200, [ms('claude', 'claude-opus-5-5', 50), ms('claude', 'claude-fable-5-2', 5), ms('codex', 'gpt-6.2-sol', 8)])},
 		{id: 'mini', label: 'mini', group: 'Workstations', source: 'mini', historyFrom: from(2), daily: daily(tz, now, 2, [ms('claude', 'claude-sonnet-5-5', 3), ms('antigravity', 'gemini-4-neon', 6)])},
-		{id: 'bot-1', label: 'bot-1', group: 'Bots', source: 'bot-1', historyFrom: from(60), daily: daily(tz, now, 60, [ms('hermes', 'gpt-6.1-sol', 1.5)])},
+		{id: 'bot-1', label: 'bot-1', group: 'Bots', source: 'bot-1', historyFrom: from(60), daily: daily(tz, now, 60, [ms('hermes', 'gpt-6.1-sol', 1), ms('opencode', 'kimi-k3', 0.5)])},
 		{id: 'appserver/shop', label: 'shop', group: 'Apps', source: 'appserver', historyFrom: from(30), daily: daily(tz, now, 30, [ms('claude-cli', 'claude-haiku-5-5', 2), ms('anthropic-api', 'claude-opus-5-5', 1.25)])},
 		{id: 'appserver/scraper', label: 'scraper', group: 'Apps', source: 'appserver', historyFrom: from(30), daily: daily(tz, now, 30, [ms('codex', 'gpt-5.6-luna', 0.5)])},
 		{id: 'nas', label: 'nas', group: 'Other', source: 'nas', historyFrom: null, daily: {}},
@@ -141,7 +142,7 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		desktop: [ms('claude', 'claude-opus-5-5', 300), ms('claude', 'claude-fable-5-2', 100), ms('codex', 'gpt-6.2-sol', 40), ms('antigravity', 'gemini-4-neon', 20), ms('antigravity', 'Claude-Sonnet-4-6', 10), ms('antigravity', 'gemini-hydro-preview', null, 5_000_000)],
 		laptop: [ms('claude', 'claude-opus-5-5', 500), ms('claude', 'claude-fable-5-2', 50), ms('codex', 'gpt-6.2-sol', 80)],
 		mini: [ms('claude', 'claude-sonnet-5-5', 9), ms('antigravity', 'gemini-4-neon', 60), ms('antigravity', 'gpt-oss-120b', 5)],
-		'bot-1': [ms('hermes', 'gpt-6.1-sol', 10)],
+		'bot-1': [ms('hermes', 'gpt-6.1-sol', 10), ms('hermes', 'opus', 21), ms('opencode', 'kimi-k3', 4)],
 		'appserver/shop': [ms('claude-cli', 'claude-haiku-5-5', 20), ms('anthropic-api', 'claude-opus-5-5', 8)],
 		'appserver/scraper': [ms('codex', 'gpt-5.6-luna', 5)],
 	};
@@ -154,7 +155,7 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 	const folders: FolderSpend[] = Object.entries(FOLDERS).flatMap(([id, parts]) => {
 		const lost = (opts.unfoldered?.[id] ?? []).flatMap(p => p.agents);
 		const part = (spend: ModelSpend[], of: number, account: WindowRef['account'] | null) =>
-			spend.filter(s => FOLDER_AGENTS.includes(s.agent) && !lost.includes(s.agent) && (account === null || agentInfo(s.agent).account === account)).map(s => ({...s, usd: s.usd === null ? null : s.usd * of, tokens: s.tokens * of}));
+			spend.filter(s => FOLDER_AGENTS.includes(s.agent) && !lost.includes(s.agent) && (account === null || accountOf(s) === account)).map(s => ({...s, usd: s.usd === null ? null : s.usd * of, tokens: s.tokens * of}));
 		return parts.map(([f, of]) => ({
 			entity: id,
 			folder: f,

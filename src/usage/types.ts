@@ -82,7 +82,7 @@ export type WindowSplit = {
 };
 
 export type SourceStatus =
-	| {name: string; kind: SourceKind; group: string; ok: true; entities: string[]; seconds: number; note: string | null}
+	| {name: string; kind: SourceKind; group: string; ok: true; entities: string[]; seconds: number; note: string | null; folderProblems: FolderProblem[]}
 	| {name: string; kind: SourceKind; group: string; ok: false; error: string; seconds: number};
 
 // An Antigravity limit as `agy -p /usage` gives it, read through the reader,
@@ -96,6 +96,45 @@ export type SourceStatus =
 // the report, not live like T3's.
 export type RelayLimit = {account: 'agy'; label: '7d' | '5h'; model: string; usedPct: number; resetsAt: number | null};
 
+// One folder agents ran in, on one source, and what it is a folder of. Only
+// facts read on the source itself: the view groups folders into projects.
+export type FolderInfo = {
+	path: string | null; // the real working folder, with the home folder as ~; null when no log says it
+	// Claude Code's own name for the folder ('/', '.' and '_' are all '-' in
+	// it), only when that is all that is known of it (path null).
+	logName: string | null;
+	// origin's `owner/repo`, lower-cased, when the folder is (or the session's
+	// log says it was) in a git repo with one; null when there is none or the
+	// folder is gone.
+	remote: string | null;
+	// The repo's name when the folder is a T3 worktree
+	// (~/.t3/worktrees/<repo>/<name>), else the top of its git checkout, else
+	// null: a folder that is in no repo.
+	repo: string | null;
+	// The last part of ~/.t3/scratch/<date>-<words>-<id>: a T3 thread with no project.
+	scratch: string | null;
+};
+
+// Spend by working folder. Claude Code, Codex and Antigravity record the
+// folder of every session; other agents' use is in no FolderSpend. Keyed and
+// cut exactly as the entity's `daily` and the windows' `byEntity` are, so
+// the two can be compared, as the collector does on every read. A chad_llm
+// app has none: the app is its project.
+export type FolderSpend = {
+	entity: string; // Entity.id
+	folder: FolderInfo | null; // null for sessions whose logs name no folder
+	daily: Record<string, ModelSpend[]>; // as Entity.daily
+	// Index in UsageReport.windows -> spend since its countedFrom, by the agent
+	// that draws on the window's account. A window that isn't here had none.
+	windows: Record<number, ModelSpend[]>;
+};
+
+// Agents whose spend on a source couldn't be split by folder though the
+// source's totals read fine, and why: the helper failed there (every agent
+// that records folders), or an agent's folders don't add up to its total.
+// Their use is in the entity's figures and in no FolderSpend.
+export type FolderProblem = {agents: string[]; error: string};
+
 export type UsageReport = {
 	readAt: number; // ms, when the read finished
 	tz: string; // IANA zone the days are cut in
@@ -108,6 +147,7 @@ export type UsageReport = {
 	// agy-limits entry names. Their windows (those with a reset time) are
 	// split like T3's: they are in `windows` too.
 	relayLimits: RelayLimit[];
+	folders: FolderSpend[];
 	// Whether relayLimits holds Antigravity's limits: 'read' it does; 'failed'
 	// the agy-limits entry's read failed (its SourceStatus has the error);
 	// 'not set up' the sources file has no agy-limits entry. relayLimits is
@@ -132,6 +172,9 @@ export const AGENTS: Record<string, {label: string; account: WindowRef['account'
 	'anthropic-api': {label: 'Anthropic API', account: null, billed: true},
 	openrouter: {label: 'OpenRouter', account: null, billed: true},
 };
+// The agents that record the folder of every session, so that their use can be
+// split by project. Any other agent's has no folder.
+export const FOLDER_AGENTS = ['claude', 'codex', 'antigravity'];
 // An agent not in the table above (ccusage knows ~25) has no account and isn't
 // billed; it is shown by its own id.
 export const agentInfo = (agent: string) => AGENTS[agent] ?? {label: agent, account: null, billed: false};

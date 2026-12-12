@@ -7,9 +7,10 @@ import {addSpend} from './spend.ts';
 import type {ModelSpend} from './types.ts';
 
 export const CCUSAGE = 'ccusage@20.1.3';
+export const CCUSAGE_ENV = 'CCUSAGE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1';
 
 // Every agent's daily totals since `since` (YYYYMMDD), days cut in `tz`.
-export const ccusageCommand = (tz: string, since: string): string => `CCUSAGE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 npx -y ${CCUSAGE} daily --json --by-agent --offline -z ${shellQuote(tz)} --since ${since}`;
+export const ccusageCommand = (tz: string, since: string): string => `${CCUSAGE_ENV} npx -y ${CCUSAGE} daily --json --by-agent --offline -z ${shellQuote(tz)} --since ${since}`;
 
 export type CcusageDays = {
 	daily: Record<string, ModelSpend[]>; // day (YYYY-MM-DD) -> spend
@@ -33,6 +34,11 @@ export const parseCcusage = (stdout: string, stderr: string): CcusageDays => {
 	} catch {
 		throw new Error(`ccusage printed no JSON: ${firstLines(stderr, 5) || firstLines(stdout, 3) || 'it printed nothing'}`);
 	}
+	return ccusageDays(raw);
+};
+
+// The same output, already read as JSON.
+export const ccusageDays = (raw: unknown): CcusageDays => {
 	const root = asObject(raw, "ccusage's output");
 	const totals = asObject(root['totals'], "ccusage's totals");
 	// ccusage adds unpricedModels to the totals only when a model had no price.

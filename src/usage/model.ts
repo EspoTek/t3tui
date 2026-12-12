@@ -10,9 +10,10 @@
 //   agents that draw on the window's account count (Hermes, whose account
 //   isn't known, never does), a per-model window counts only that model, a
 //   window with nothing used isn't split, and a window that can't be placed
-//   in time isn't split at all.
-import type {Provider, Usage, UsageWindow} from '../ui/model.ts';
-import {agentInfo, type Entity, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
+//   in time isn't split at all. The same split is cut by project.
+import type {Provider, Thread, Usage, UsageWindow} from '../ui/model.ts';
+import {addSpend} from './spend.ts';
+import {FOLDER_AGENTS, agentInfo, type Entity, type FolderInfo, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -182,7 +183,9 @@ export type Cell =
 	// start partway through the window (its part is at least this), `upper`
 	// while a source couldn't be read (what that source used of the same
 	// account would make every other share smaller, so its part is at most this).
-	| {kind: 'pts'; points: number; usd: number; bound: 'exact' | 'lower' | 'upper'}
+	// `either` for a project while a source couldn't be read: the project may
+	// have been worked on there too, so its part could be bigger or smaller.
+	| {kind: 'pts'; points: number; usd: number; bound: 'exact' | 'lower' | 'upper' | 'either'}
 	// Both at once: its part could be bigger or smaller, so it isn't known.
 	| {kind: 'unknown'; usd: number};
 
@@ -198,6 +201,29 @@ export type Split =
 			unpriced: {entity: Entity; model: string; tokens: number}[]; // kept use with no list price, left out of the split
 			missing: string[]; // sources of spend that couldn't be read, which make every share an upper bound
 	  };
+
+// The part of a split that `usd` of the kept $ is, spent on `es`: a machine or
+// app, or a project on every one it was worked on. `short` when more of it
+// may be in what couldn't be told apart (see Projects.unread); `anywhere` when
+// more of it may be on a source that couldn't be read.
+const shareOf = (report: UsageReport, s: Pick<Extract<Split, {state: 'split'}>, 'split' | 'total' | 'missing'>, es: Entity[], usd: number, short: boolean, anywhere: boolean): Cell => {
+	const readOn = dayIn(report.readAt, report.tz);
+	const recorded = es.filter(e => e.historyFrom !== null && e.historyFrom <= readOn);
+	if (!recorded.length) return {kind: 'nologs'};
+	const partial =
+		short ||
+		recorded.some(e => {
+			const from = s.split.countedFrom[e.source];
+			if (from === undefined) throw new Error(`usage report: the split of ${s.split.window.account} ${s.split.window.label} has no countedFrom for source ${e.source}`);
+			return e.historyFrom! > dayIn(from, report.tz);
+		});
+	// Nothing priced on the limit, but part of the window unknown: not known.
+	if (usd < 0.005 || s.total <= 0) return {kind: partial ? 'nologs' : 'none'};
+	const points = (usd / s.total) * s.split.window.usedPct;
+	if (anywhere && s.missing.length) return {kind: 'pts', points, usd, bound: 'either'};
+	if (partial && s.missing.length) return {kind: 'unknown', usd};
+	return {kind: 'pts', points, usd, bound: partial ? 'lower' : s.missing.length ? 'upper' : 'exact'};
+};
 
 // A limit split by entity, by each one's share of the kept API-equivalent $
 // since countedFrom, times how much of the limit was used.
@@ -219,19 +245,7 @@ export const splitOf = (report: UsageReport, l: Limit): Split => {
 	}
 	const total = [...usd.values()].reduce((a, b) => a + b, 0);
 	const missing = missingSpend(report);
-	const cells = new Map<string, Cell>();
-	for (const e of report.entities) {
-		const from = split.countedFrom[e.source];
-		if (from === undefined) throw new Error(`usage report: the split of ${split.window.account} ${split.window.label} has no countedFrom for source ${e.source}`);
-		const first = dayIn(from, report.tz);
-		const v = usd.get(e.id)!;
-		const partial = e.historyFrom !== null && e.historyFrom > first;
-		if (e.historyFrom === null || e.historyFrom > dayIn(report.readAt, report.tz)) cells.set(e.id, {kind: 'nologs'});
-		else if (v >= 0.005 && total > 0 && partial && missing.length) cells.set(e.id, {kind: 'unknown', usd: v});
-		else if (v >= 0.005 && total > 0) cells.set(e.id, {kind: 'pts', points: (v / total) * split.window.usedPct, usd: v, bound: partial ? 'lower' : missing.length ? 'upper' : 'exact'});
-		// Nothing priced on the limit, but part of the window unknown: not known.
-		else cells.set(e.id, partial ? {kind: 'nologs'} : {kind: 'none'});
-	}
+	const cells = new Map(report.entities.map(e => [e.id, shareOf(report, {split, total, missing}, [e], usd.get(e.id)!, false, false)]));
 	return {state: 'split', split, usedPct: split.window.usedPct, total, cells, unpriced, missing};
 };
 
@@ -289,4 +303,153 @@ export const unaccountedAgents = (report: UsageReport): string[] => {
 	const seen = new Set<string>();
 	for (const e of report.entities) for (const day of Object.values(e.daily)) for (const s of day) if (agentInfo(s.agent).account === null && !agentInfo(s.agent).billed) seen.add(s.agent);
 	return [...seen];
+};
+
+// ---------------------------------------------------------------- projects
+
+// A project's spend on one machine (or, for an app, on its server): an Entity
+// cut down to that project, so that everything above works on it, with its
+// part of each window (by the window's index in UsageReport.windows).
+export type ProjectPart = Entity & {windows: Map<number, ModelSpend[]>};
+export type Project = {
+	key: string;
+	// repo: a git repo, whatever its folders are called and wherever they are.
+	// folder: one folder that is in no repo.
+	// scratch: every T3 thread with no project, each one a member.
+	// thread: one of those.
+	// temp: temporary folders, such as Claude Code's scratchpads.
+	// unknown: Claude Code's use in folders that no log names.
+	// none: use with no folder recorded (Hermes, OpenCode, ...).
+	// unread: use on machines whose folders couldn't be read (FolderProblem).
+	kind: 'repo' | 'folder' | 'scratch' | 'thread' | 'temp' | 'unknown' | 'none' | 'unread';
+	name: string; // a repo's name, a folder's ~ path or a thread's title; '' for the other kinds
+	remote: string | null; // a repo's owner/repo
+	parts: ProjectPart[];
+	members: Project[]; // the threads of 'scratch'
+};
+export type Projects = {
+	list: Project[]; // by the last 7 days' $, biggest first
+	// What every project may be missing: the 'unread' one, null when every
+	// machine's folders were read.
+	unread: Project | null;
+};
+
+const TEMP = /^(\/private)?\/(tmp|var\/tmp|var\/folders)(\/|$)/;
+const last = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+// A scratch folder's thread: its title when t3tui has a thread that works in
+// it, otherwise the words T3 named the folder with.
+const threadName = (scratch: string, threads: Thread[]): string => {
+	const titles = threads.filter(t => t.worktree?.endsWith(`/.t3/scratch/${scratch}`)).map(t => t.title);
+	if (titles.length) return [...new Set(titles)].join(' / ');
+	return (/^\d{4}-\d{2}-\d{2}-(.+)-[0-9a-f]+$/.exec(scratch)?.[1] ?? scratch).replaceAll('-', ' ');
+};
+
+// Every project with any use in the report. Folders are one project when
+// their remote is the same; one with a repo's name but no remote (a deleted
+// worktree, mostly) and an app (named after its repo's folder) join the remote
+// that has a checkout of that name, if exactly one does.
+export const projectsOf = (report: UsageReport, threads: Thread[]): Projects => {
+	// Each remote's names: the repo's own and its checkouts', which can differ.
+	const names = new Map<string, Set<string>>();
+	for (const {folder} of report.folders)
+		if (folder?.remote && !folder.scratch) {
+			const of = names.get(folder.remote) ?? new Set([last(folder.remote)]);
+			if (folder.repo) of.add(folder.repo);
+			names.set(folder.remote, of);
+		}
+	const lower = (s: string) => s.toLowerCase();
+	type Of = Pick<Project, 'key' | 'kind' | 'name' | 'remote'>;
+	const ofRemote = (remote: string): Of => {
+		// GitHub's names keep their case, which the remote here doesn't.
+		const name = [...names.get(remote)!].sort().find(n => lower(n) === last(remote))!;
+		const shared = [...names.keys()].some(r => r !== remote && last(r) === last(remote));
+		return {key: `remote ${remote}`, kind: 'repo', name: shared ? remote : name, remote};
+	};
+	const ofName = (name: string): Of => {
+		const remotes = [...names].filter(([, of]) => [...of].some(n => lower(n) === lower(name)));
+		return remotes.length === 1 ? ofRemote(remotes[0]![0]) : {key: `repo ${lower(name)}`, kind: 'repo', name, remote: null};
+	};
+	const alone = (kind: Project['kind']): Of => ({key: kind, kind, name: '', remote: null});
+	const ofFolder = (f: FolderInfo | null): Of => {
+		if (f === null) return alone('none');
+		if (f.path === null) return alone('unknown');
+		if (f.scratch) return alone('scratch');
+		if (f.remote) return ofRemote(f.remote);
+		if (TEMP.test(f.path)) return alone('temp');
+		return f.repo ? ofName(f.repo) : {key: `folder ${f.path}`, kind: 'folder', name: f.path, remote: null};
+	};
+
+	const projects = new Map<string, Project>();
+	const add = (into: Map<string, Project>, of: Of, e: Entity, daily: Entity['daily'], windows: [number, ModelSpend[]][]): Project => {
+		const p = into.get(of.key) ?? {...of, parts: [], members: []};
+		into.set(of.key, p);
+		// One part per source, named for it: an app's is its server.
+		let part = p.parts.find(x => x.id === e.source);
+		if (!part) p.parts.push((part = {...e, id: e.source, label: e.source, daily: {}, windows: new Map()}));
+		for (const [day, spend] of Object.entries(daily)) for (const s of spend) addSpend((part.daily[day] ??= []), s);
+		for (const [i, spend] of windows) {
+			const sum = part.windows.get(i) ?? [];
+			for (const s of spend) addSpend(sum, s);
+			part.windows.set(i, sum);
+		}
+		return p;
+	};
+	const used = (daily: Entity['daily']) => Object.values(daily).some(spend => spend.length);
+
+	const members = new Map<string, Project>();
+	for (const f of report.folders) {
+		if (!used(f.daily)) continue;
+		const e = entityOf(report, f.entity);
+		const windows = Object.entries(f.windows).map(([i, s]): [number, ModelSpend[]] => [Number(i), s]);
+		add(projects, ofFolder(f.folder), e, f.daily, windows);
+		const scratch = f.folder?.scratch;
+		if (scratch) add(members, {key: `thread ${scratch}`, kind: 'thread', name: threadName(scratch, threads), remote: null}, e, f.daily, windows);
+	}
+	// What no FolderSpend holds: an app's use, agents that record no folder,
+	// and agents whose folders couldn't be read.
+	for (const e of report.entities) {
+		const source = report.sources.find(s => s.name === e.source);
+		if (!source?.ok) throw new Error(`usage report: entity ${e.id} comes from source ${e.source}, which wasn't read`);
+		const unread = source.folderProblems.flatMap(p => p.agents);
+		const rest = (of: Of, keep: (s: ModelSpend) => boolean) => {
+			const daily = Object.fromEntries(Object.entries(e.daily).map(([day, spend]) => [day, spend.filter(keep)]));
+			if (used(daily)) add(projects, of, e, daily, report.windows.map((w, i) => [i, (w.byEntity[e.id] ?? []).filter(keep)]));
+		};
+		if (source.kind === 'chad_llm') rest(ofName(e.label), () => true);
+		else {
+			rest(alone('none'), s => !FOLDER_AGENTS.includes(s.agent));
+			rest(alone('unread'), s => unread.includes(s.agent));
+		}
+	}
+
+	const bySpend = (ps: Iterable<Project>) => {
+		const sums = [...ps].map(p => ({p, week: sumOf(p.parts, lastDays(report, 7))?.usd ?? 0, year: sumOf(p.parts, report.days)?.usd ?? 0}));
+		return sums.sort((a, b) => b.week - a.week || b.year - a.year || a.p.name.localeCompare(b.p.name)).map(x => x.p);
+	};
+	const scratch = projects.get('scratch');
+	if (scratch) scratch.members = bySpend(members.values());
+	return {list: bySpend(projects.values()), unread: projects.get('unread') ?? null};
+};
+
+// Whether a project may have been worked on at a machine that couldn't be
+// read. A scratch thread has one folder, on the machine it was found on.
+const anywhere = (p: Project) => p.kind !== 'thread';
+
+// A project's $ over `days`: a lower bound, too, when a source couldn't be
+// read, or a machine whose folders couldn't be read spent anything then, since
+// some of that may be its.
+export const projectSum = (report: UsageReport, ps: Projects, p: Project, days: string[], keep: (s: ModelSpend) => boolean = isEquivalent): Amount => {
+	const sum = sumOf(p.parts, days, keep);
+	const short = p !== ps.unread && ps.unread !== null && (sumOf(ps.unread.parts, days, keep)?.usd ?? 0) >= 0.005;
+	return sum && {usd: sum.usd, partial: sum.partial || short || (anywhere(p) && missingSpend(report).length > 0)};
+};
+
+// A project's part of a limit's split, in the same points as the machines'.
+export const projectCell = (report: UsageReport, ps: Projects, p: Project, s: Split): Cell => {
+	if (s.state !== 'split') return {kind: s.state};
+	const at = report.windows.indexOf(s.split);
+	const kept = (x: Project) => x.parts.reduce((n, part) => n + (part.windows.get(at) ?? []).reduce((m, v) => m + (v.usd !== null && keeps(s.split.window, v) ? v.usd : 0), 0), 0);
+	const short = p !== ps.unread && ps.unread !== null && kept(ps.unread) >= 0.005;
+	return shareOf(report, s, p.parts, kept(p), short, anywhere(p));
 };

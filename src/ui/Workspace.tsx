@@ -2061,7 +2061,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}
 
 	// The Usage view takes the whole window, thread list and all, for its table.
-	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.usage} kept={usageReport} onRead={setUsageReport} read={collectUsage} pickReader={backend.usageReader} onClose={close} />;
+	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.usage} threads={snap.threads} kept={usageReport} onRead={setUsageReport} read={collectUsage} pickReader={backend.usageReader} onClose={close} />;
 
 	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
 	// The thread list takes the whole height of the window on the left. Beside

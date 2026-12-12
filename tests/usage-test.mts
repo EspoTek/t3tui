@@ -61,12 +61,15 @@ const script = (path: string, text: string) => {
 const SSH_LOG = join(home, 'ssh.log');
 const NPX_LOG = join(home, 'npx.log');
 const UV_LOG = join(home, 'uv.log');
-// Notes its arguments (one line per run, split by \x1f), drops ssh's own
+// Notes its arguments (one line per run, split by \x1f, each cut short so that
+// the line is written in one go however many run at once), drops ssh's own
 // options, and runs what follows the host. A host named unreachable-* can't
 // be reached.
 script(
 	join(bin, 'ssh'),
-	`{ printf '%s\\x1f' "$@"; printf '\\n'; } >> ${shellQuote(SSH_LOG)}
+	`line=
+for a in "$@"; do line+="${'$'}{a:0:200}"$'\\x1f'; done
+printf '%s\\n' "$line" >> ${shellQuote(SSH_LOG)}
 host=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -84,14 +87,18 @@ FAKE_HOST=$host exec bash -c "$*"
 script(join(bin, 'login-shell'), `[ "$1" = -lc ] || { echo "login-shell: wanted -lc, got $1" >&2; exit 2; }\nexec bash -c "$2"\n`);
 const CCUSAGE_JSON = join(import.meta.dirname, 'usage-fixtures', 'ccusage-daily.json');
 // ccusage: the captured sample, after a notice on stderr as npx prints one.
+// The helper that reads the folders fails (usage-folders-test.mts has it at
+// work), which must leave every total as it was.
 script(
 	join(bin, 'npx'),
-	`printf '%s %s %s\\n' "$FAKE_HOST" "telemetry-off=$CCUSAGE_TELEMETRY_DISABLED$DO_NOT_TRACK" "$*" >> ${shellQuote(NPX_LOG)}
+	`args="$*" # cut short in the log: the folder helper is in them, and lines that long from runs at once get mixed
+printf '%s %s %s\\n' "$FAKE_HOST" "telemetry-off=$CCUSAGE_TELEMETRY_DISABLED$DO_NOT_TRACK" "${'$'}{args:0:200}" >> ${shellQuote(NPX_LOG)}
 echo "npm warn exec The following package was not found and will be installed: ccusage@20.1.3" >&2
 case "$FAKE_HOST" in
 	slow*) exec sleep 30 ;;
 	mute*) echo "npm error code ETARGET" >&2; exit 0 ;;
 esac
+case "$*" in *' -c '*) echo "the helper isn't stood in for here" >&2; exit 7 ;; esac
 cat ${shellQuote(CCUSAGE_JSON)}
 `,
 );
@@ -355,7 +362,10 @@ same('read: the entities', report.entities.map(e => [e.id, e.label, e.group, e.s
 same('read: 30 days, today last', [report.days.length, report.days.at(-1)], [30, dateIn(Date.now(), MEL)]);
 same('read: the unpriced models of every source', report.unpricedModels, ['gemini-4-hydrogen-tiered-high']);
 const npx = lines(NPX_LOG);
-same('read: ccusage runs once for the history and once per used window (T3’s and agy’s), per source', npx.length, 2 * (1 + 3));
+same('read: ccusage runs once for the history and once per used window (T3’s and agy’s), and the folder helper once, per source', npx.length, 2 * (1 + 3 + 1));
+const lost = status['here']?.ok ? status['here'].folderProblems : [];
+check('read: a folder helper that fails is said in the source’s status, whose totals stand', lost.length === 1 && lost[0]!.agents.join() === 'claude,codex,antigravity' && lost[0]!.error.endsWith("the helper isn't stood in for here (exit 7)"), JSON.stringify(lost));
+same('read: with no folders from it', report.folders, []);
 check('read: telemetry is off for every ccusage run', npx.every(l => l.includes('telemetry-off=11')), npx.join('\n'));
 check('read: the history is read in the report’s zone from its first day', npx.some(l => l.startsWith('relay ') && l.endsWith(`-z Australia/Melbourne --since ${report.days[0]!.replaceAll('-', '')}`)), npx.join('\n'));
 check('read: the window is read from its whole hour', npx.some(l => l.startsWith('me@laptop ') && l.endsWith('-z Etc/GMT-2 --since 20261212')), npx.join('\n'));
@@ -370,7 +380,7 @@ check('split: each day ccusage gave is added up', near(opus?.usd ?? null, 223.80
 same('split: an unused window has nothing to split', report.windows[1], {window: W_UNUSED, countedFrom: {}, byEntity: {}});
 const last = seen.at(-1)!;
 same('progress: ends with every source done or failed', last.map(p => `${p.name}:${p.state}`), ['here:done', 'laptop:done', 'gone:failed', 'prod-old:failed', 'prod-new:done', 'prod-or:done', 'agy:done']);
-check('progress: says how many runs a source has going at once', seen.some(p => p.some(s => s.name === 'here' && s.detail === 'ccusage, 4 runs at once')), JSON.stringify(seen.map(p => p.find(s => s.name === 'here'))));
+check('progress: says how many runs a source has going at once', seen.some(p => p.some(s => s.name === 'here' && s.detail === 'ccusage, 5 runs at once')), JSON.stringify(seen.map(p => p.find(s => s.name === 'here'))));
 // Each source is one ssh connection however many runs it has, so a jump host
 // in front of several sources isn't sent more connections than its sshd starts.
 // The host each logged ssh went to, by the stand-in's own rules.
@@ -474,7 +484,7 @@ setSources([
 	const r = await collectUsage({reader: LOCAL, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const st = Object.fromEntries(r.sources.map(x => [x.name, x]));
 	same('local reader: its own entry and one through a hop read', [st['self']?.ok, st['laptop']?.ok], [true, true]);
-	check('local reader: its own entry ran here, with no ssh at all', lines(NPX_LOG).filter(l => l.startsWith(' ')).length === 2 && !lines(SSH_LOG).some(l => l.includes('unreachable-self')), lines(NPX_LOG).join('\n'));
+	check('local reader: its own entry ran here, with no ssh at all', lines(NPX_LOG).filter(l => l.startsWith(' ')).length === 3 && !lines(SSH_LOG).some(l => l.includes('unreachable-self')), lines(NPX_LOG).join('\n'));
 	check('local reader: the hop is ssh from here, with nothing in front', lines(SSH_LOG).some(l => l.startsWith('-o\x1fBatchMode=yes\x1f-o\x1fConnectTimeout=10\x1f-J\x1fjump\x1fme@laptop\x1f--\x1f')), lines(SSH_LOG).join('\n'));
 	const g = st['gone'];
 	check('local reader: a source it can’t reach fails, naming it', g?.ok === false && g.error.startsWith("couldn't be reached from this machine: ssh: connect to host unreachable-gone"), JSON.stringify(g));
@@ -490,7 +500,7 @@ setSources([{name: 'slow', host: 'slow-host', group: 'Other', kind: 'ccusage', s
 		() => 'finished',
 		(e: Error) => e.name,
 	);
-	await until(() => lines(NPX_LOG).filter(l => l.startsWith('slow-host ')).length === 2);
+	await until(() => lines(NPX_LOG).filter(l => l.startsWith('slow-host ')).length === 3);
 	stop.abort();
 	same('cancel: the read ends as aborted', await read, 'AbortError');
 	check('cancel: at once, not when ccusage would have finished', performance.now() - started < 20_000, `${performance.now() - started} ms`);

@@ -690,7 +690,7 @@ export const copy = {
 	// machine's part of a limit, in % of the whole limit.
 	usage: {
 		title: 'Usage',
-		tabs: ['Summary', 'Machines', 'Spend', 'Models', 'Sources'],
+		tabs: ['Summary', 'Machines', 'Projects', 'Spend', 'Models', 'Sources'],
 		dollarsLong: 'API-equivalent $ at list prices (subscriptions aren’t billed)',
 		dollarsShort: 'API-equivalent $ at list prices',
 		readOn: (reader: string, time: string) => `read on ${reader} at ${time}`,
@@ -757,6 +757,8 @@ export const copy = {
 			ofUsed: (pct: string) => ` of ${pct}`,
 			noRecordsForWindow: 'no records for this window',
 			noneOf: (pct: string) => `none of the ${pct} used`,
+			// A project's, while a source that may hold some of it couldn't be read.
+			noneRead: 'none on those read',
 			unknownShare: (pct: string) => `its share of the ${pct} isn’t known, with records from partway through and a source missing`,
 			notRead: 'read before this window began, so r reads it again',
 			unusedFive: (names: string[]) => `Nothing to split in ${names.join(', ')}, with nothing used yet`,
@@ -775,6 +777,40 @@ export const copy = {
 			chartSubtitleShort: '  by agent, blank before records',
 			nothing: 'Nothing used in this time.',
 			onlyBilled: (usd: string) => `No API-equivalent use in this time; its ${usd} of billed use is real money, kept apart`,
+		},
+		projects: {
+			title: 'Which projects used each limit',
+			subtitle: '  added up across every machine that was read, each bar its points out of the whole limit',
+			subtitleShort: '  points of each whole limit, across machines',
+			// The rows that aren't a repo or a folder.
+			kinds: {scratch: 'Scratch threads', temp: 'Temporary folders', unknown: 'Folders not known', none: 'No project recorded', unread: 'Folders not read'} as Record<'scratch' | 'temp' | 'unknown' | 'none' | 'unread', string>,
+			homeFolder: '~ (home folder)',
+			// What a project's page says it is, after its name.
+			about: {
+				noRemote: 'a git repo with no remote known',
+				folder: 'a folder in no git repo',
+				thread: 'a T3 thread with no project',
+				scratch: 'T3 threads with no project',
+				temp: 'use in /tmp and the like, Claude Code’s scratchpads included',
+				unknown: 'Claude Code’s use in folders whose logs don’t say which they are',
+				none: (agents: string[]) => `use by ${agents.join(', ')} with no record of the folder it was in`,
+				unread: (agents: string[], on: string[]) => `use by ${agents.join(', ')} on ${on.join(', ')}, where it couldn’t be split by folder`,
+			},
+			quiet: (n: number) => ` · ${plural(n, 'other project')} used nothing in that time`,
+			noneLine: (what: string) => `Under No project recorded is ${what}`,
+			failedLine: (names: string[]) =>
+				`~ ${plural(names.length, 'source')} couldn’t be read (${names.join(', ')}), so what projects used there is left out: each $ is at least what is shown, and each share could be bigger or smaller; Sources has why`,
+			unreadLine: (name: string, agents: string[] | null, error: string) =>
+				`≥ ${agents ? `${agents.join(' and ')} use on ${name}` : `The use on ${name}`} couldn’t be split by project, so it is under Folders not read and any project may have more: ${error}`,
+			unknownShare: '? some of that project’s use can’t be told and a source is missing, so its share could be bigger or smaller',
+			threadsSubtitle: '  a row per thread, each bar its points out of the whole limit',
+			threadsSubtitleShort: '  points of each whole limit, by thread',
+			noThreads: 'No scratch thread used anything in the last 7 days.',
+			quietThreads: (n: number) => `${plural(n, 'other thread')} used nothing in the last 7 days`,
+			machinesTitle: 'Its machines, last 30 days',
+			machinesSubtitle: '  each one’s part of its API-equivalent $',
+			machines: 'Machines ',
+			noMachines: 'No priced use on any machine in the last 30 days.',
 		},
 		spend: {
 			title: (by: 'days' | 'weeks' | 'months', n: number) => `By ${by.slice(0, -1)}, last ${n} ${by}`,
@@ -813,6 +849,7 @@ export const copy = {
 			readAt: (time: string) => `read at ${time}`,
 			read: (seconds: number) => `read in ${seconds.toFixed(1)}s`,
 			failed: 'couldn’t be read',
+			foldersFailed: 'its use isn’t all split by project, as said below',
 			noRecords: 'no records',
 			apps: (n: number) => plural(n, 'app'),
 			limit: 'limit',
@@ -847,6 +884,10 @@ export const copy = {
 			choose: 'choose a machine',
 			open: 'open it',
 			another: 'another machine',
+			chooseProject: 'choose a project',
+			openProject: 'open it',
+			anotherProject: 'another project',
+			backToProjects: 'back',
 			daysOrWeeks: 'days or weeks',
 			back: 'back to the summary',
 			periods: 'days, weeks or months',

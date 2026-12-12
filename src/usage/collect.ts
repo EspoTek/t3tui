@@ -1,7 +1,7 @@
 // Reads a UsageReport through the reader (see types.ts): the reader's host
 // name and sources file, then Antigravity's limits, then every source at
-// once, each with all of its runs at once (its history, and one more run per
-// window that has been used).
+// once, each with all of its runs at once (its history, one more run per
+// window that has been used, and on a ccusage source its spend by folder).
 import {spawn} from 'node:child_process';
 import type {Shell} from '../t3/move.ts';
 import {ccusageCommand, parseCcusage} from './ccusage.ts';
@@ -11,9 +11,10 @@ import {SOURCES_FILE, parseSources} from './sources.ts';
 import {randomBytes} from 'node:crypto';
 import {batchScript, onReader, parseBatch, spawnOnReader, type BatchRun} from './shell.ts';
 import {addSpend, sumDays} from './spend.ts';
+import {foldersCommand, folderMismatch, parseFolders, type Cut} from './folders.ts';
 import {AGY_USAGE, agyWindows, parseAgyUsage} from './agy.ts';
 import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from './time.ts';
-import type {Entity, ModelSpend, RelayLimit, SourceConfig, SourceProgress, SourceStatus, UsageReport, WindowRef, WindowSplit} from './types.ts';
+import {FOLDER_AGENTS, agentInfo, type Entity, type FolderProblem, type FolderSpend, type ModelSpend, type RelayLimit, type SourceConfig, type SourceProgress, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 export type CollectOptions = {
 	reader: Shell; // the machine the read goes through: this one (ssh null), or one reached over ssh
@@ -58,9 +59,10 @@ type SourceResult = {
 	entities: Entity[];
 	splits: Map<number, {countedFrom: number; byEntity: Record<string, ModelSpend[]>}>;
 	unpriced: string[];
+	folders: FolderSpend[];
 };
 
-type Read = Omit<SourceResult, 'status'> & {note: string | null};
+type Read = Omit<SourceResult, 'status'> & {note: string | null; folderProblems: FolderProblem[]};
 
 // Commands run at once on a source over one connection (see batchScript):
 // through its hop, or on the reader itself (hop null). A connection that
@@ -92,28 +94,61 @@ type Context = {
 	progress: (detail: string) => void;
 };
 
-// All of a source's commands, run at once over one connection. A command
-// that fails fails the source, with its error lines.
-const runAll = async (source: SourceConfig, ctx: Context, commands: string[]): Promise<Ran[]> => {
+// All of a source's commands, run at once over one connection.
+const runAll = async (source: SourceConfig, ctx: Context, commands: string[]): Promise<BatchRun[]> => {
 	ctx.progress(`${source.kind}, ${commands.length} ${commands.length === 1 ? 'run' : 'runs at once'}`);
-	return (await runBatch(ctx.opts.reader, ctx.hopOf(source), commands, ctx.opts.signal)).map(succeeded);
+	return runBatch(ctx.opts.reader, ctx.hopOf(source), commands, ctx.opts.signal);
 };
 
 const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> => {
-	const cuts = ctx.used.map(([i, w]) => [i, wholeHourCut(w.start)] as const);
-	const ran = await runAll(source, ctx, [ccusageCommand(ctx.opts.tz, ctx.days[0]!.replaceAll('-', '')), ...cuts.map(([, cut]) => ccusageCommand(cut.zone, cut.since))]);
-	const [history, ...windows] = ran.map(r => parseCcusage(r.stdout, r.stderr));
-	const days = Object.keys(history!.daily).sort();
-	const entity: Entity = {id: source.name, label: source.name, group: source.group, source: source.name, historyFrom: days[0] ?? null, daily: history!.daily};
-	const splits = new Map(cuts.map(([i, cut], k) => [i, {countedFrom: cut.at, byEntity: {[entity.id]: sumDays(windows[k]!.daily)}}]));
-	return {entities: [entity], splits, unpriced: [...new Set([history!, ...windows].flatMap(r => r.unpriced))], note: null};
+	const cuts = ctx.used.map(([i, w]) => ({i, w, cut: wholeHourCut(w.start)}));
+	// Windows that start together (Claude's weekly ones) share a run.
+	const history: Cut = {tz: ctx.opts.tz, since: ctx.days[0]!.replaceAll('-', ''), agents: FOLDER_AGENTS};
+	const reads: Cut[] = [history];
+	const readOf = cuts.map(({w, cut}) => {
+		const agents = FOLDER_AGENTS.filter(a => agentInfo(a).account === w.account);
+		let at = reads.findIndex(r => r.tz === cut.zone && r.since === cut.since);
+		if (at < 0) at = reads.push({tz: cut.zone, since: cut.since, agents: []}) - 1;
+		reads[at]!.agents = [...new Set([...reads[at]!.agents, ...agents])];
+		return at;
+	});
+	const ran = await runAll(source, ctx, [...reads.map(r => ccusageCommand(r.tz, r.since)), foldersCommand(reads)]);
+	const byFolder = ran.pop()!;
+	const totals = ran.map(succeeded).map(r => parseCcusage(r.stdout, r.stderr));
+	const daily = totals[0]!.daily;
+	const entity: Entity = {id: source.name, label: source.name, group: source.group, source: source.name, historyFrom: Object.keys(daily).sort()[0] ?? null, daily};
+	const windows = cuts.map(({i, w, cut}, k) => ({i, w, at: cut.at, cut: readOf[k]!, total: sumDays(totals[readOf[k]!]!.daily)}));
+	const splits = new Map(windows.map(({i, at, total}) => [i, {countedFrom: at, byEntity: {[entity.id]: total}}]));
+
+	// The totals stand whatever becomes of the split by folder: one that
+	// fails, or doesn't add up to them, is said in the source's status.
+	const folderProblems: FolderProblem[] = [];
+	let folders: FolderSpend[] = [];
+	try {
+		const found = parseFolders(succeeded(byFolder).stdout);
+		for (const agent of FOLDER_AGENTS) {
+			const mine = windows.filter(({w}) => agentInfo(agent).account === w.account).map(({w, cut, total}) => ({name: `the ${w.label}${w.model ? ` ${w.model}` : ''} window`, cut, total}));
+			const error = folderMismatch(agent, ctx.days.at(-1)!, daily, mine, found);
+			if (error) folderProblems.push({agents: [agent], error});
+		}
+		const adds = (s: ModelSpend) => !folderProblems.some(p => p.agents.includes(s.agent));
+		folders = found.map(({folder, cuts: read}) => ({
+			entity: entity.id,
+			folder,
+			daily: Object.fromEntries(Object.entries(read.get(0) ?? {}).map(([day, spend]) => [day, spend.filter(adds)])),
+			windows: Object.fromEntries(windows.map(({i, w, cut}) => [i, sumDays(read.get(cut) ?? {}).filter(s => adds(s) && agentInfo(s.agent).account === w.account)])),
+		}));
+	} catch (e) {
+		folderProblems.push({agents: FOLDER_AGENTS, error: (e as Error).message});
+	}
+	return {entities: [entity], splits, unpriced: [...new Set(totals.flatMap(r => r.unpriced))], folders, folderProblems, note: null};
 };
 
 const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> => {
-	const ran = await runAll(source, ctx, [startOfDay(ctx.days[0]!, ctx.opts.tz), ...ctx.used.map(([, w]) => w.start)].map(since => chadLlmCommand(isoWithOffset(since), ctx.opts.tz)));
+	const ran = (await runAll(source, ctx, [startOfDay(ctx.days[0]!, ctx.opts.tz), ...ctx.used.map(([, w]) => w.start)].map(since => chadLlmCommand(isoWithOffset(since), ctx.opts.tz)))).map(succeeded);
 	const [history, ...windows]: ChadLlmUsage[] = ran.map(r => parseChadLlm(r.stdout));
 	const first = history!.firstMinute;
-	if (first === null) return {entities: [], splits: new Map(), unpriced: [], note: 'nothing recorded yet'};
+	if (first === null) return {entities: [], splits: new Map(), unpriced: [], folders: [], folderProblems: [], note: 'nothing recorded yet'};
 	const all = [history!, ...windows].flatMap(u => u.rows);
 	const prices = all.some(r => r.billedUsd === null) ? await ctx.prices() : null;
 	const unpriced = new Set<string>();
@@ -138,7 +173,7 @@ const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 			return [i, {countedFrom: Math.max(w.start, first), byEntity}];
 		}),
 	);
-	return {entities: [...byApp.values()], splits, unpriced: [...unpriced], note: null};
+	return {entities: [...byApp.values()], splits, unpriced: [...unpriced], folders: [], folderProblems: [], note: null};
 };
 
 export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> => {
@@ -181,7 +216,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		const base = {name: agyEntry.name, kind: agyEntry.kind, group: agyEntry.group};
 		try {
 			relayLimits = parseAgyUsage(succeeded((await runBatch(reader, hopOf(agyEntry), [AGY_USAGE], signal))[0]!).stdout);
-			agyStatus = {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null};
+			agyStatus = {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null, folderProblems: []};
 			report({name: agyEntry.name, state: 'done', detail: null});
 		} catch (e) {
 			signal.throwIfAborted();
@@ -208,13 +243,13 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		try {
 			const read = source.kind === 'ccusage' ? await readCcusage(source, ctx) : await readChadLlm(source, ctx);
 			report({name: source.name, state: 'done', detail: read.note});
-			return {status: {...base, ok: true, entities: read.entities.map(e => e.id), seconds: seconds(), note: read.note}, entities: read.entities, splits: read.splits, unpriced: read.unpriced};
+			return {status: {...base, ok: true, entities: read.entities.map(e => e.id), seconds: seconds(), note: read.note, folderProblems: read.folderProblems}, entities: read.entities, splits: read.splits, unpriced: read.unpriced, folders: read.folders};
 		} catch (e) {
 			// Closing the view ends the whole read; any other failure is this source's alone.
 			signal.throwIfAborted();
 			const error = (e as Error).message;
 			report({name: source.name, state: 'failed', detail: error});
-			return {status: {...base, ok: false, error, seconds: seconds()}, entities: [], splits: new Map(), unpriced: []};
+			return {status: {...base, ok: false, error, seconds: seconds()}, entities: [], splits: new Map(), unpriced: [], folders: []};
 		}
 	};
 	const results = await Promise.all(sources.map(readSource));
@@ -240,6 +275,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		sources: all.map(s => (s === agyEntry ? agyStatus! : results[sources.indexOf(s as (typeof sources)[number])]!.status)),
 		unpricedModels: [...new Set(results.flatMap(r => r.unpriced))].sort(),
 		relayLimits,
+		folders: results.flatMap(r => r.folders),
 		agyLimits: agyStatus === null ? 'not set up' : agyStatus.ok ? 'read' : 'failed',
 	};
 };

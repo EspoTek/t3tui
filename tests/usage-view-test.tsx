@@ -15,7 +15,7 @@ import type {UsageReport, WindowRef} from '../src/usage/types.ts';
 import type {KeptUsage} from '../src/ui/UsageView.tsx';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
-import {makeReport, makeUsage} from './usage-view-data.mts';
+import {makeReport, makeThreads, makeUsage} from './usage-view-data.mts';
 
 const dir = mkdtempSync('/tmp/t3tui-usage-view-');
 const settings = join(dir, 'settings.json');
@@ -43,6 +43,7 @@ const DAY = 24 * 3600_000;
 const usage: Usage = makeUsage(now);
 const limits = U.limitsOf(usage);
 const report = makeReport(now, {windows: U.windowRefs(limits)});
+const THREADS = makeThreads();
 const limit = (provider: string, label: string) => {
 	const l = limits.find(x => x.provider === provider && x.window.label === label);
 	if (!l) throw new Error(`no limit ${provider} ${label}`);
@@ -128,6 +129,52 @@ const limit = (provider: string, label: string) => {
 	check('a stretch that runs from before its records is a lower bound', U.sumOf([mini], U.lastDays(report, 7))?.partial === true);
 	same('a year ago nothing is known for any machine', U.sumOf(report.entities, report.days.slice(0, 30)), null);
 	check('a machine with records for all of a stretch is the whole figure', U.sumOf([laptop], U.lastDays(report, 7))?.partial === false);
+	// Projects: the same split, cut the other way.
+	const ps = U.projectsOf(report, THREADS);
+	const named = (p: (typeof ps.list)[number]) => p.name || p.kind;
+	same('the projects, biggest 7 days first', ps.list.map(named), ['Orchard', 'scratch', 'acme/widget', 'unknown', '~/notes', 'temp', 'shop', 'other/widget', 'none', 'scraper']);
+	const project = (name: string) => {
+		const p = ps.list.find(q => named(q) === name);
+		if (!p) throw new Error(`no project ${name}`);
+		return p;
+	};
+	for (const days of [1, 7, 30, 365]) {
+		const total = U.sumOf(report.entities, U.lastDays(report, days))!.usd;
+		const rows = ps.list.reduce((n, p) => n + (U.projectSum(report, ps, p, U.lastDays(report, days))?.usd ?? 0), 0);
+		check(`the projects’ $ over ${days} days add up to the machines’`, Math.abs(total - rows) < 1e-6, `${rows} of ${total}`);
+	}
+	for (const l of [...limits, ...relay].filter(q => q.window.usedPct > 0)) {
+		const s0 = U.splitOf(allRead, l);
+		if (s0.state !== 'split') throw new Error('not split');
+		const points = ps.list.map(p => U.projectCell(allRead, U.projectsOf(allRead, []), p, s0)).reduce((n, k) => n + (k.kind === 'pts' ? k.points : 0), 0);
+		check(`the projects’ points of ${l.accountLabel} ${l.window.label} ${l.window.model ?? ''} add up to what is used`, Math.abs(points - l.window.usedPct) < 1e-6, `${points} of ${l.window.usedPct}`);
+	}
+	const cell = (r: UsageReport, name: string, l: (typeof limits)[number]) => {
+		const of = U.projectsOf(r, THREADS);
+		return U.projectCell(r, of, of.list.find(q => named(q) === name)!, U.splitOf(r, l));
+	};
+	const orchard = cell(report, 'Orchard', limit('claude', 'Weekly · Fable'));
+	same('a per-model window counts only that model for a project too: half of desktop’s $100 and of laptop’s $50', orchard.kind === 'pts' && [orchard.usd, Number(orchard.points.toFixed(2)), orchard.bound], [75, 9, 'either']);
+	const thread = project('scratch').members[0]!;
+	same('a missing source leaves a project’s $ a lower bound, and its share could go either way; a thread lives on one machine, so its $ stand and its share is at most what is shown', [U.projectSum(report, ps, project('Orchard'), U.lastDays(report, 1))?.partial, U.projectSum(report, ps, thread, U.lastDays(report, 1))?.partial, (k => k.kind === 'pts' && k.bound)(U.projectCell(report, ps, thread, U.splitOf(report, limit('claude', '7d'))))], [true, false, 'upper']);
+	same('an unused window isn’t split by project', cell(report, 'Orchard', limit('codex', '7d')).kind, 'unused');
+	same('one whose records start partway is a lower bound with every source read', (k => k.kind === 'pts' && k.bound)(cell(allRead, 'other/widget', limit('claude', '7d'))), 'lower');
+	same('and could be bigger or smaller while one is missing', (k => k.kind === 'pts' && k.bound)(cell(report, 'other/widget', limit('claude', '7d'))), 'either');
+	same('Hermes has no part of any limit', cell(report, 'none', limit('claude', '7d')).kind, 'none');
+	check('an app joins the repo of its name, with its server as the machine', project('shop').remote === 'acme/shop' && project('shop').parts.map(p => p.label).sort().join() === 'appserver,mini', JSON.stringify(project('shop').parts.map(p => p.label)));
+	same('billed use is in no project’s $', U.projectSum(report, ps, project('shop'), U.lastDays(report, 1), U.isBilled)?.usd, 1.25);
+	same('a scratch thread is named by its T3 title when t3tui has it, otherwise by its folder’s words', project('scratch').members.map(m => m.name), ['Garden beds for spring', 'sort the seed tins']);
+
+	// laptop's folders couldn't be read at all, and desktop's Codex doesn't add up.
+	const part = makeReport(now, {windows: U.windowRefs(limits), failed: [], unfoldered: {laptop: [{agents: ['claude', 'codex', 'antigravity'], error: 'no git'}], desktop: [{agents: ['codex'], error: 'off'}]}});
+	const pp = U.projectsOf(part, []);
+	same('use that couldn’t be split by folder is a row of its own', pp.unread?.parts.map(p => [p.label, U.sumOf([p], U.lastDays(part, 1))?.usd]), [['desktop', 4], ['laptop', 63]]);
+	const sum7 = pp.list.reduce((n, p) => n + (U.projectSum(part, pp, p, U.lastDays(part, 7))?.usd ?? 0), 0);
+	check('so the rows still add up', Math.abs(sum7 - U.sumOf(part.entities, U.lastDays(part, 7))!.usd) < 1e-6, String(sum7));
+	const bounds = (name: string) => (k => k.kind === 'pts' && k.bound)(cell(part, name, limit('claude', '7d')));
+	same('every project may have more than it shows, and that row is exact', [bounds('Orchard'), bounds('unread')], ['lower', 'exact']);
+	same('in $ as well', [U.projectSum(part, pp, pp.list.find(p => p.name === 'Orchard')!, U.lastDays(part, 7))?.partial, U.projectSum(part, pp, pp.unread!, U.lastDays(part, 7))?.partial], [true, false]);
+
 	same('groups come in the order of the sources file', U.groupsOf(report).map(g => g.group), ['Workstations', 'Bots', 'Apps', 'Other']);
 }
 
@@ -181,7 +228,7 @@ const start = async (read: Read | null, kept: UsageReport | null = null, pickRea
 	// Keeps the last report as the workspace does.
 	const Host = () => {
 		const [last, setLast] = useState<KeptUsage | null>(kept && {report: kept, reader: STUDIO.label});
-		return <UsageView width={W} height={H} usage={usage} kept={last} onRead={setLast} read={read!} pickReader={pickReader} onClose={() => closed++} />;
+		return <UsageView width={W} height={H} usage={usage} threads={THREADS} kept={last} onRead={setLast} read={read!} pickReader={pickReader} onClose={() => closed++} />;
 	};
 	const MINI: Machine = {id: 'local', environmentId: 'env-mini', name: 'mini', local: true, online: true, connecting: false, listed: true};
 	const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [], threads: [], details: {}, usage, models: {local: []}, modelless: {local: []}, outputs: new Map(), repos: {}};
@@ -375,10 +422,42 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('esc on Machines goes back to the summary', summaryShown(back));
 	same('rather than closing the view', ui.closed(), 0);
 
-	// Tabs: numbers and ←/→.
+	// Projects.
 	await ui.press('3');
+	const projects = await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+	check('3 opens Projects, a row per project with its points and its $ for 7 days', lineWith(projects, 'Orchard', '~9.0', '≥$382') !== '', lineWith(projects, 'Orchard') || projects);
+	check('with the same Used row as the summary', lineWith(projects, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', projects);
+	check('and bars', lineWith(projects, 'Orchard').includes('▕'), lineWith(projects, 'Orchard'));
+	check('two repos of one name show their owners', projects.includes('acme/widget') && projects.includes('other/widget'), projects);
+	check('it says whose use is in no project', projects.includes(copy.usage.projects.noneLine(copy.usage.projects.about.none(['Hermes']))), projects);
+	check('and that a missing source’s use is left out', projects.includes(copy.usage.projects.failedLine(['oldbox']).slice(0, 80)), projects);
+	await ui.press('enter');
+	const first = await ui.screenWhen(x => x.includes(copy.usage.machine.shareTitle));
+	check('enter opens the project', lineWith(first, 'Orchard', 'acme/orchard', '1 of 9') !== '', first);
+	check('with its share of each limit', lineWith(first, 'Claude 7-day Fable', '~9.0 of 18%', '$75') !== '', lineWith(first, 'Claude 7-day Fable'));
+	check('and never says it used none of a limit while a source is missing', !first.includes('none of the'), first);
+	check('its machines, biggest first', first.indexOf(copy.usage.projects.machinesTitle) > 0 && first.indexOf('laptop', first.indexOf(copy.usage.projects.machinesTitle)) < first.indexOf('desktop', first.indexOf(copy.usage.projects.machinesTitle)), first);
+	check('its models, with the unpriced one as tokens only', lineWith(first, 'claude-opus-5-5', 'Claude Code') !== '' && lineWith(first, 'gemini-hydro-preview', 'tokens only') !== '', first);
+	check('and its spend by day', first.includes(copy.usage.machine.byDay(30)), first);
+	await ui.press('tab');
+	check('tab there shows weeks', (await ui.screenWhen(x => x.includes('Spend by week'))).includes('Spend by week'));
+	await ui.press('down');
+	const second = await ui.screenWhen(x => x.includes('2 of 9'));
+	check('↓ goes to the next project, passing over Scratch threads, which opens as a list', lineWith(second, 'acme/widget', '2 of 9') !== '', second);
+	await ui.press('esc');
+	await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+	same('esc goes back to the projects rather than closing the view', ui.closed(), 0);
+	await ui.press('up', 'enter');
+	const scratch = await ui.screenWhen(x => x.includes(copy.usage.projects.threadsSubtitle));
+	check('Scratch threads open as a row per thread, biggest first', scratch.indexOf('Garden beds for spring') > 0 && scratch.indexOf('Garden beds for spring') < scratch.indexOf('sort the seed tins'), scratch);
+	check('each with its points and $', lineWith(scratch, 'Garden beds for spring', '≤3.0', '$81') !== '', lineWith(scratch, 'Garden beds for spring'));
+	await ui.press('esc');
+	await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+
+	// Tabs: numbers and ←/→.
+	await ui.press('4');
 	const spend = await ui.screenWhen(x => x.includes(copy.usage.spend.title('days', 31)) || x.includes('By day, last'));
-	check('3 opens Spend', spend.includes('By day, last'), spend);
+	check('4 opens Spend', spend.includes('By day, last'), spend);
 	await ui.press('tab', 'tab');
 	const monthsShown = await ui.screenWhen(x => x.includes('By month'));
 	// Ten months ago no machine kept records.
@@ -401,7 +480,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('T3’s are live', lineWith(sources, 'Claude 7-day', copy.usage.sources.live) !== '', sources);
 	check('and names a source read with no records', sources.includes(copy.usage.sources.quiet(['nas'])), sources);
 	check('the agy-limits entry is listed as a source that reads the limits, not a machine with history', lineWith(sources, 'Antigravity limits', copy.usage.sources.agyNote) !== '' && !lineWith(sources, 'Antigravity limits').includes(copy.usage.sources.noRecords), lineWith(sources, 'Antigravity limits'));
-	await ui.press('left', 'left', 'left', 'left');
+	await ui.press('left', 'left', 'left', 'left', 'left');
 	const wrapped = await ui.screenWhen(summaryShown);
 	check('← steps back to the summary', summaryShown(wrapped));
 
@@ -422,9 +501,24 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('a failed read of Antigravity’s limits is said, with its error', s.includes(copy.usage.agyFailed('Antigravity limits', 'ssh: connect').slice(0, 60)), s);
 	check('and leaves the shares exact', lineWith(s, 'laptop', '22.5') !== '' && !lineWith(s, 'laptop').includes('≤') && !s.includes(copy.usage.failedLine(['Antigravity limits']).slice(0, 20)), lineWith(s, 'laptop'));
 	check('with no Antigravity columns', !lineWith(s, 'Claude 7-day').includes('Antigravity'), lineWith(s, 'Claude 7-day'));
-	await ui.press('5');
+	await ui.press('6');
 	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
 	check('Sources lists it as failed, with its error', lineWith(src, 'Antigravity limits', copy.usage.sources.failed) !== '' && src.includes('Antigravity limits: ssh: connect to host'), src);
+	ui.stop();
+}
+{
+	// A machine whose folders couldn't be read, with its totals fine.
+	const r = makeReport(now, {windows: U.windowRefs(limits), failed: [], unfoldered: {laptop: [{agents: ['claude', 'codex', 'antigravity'], error: 'git rev-parse in /x ended with 128'}]}});
+	const ui = await start(async () => r, r);
+	const s = await ui.screenWhen(summaryShown);
+	check('a failed split by folder leaves the summary as it was', lineWith(s, 'laptop', '22.5', '$441') !== '', lineWith(s, 'laptop'));
+	await ui.press('3');
+	const p = await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+	check('Projects says whose use isn’t split, and why', p.includes('The use on laptop couldn’t be split by project'), p);
+	check('and gives that use its own row, with the others as lower bounds', lineWith(p, copy.usage.projects.kinds.unread, '22.5', '$441') !== '' && lineWith(p, 'Orchard', '≥').includes('≥$'), p);
+	await ui.press('6');
+	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
+	check('Sources marks it on the machine, with the whole error', lineWith(src, 'laptop', copy.usage.sources.foldersFailed) !== '' && src.replace(/\s+/g, ' ').includes('git rev-parse in /x ended with 128'), src);
 	ui.stop();
 }
 {
@@ -433,7 +527,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	const ui = await start(async () => r, r);
 	const s = await ui.screenWhen(summaryShown);
 	check('with no agy-limits entry the summary says how to set it up', s.includes(copy.usage.agyNotSetUp), s);
-	await ui.press('5');
+	await ui.press('6');
 	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
 	check('and so does Sources', src.includes(copy.usage.agyNotSetUp), src);
 	ui.stop();

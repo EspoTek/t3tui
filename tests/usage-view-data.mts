@@ -19,11 +19,18 @@
 //   Fable; Codex has nothing used. T3 reports no Antigravity limit: agy
 //   reads them (relayLimits), a 7-day one for Gemini, one for Claude and GPT
 //   models, and two 5-hour ones nothing has used, which have no reset time.
+// - Every agent's use that records a folder is split over FOLDERS, so the
+//   projects add up to the machines: orchard on desktop (a checkout and a
+//   deleted worktree) and laptop (a clone under another name), two repos
+//   called widget with different owners, scratch threads, a temporary folder,
+//   one in no repo and one whose logs don't say where it was. The shop app
+//   joins the shop repo, which mini has a checkout of.
 // - Antigravity runs Gemini on desktop and mini, and a Claude model on
 //   desktop and a GPT one on mini, for the Claude and GPT window.
-import type {Usage} from '../src/ui/model.ts';
-import type {Entity, ModelSpend, RelayLimit, SourceStatus, UsageReport, WindowRef, WindowSplit} from '../src/usage/types.ts';
+import type {Thread, Usage} from '../src/ui/model.ts';
+import type {Entity, FolderInfo, FolderProblem, FolderSpend, ModelSpend, RelayLimit, SourceStatus, UsageReport, WindowRef, WindowSplit} from '../src/usage/types.ts';
 import {dayIn, relayLimitsOf, windowRefs} from '../src/usage/model.ts';
+import {FOLDER_AGENTS, agentInfo} from '../src/usage/types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -57,6 +64,31 @@ export const makeRelayLimits = (now: number): RelayLimit[] => [
 
 const ms = (agent: string, model: string, usd: number | null, tokens = 1_000_000): ModelSpend => ({agent, model, usd, tokens});
 
+export const folder = (path: string | null, o: Partial<FolderInfo> = {}): FolderInfo => ({path, logName: null, remote: null, repo: null, scratch: null, ...o});
+export const SCRATCH = ['2026-01-05-plan-the-garden-beds-1a2b3c4d', '2026-01-06-sort-the-seed-tins-99887766'] as const;
+// Where each machine's use was: the part of every one of its agents' spend in each folder.
+const FOLDERS: Record<string, [FolderInfo, number][]> = {
+	desktop: [
+		[folder('~/git/orchard', {remote: 'acme/orchard', repo: 'Orchard'}), 0.25],
+		[folder('~/.t3/worktrees/orchard/t3-0a1b', {repo: 'orchard'}), 0.25],
+		[folder(`~/.t3/scratch/${SCRATCH[0]}`, {scratch: SCRATCH[0]}), 0.25],
+		[folder(`~/.t3/scratch/${SCRATCH[1]}/notes`, {scratch: SCRATCH[1]}), 0.125],
+		[folder('/tmp/tmp.abc123'), 0.125],
+	],
+	laptop: [
+		[folder('~/code/orchard-two', {remote: 'acme/orchard', repo: 'orchard-two'}), 0.5],
+		[folder('~/git/widget', {remote: 'acme/widget', repo: 'widget'}), 0.25],
+		[folder('~/notes'), 0.125],
+		[folder(null, {logName: '-Users-me-old-thing'}), 0.125],
+	],
+	mini: [
+		[folder('~/git/widget', {remote: 'other/widget', repo: 'widget'}), 0.5],
+		[folder('~/git/shop', {remote: 'acme/shop', repo: 'shop'}), 0.5],
+	],
+};
+// A thread t3tui has that works in the first scratch folder.
+export const makeThreads = (): Thread[] => [{id: 't1', title: 'Garden beds for spring', worktree: `/home/me/.t3/scratch/${SCRATCH[0]}`} as Thread];
+
 // The same spend every day from `from` days ago to today.
 const daily = (tz: string, now: number, from: number, spend: ModelSpend[]): Record<string, ModelSpend[]> => {
 	const out: Record<string, ModelSpend[]> = {};
@@ -68,7 +100,8 @@ const daily = (tz: string, now: number, from: number, spend: ModelSpend[]): Reco
 // with the report, as the collector reads them with agy. `failed` are the
 // sources that couldn't be read, and `agy` says whether Antigravity's limits
 // were read (with no agy-limits entry in the sources file they are 'not set up').
-export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[]; failed?: string[]; agy?: UsageReport['agyLimits']} = {}): UsageReport => {
+// `unfoldered` are the machines whose folders couldn't all be read.
+export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[]; failed?: string[]; agy?: UsageReport['agyLimits']; unfoldered?: Record<string, FolderProblem[]>} = {}): UsageReport => {
 	const agy = opts.agy ?? 'read';
 	const tz = opts.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const days: string[] = [];
@@ -91,17 +124,17 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		{id: 'nas', label: 'nas', group: 'Other', source: 'nas', historyFrom: null, daily: {}},
 	];
 	const read: Extract<SourceStatus, {ok: true}>[] = [
-		{name: 'desktop', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['desktop'], seconds: 2.1, note: null},
-		{name: 'laptop', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['laptop'], seconds: 3.4, note: null},
-		{name: 'mini', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['mini'], seconds: 1.2, note: null},
-		{name: 'bot-1', kind: 'ccusage', group: 'Bots', ok: true, entities: ['bot-1'], seconds: 4.0, note: null},
-		{name: 'appserver', kind: 'chad_llm', group: 'Apps', ok: true, entities: ['appserver/shop', 'appserver/scraper'], seconds: 1.8, note: null},
-		{name: 'nas', kind: 'ccusage', group: 'Other', ok: true, entities: ['nas'], seconds: 0.9, note: null},
-		{name: 'oldbox', kind: 'ccusage', group: 'Other', ok: true, entities: [], seconds: 0.5, note: null},
-		{name: 'Antigravity limits', kind: 'agy-limits', group: 'Limits', ok: true, entities: [], seconds: 3.1, note: null},
+		{name: 'desktop', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['desktop'], seconds: 2.1, note: null, folderProblems: []},
+		{name: 'laptop', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['laptop'], seconds: 3.4, note: null, folderProblems: []},
+		{name: 'mini', kind: 'ccusage', group: 'Workstations', ok: true, entities: ['mini'], seconds: 1.2, note: null, folderProblems: []},
+		{name: 'bot-1', kind: 'ccusage', group: 'Bots', ok: true, entities: ['bot-1'], seconds: 4.0, note: null, folderProblems: []},
+		{name: 'appserver', kind: 'chad_llm', group: 'Apps', ok: true, entities: ['appserver/shop', 'appserver/scraper'], seconds: 1.8, note: null, folderProblems: []},
+		{name: 'nas', kind: 'ccusage', group: 'Other', ok: true, entities: ['nas'], seconds: 0.9, note: null, folderProblems: []},
+		{name: 'oldbox', kind: 'ccusage', group: 'Other', ok: true, entities: [], seconds: 0.5, note: null, folderProblems: []},
+		{name: 'Antigravity limits', kind: 'agy-limits', group: 'Limits', ok: true, entities: [], seconds: 3.1, note: null, folderProblems: []},
 	];
 	const failed = [...(opts.failed ?? ['oldbox']), ...(agy === 'failed' ? ['Antigravity limits'] : [])];
-	const sources = read.filter(s => agy !== 'not set up' || s.kind !== 'agy-limits').map((s): SourceStatus => (failed.includes(s.name) ? {name: s.name, kind: s.kind, group: s.group, ok: false, error: `ssh: connect to host ${s.name} port 22: Connection timed out`, seconds: 10} : s));
+	const sources = read.filter(s => agy !== 'not set up' || s.kind !== 'agy-limits').map((s): SourceStatus => (failed.includes(s.name) ? {name: s.name, kind: s.kind, group: s.group, ok: false, error: `ssh: connect to host ${s.name} port 22: Connection timed out`, seconds: 10} : {...s, folderProblems: opts.unfoldered?.[s.name] ?? []}));
 	// Each window's spend by entity, every agent and model in it, as the
 	// collector gives it: the view keeps what draws on the window.
 	const all: Record<string, ModelSpend[]> = {
@@ -118,5 +151,16 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		const hour = Math.round(w.start / HOUR) * HOUR;
 		return {window: w, countedFrom: {desktop: hour, laptop: hour, mini: hour, 'bot-1': hour, nas: hour, appserver: w.start}, byEntity: all};
 	});
-	return {readAt: now, tz, days, entities, windows, sources, unpricedModels: ['gemini-hydro-preview'], relayLimits, agyLimits: agy};
+	const folders: FolderSpend[] = Object.entries(FOLDERS).flatMap(([id, parts]) => {
+		const lost = (opts.unfoldered?.[id] ?? []).flatMap(p => p.agents);
+		const part = (spend: ModelSpend[], of: number, account: WindowRef['account'] | null) =>
+			spend.filter(s => FOLDER_AGENTS.includes(s.agent) && !lost.includes(s.agent) && (account === null || agentInfo(s.agent).account === account)).map(s => ({...s, usd: s.usd === null ? null : s.usd * of, tokens: s.tokens * of}));
+		return parts.map(([f, of]) => ({
+			entity: id,
+			folder: f,
+			daily: Object.fromEntries(Object.entries(entities.find(e => e.id === id)!.daily).map(([day, spend]) => [day, part(spend, of, null)])),
+			windows: Object.fromEntries(windows.map((w, i) => [i, part(w.byEntity[id]!, of, w.window.account)])),
+		}));
+	});
+	return {readAt: now, tz, days, entities, windows, folders, sources, unpricedModels: ['gemini-hydro-preview'], relayLimits, agyLimits: agy};
 };

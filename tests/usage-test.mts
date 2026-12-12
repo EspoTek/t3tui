@@ -1,12 +1,13 @@
-// The Usage view's data (src/usage): quoting a command through the two ssh
-// layers (this machine to the relay, the relay to a source), the whole-hour
+// The Usage view's data (src/usage): quoting a command through every shell
+// on the way (this machine to the reader, the reader to a source), the whole-hour
 // zone a window is cut in for ccusage, ccusage's output (a real sample,
 // trimmed), chad_llm's output and its pricing (made-up rows and prices), the
 // sources file, and whole reads with stand-ins for ssh, the login shell,
 // npx (ccusage) and uv (chad_llm): sources that work, one that can't be
 // reached, one whose reader isn't deployed and one that has recorded nothing,
-// which must all end up in the report, and a read that is cancelled.
-// Antigravity's limits, read with agy through the relay on the machine the
+// which must all end up in the report, and a read that is cancelled; a reader
+// that is this machine and one reached over ssh, each running its own entry
+// without a hop. Antigravity's limits, read with agy through the reader on the machine the
 // sources file's agy-limits entry names: its output (a real sample), their
 // windows split like T3's, agy failing without sinking the report, no entry
 // (not set up), and two entries (an error).
@@ -20,7 +21,7 @@ import {parseCcusage} from '../src/usage/ccusage.ts';
 import {parseChadLlm, rowSpend} from '../src/usage/chadllm.ts';
 import {collectUsage} from '../src/usage/collect.ts';
 import {tokenCost} from '../src/usage/pricing.ts';
-import {shellQuote, sshArgsVia} from '../src/usage/shell.ts';
+import {onReader, shellQuote, spawnOnReader} from '../src/usage/shell.ts';
 import {parseSources} from '../src/usage/sources.ts';
 import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from '../src/usage/time.ts';
 import type {SourceProgress, WindowRef} from '../src/usage/types.ts';
@@ -44,7 +45,7 @@ const near = (a: number | null, b: number) => a !== null && Math.abs(a - b) < 1e
 
 // ---- stand-ins for ssh, the login shell, npx, uv and agy ----------------------
 
-// A scratch home folder, which is the relay's and every source's: the
+// A scratch home folder, which is the reader's and every source's: the
 // stand-in ssh runs each command here, with bash, as sshd hands it to the
 // user's shell.
 const home = mkdtempSync(join(tmpdir(), 't3tui-usage-'));
@@ -119,6 +120,8 @@ cat ${shellQuote(AGY_JSON)}
 `,
 );
 const agyMode = (mode: 'signed-in' | 'signed-out') => writeFileSync(join(home, 'agy-mode'), mode);
+// hostname -s: the stand-in ssh's host, or this machine's.
+script(join(bin, 'hostname'), `[ "$1" = -s ] || { echo "hostname: wanted -s, got $1" >&2; exit 2; }\necho "${'$'}{FAKE_HOST:-this-box}"\n`);
 process.env['PATH'] = `${bin}:${process.env['PATH']}`;
 process.env['HOME'] = home;
 process.env['SHELL'] = join(bin, 'login-shell');
@@ -130,10 +133,11 @@ const lines = (file: string) => {
 	}
 };
 
-// Runs `ssh <args>` (the stand-in) and resolves to what it printed.
-const ssh = (args: string[]) =>
+// Runs what this machine spawns to have a reader run a command line, and
+// resolves to what it printed.
+const run = (c: {program: string; args: string[]}) =>
 	new Promise<{code: number | null; out: string; err: string}>(resolve => {
-		const child = spawn('ssh', args, {stdio: ['ignore', 'pipe', 'pipe']});
+		const child = spawn(c.program, c.args, {stdio: ['ignore', 'pipe', 'pipe']});
 		let out = '';
 		let err = '';
 		child.stdout.setEncoding('utf8').on('data', (d: string) => (out += d));
@@ -147,24 +151,26 @@ same('quote: a plain word', shellQuote('abc'), `'abc'`);
 same('quote: an empty word', shellQuote(''), `''`);
 same('quote: a single quote inside', shellQuote(`it's`), `'it'\\''s'`);
 
-// What the command prints must come back as it was written, through this
-// machine's ssh, the relay's shell, the relay's ssh, the source's shell and
-// its login shell.
+// What the command prints must come back as it was written, through every
+// shell on the way: this machine's sh (a reader that is this machine) or ssh
+// (one that isn't), the reader's ssh to the source, and the source's login
+// shell.
 const tricky = `printf '%s|' "it's" '$HOME "q"' 'a  b' '\\n' ~`;
 const want = `it's|$HOME "q"|a  b|\\n|${home}|`;
-{
-	const r = await ssh(sshArgsVia('relay', [], tricky));
-	same('two layers: on the relay itself, the command runs as written', r.out, want);
-}
-rmSync(SSH_LOG, {force: true});
-{
-	const hop = ['-o', 'UserKnownHostsFile=~/.config/t3tui/usage known_hosts', '-J', 'jump', '-p', '2226', 'me@127.0.0.1'];
-	const r = await ssh(sshArgsVia('relay', hop, tricky));
-	same('two layers: through the relay to a source, the command runs as written', r.out, want);
+const hop = ['-o', 'UserKnownHostsFile=~/.config/t3tui/usage known_hosts', '-J', 'jump', '-p', '2226', 'me@127.0.0.1'];
+const LOCAL = {label: 'this machine', ssh: null};
+const REMOTE = {label: 'relay', ssh: 'relay'};
+for (const [reader, where] of [[LOCAL, 'here'], [REMOTE, 'over ssh']] as const) {
+	rmSync(SSH_LOG, {force: true});
+	same(`quoting: a reader ${where}, its own entry, runs the command as written`, (await run(spawnOnReader(reader, onReader(null, tricky)))).out, want);
+	same(`quoting: a reader ${where}, its own entry, needs no ssh but the reader's`, lines(SSH_LOG).length, reader.ssh ? 1 : 0);
+	rmSync(SSH_LOG, {force: true});
+	same(`quoting: a reader ${where}, through a hop, runs the command as written`, (await run(spawnOnReader(reader, onReader(hop, tricky)))).out, want);
 	const runs = lines(SSH_LOG).map(l => l.split('\x1f').slice(0, -1));
-	same('two layers: the relay is reached with BatchMode and a timeout', runs[0]?.slice(0, 6), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'relay', '--']);
-	same('two layers: the relay runs ssh with the source’s arguments intact (spaces and ~ kept for ssh)', runs[1]?.slice(0, 12), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...hop, '--']);
-	same('two layers: the source gets a login shell', runs[1]?.[12]?.startsWith(`exec "$SHELL" -lc '`), true);
+	if (reader.ssh) same('quoting: a reader over ssh is reached with BatchMode and a timeout', runs[0]?.slice(0, 6), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', 'relay', '--']);
+	const toSource = runs.at(-1);
+	same(`quoting: a reader ${where} runs ssh with the source’s arguments intact (spaces and ~ kept for ssh)`, toSource?.slice(0, 12), ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...hop, '--']);
+	same(`quoting: a reader ${where}, the source gets a login shell`, toSource?.[12]?.startsWith(`exec "$SHELL" -lc '`), true);
 }
 
 // ---- time ------------------------------------------------------------------------
@@ -286,16 +292,19 @@ throws('agy: another command answered', () => parseAgyUsage(broken(o => (o.comma
 
 // ---- the sources file ------------------------------------------------------------------
 
-const W = 'relay:~/.config/t3tui/usage-sources.json';
-same('sources: one of each kind', parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ccusage", "ssh": []}, {"name": "b", "group": "P", "kind": "chad_llm", "ssh": ["-p", "2222", "b"]}]}', W), [
-	{name: 'a', group: 'G', kind: 'ccusage', ssh: []},
-	{name: 'b', group: 'P', kind: 'chad_llm', ssh: ['-p', '2222', 'b']},
+const W = 'reader:~/.config/t3tui/usage-sources.json';
+same('sources: one of each kind', parseSources('{"sources": [{"name": "a", "host": "Box-A", "group": "G", "kind": "ccusage", "ssh": ["a"]}, {"name": "b", "host": "b", "group": "P", "kind": "chad_llm", "ssh": ["-p", "2222", "b"]}, {"name": "c", "host": "c", "group": "L", "kind": "agy-limits", "ssh": ["c"]}]}', W), [
+	{name: 'a', host: 'Box-A', group: 'G', kind: 'ccusage', ssh: ['a']},
+	{name: 'b', host: 'b', group: 'P', kind: 'chad_llm', ssh: ['-p', '2222', 'b']},
+	{name: 'c', host: 'c', group: 'L', kind: 'agy-limits', ssh: ['c']},
 ]);
+throws('sources: an entry without its host', () => parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ccusage", "ssh": ["a"]}]}', W), 'source 1 (a) has no "host"');
+throws('sources: an empty ssh', () => parseSources('{"sources": [{"name": "a", "host": "a", "group": "G", "kind": "ccusage", "ssh": []}]}', W), 'needs "ssh" as a list of non-empty strings');
 throws('sources: not JSON', () => parseSources('{"sources": [', W), `${W} isn't valid JSON`);
-throws('sources: a kind it doesn’t know', () => parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ledger", "ssh": []}]}', W), 'kind "ledger"');
+throws('sources: a kind it doesn’t know', () => parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ledger", "ssh": ["a"]}]}', W), 'kind "ledger"');
 throws('sources: ssh as a string', () => parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ccusage", "ssh": "a"}]}', W), 'needs "ssh" as a list');
-throws('sources: a group missing', () => parseSources('{"sources": [{"name": "a", "kind": "ccusage", "ssh": []}]}', W), 'has no "group"');
-throws('sources: one name twice', () => parseSources('{"sources": [{"name": "a", "group": "G", "kind": "ccusage", "ssh": []}, {"name": "a", "group": "G", "kind": "ccusage", "ssh": ["x"]}]}', W), 'more than one source a');
+throws('sources: a group missing', () => parseSources('{"sources": [{"name": "a", "host": "a", "kind": "ccusage", "ssh": ["a"]}]}', W), 'has no "group"');
+throws('sources: one name twice', () => parseSources('{"sources": [{"name": "a", "host": "a", "group": "G", "kind": "ccusage", "ssh": ["a"]}, {"name": "a", "host": "x", "group": "G", "kind": "ccusage", "ssh": ["x"]}]}', W), 'more than one source a');
 throws('sources: none', () => parseSources('{"sources": []}', W), 'lists no sources');
 
 // ---- whole reads ------------------------------------------------------------------------
@@ -306,20 +315,21 @@ const W_CLAUDE = window({});
 const W_UNUSED = window({account: 'codex', label: '5h', start: at('2026-12-12T20:00+11:00'), resetsAt: at('2026-12-13T01:00+11:00'), usedPct: 0});
 
 setSources([
-	{name: 'here', group: 'Workstations', kind: 'ccusage', ssh: []},
-	{name: 'laptop', group: 'Workstations', kind: 'ccusage', ssh: ['-o', 'UserKnownHostsFile=~/.config/t3tui/usage_known_hosts', '-J', 'jump', '-p', '2226', 'me@laptop']},
-	{name: 'gone', group: 'Other', kind: 'ccusage', ssh: ['unreachable-gone']},
-	{name: 'prod-old', group: 'Prod', kind: 'chad_llm', ssh: ['prod-old']},
-	{name: 'prod-new', group: 'Prod', kind: 'chad_llm', ssh: ['prod-new']},
-	{name: 'prod-or', group: 'Prod', kind: 'chad_llm', ssh: ['prod-or']},
-	{name: 'agy', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'agy-box']},
+	// The reader's own entry, its host in other case: its ssh can't be used.
+	{name: 'here', host: 'RELAY', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']},
+	{name: 'laptop', host: 'laptop', group: 'Workstations', kind: 'ccusage', ssh: ['-o', 'UserKnownHostsFile=~/.config/t3tui/usage_known_hosts', '-J', 'jump', '-p', '2226', 'me@laptop']},
+	{name: 'gone', host: 'gone', group: 'Other', kind: 'ccusage', ssh: ['unreachable-gone']},
+	{name: 'prod-old', host: 'prod-old', group: 'Prod', kind: 'chad_llm', ssh: ['prod-old']},
+	{name: 'prod-new', host: 'prod-new', group: 'Prod', kind: 'chad_llm', ssh: ['prod-new']},
+	{name: 'prod-or', host: 'prod-or', group: 'Prod', kind: 'chad_llm', ssh: ['prod-or']},
+	{name: 'agy', host: 'agy-box', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'agy-box']},
 ]);
 rmSync(NPX_LOG, {force: true});
 rmSync(UV_LOG, {force: true});
 const seen: SourceProgress[][] = [];
 rmSync(SSH_LOG, {force: true}); // count only the read's own connections
 agyMode('signed-in');
-const report = await collectUsage({relay: 'relay', windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: p => seen.push(p), signal: new AbortController().signal});
+const report = await collectUsage({reader: REMOTE, windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: p => seen.push(p), signal: new AbortController().signal});
 const status = Object.fromEntries(report.sources.map(s => [s.name, s]));
 same('read: every source is in the report, in the file’s order', report.sources.map(s => s.name), ['here', 'laptop', 'gone', 'prod-old', 'prod-new', 'prod-or', 'agy']);
 same('agy read: its status is its entry’s', status['agy'], {...status['agy'], name: 'agy', kind: 'agy-limits', group: 'Limits', ok: true, entities: [], note: null});
@@ -330,9 +340,10 @@ same('agy read: its started windows follow T3’s in the splits', report.windows
 same('agy read: its 7d window is cut at the whole hour nearest its start', report.windows[2]!.countedFrom, {here: at('2026-12-06T03:00Z'), laptop: at('2026-12-06T03:00Z'), 'prod-or': at('2026-12-12T09:53Z')});
 check('agy read: and ccusage reads it from midnight in that hour’s zone', lines(NPX_LOG).some(l => l.startsWith('relay ') && l.endsWith('-z Etc/GMT+3 --since 20261206')), lines(NPX_LOG).join('\n'));
 same('agy read: its window is split by entity', Object.keys(report.windows[2]!.byEntity), ['here', 'laptop', 'prod-or/vidya']);
-same('read: the relay itself and a source through it read', [status['here']?.ok, status['laptop']?.ok], [true, true]);
+same('read: the reader’s own entry and a source through it read', [status['here']?.ok, status['laptop']?.ok], [true, true]);
+check('read: the reader’s own entry ran on the reader, its host matched without case, its ssh unused', lines(NPX_LOG).some(l => l.startsWith('relay ')) && !lines(SSH_LOG).some(l => l.includes('unreachable-self')), lines(SSH_LOG).join('\n'));
 const gone = status['gone'];
-check('read: a source that can’t be reached fails with ssh’s words', gone?.ok === false && gone.error.includes('Operation timed out') && gone.error.includes('exit 255'), JSON.stringify(gone));
+check('read: a source that can’t be reached fails with ssh’s words, saying which machine tried', gone?.ok === false && gone.error.startsWith("couldn't be reached from relay: ssh: connect to host unreachable-gone") && gone.error.includes('exit 255'), JSON.stringify(gone));
 const old = status['prod-old'];
 check('read: a reader that isn’t deployed fails with Python’s last line', old?.ok === false && old.error.includes(`ModuleNotFoundError: No module named 'chad_llm.usage'`), JSON.stringify(old));
 same('read: nothing recorded is a source that worked, with no entities and a note', status['prod-new'], {...status['prod-new'], ok: true, entities: [], note: 'nothing recorded yet'});
@@ -374,9 +385,9 @@ const hostOf = (args: string[]) => {
 };
 const hosts = lines(SSH_LOG).map(l => hostOf(l.split('\x1f').slice(0, -1)));
 const perHost = (h: string) => hosts.filter(x => x === h).length;
-same('read: the relay gets one connection for its file, one for agy and one per source', perHost('relay'), 1 + 1 + 6);
+same('read: the reader gets one connection for its file, one for agy and one per source', perHost('relay'), 1 + 1 + 6);
 same('read: agy’s machine gets one connection', perHost('agy-box'), 1);
-same('read: a source through the relay gets one connection, whatever its runs', perHost('me@laptop'), 1);
+same('read: a source through the reader gets one connection, whatever its runs', perHost('me@laptop'), 1);
 same('progress: starts with agy reading and every source waiting for its windows', seen[0]?.map(p => p.state), ['waiting', 'waiting', 'waiting', 'waiting', 'waiting', 'waiting', 'reading']);
 
 // agy signed out on the entry's machine (as on a Mac, whose keychain an ssh
@@ -384,11 +395,11 @@ same('progress: starts with agy reading and every source waiting for its windows
 // rest of the report is as before.
 agyMode('signed-out');
 setSources([
-	{name: 'here', group: 'Workstations', kind: 'ccusage', ssh: []},
-	{name: 'agy-mac', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'mac-box']},
+	{name: 'here', host: 'relay', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']},
+	{name: 'agy-mac', host: 'mac-box', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'mac-box']},
 ]);
 {
-	const r = await collectUsage({relay: 'relay', windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const agy = r.sources.find(s => s.name === 'agy-mac');
 	check('agy fails: a failed status with agy’s words', agy?.ok === false && agy.kind === 'agy-limits' && agy.error.includes('authentication required') && agy.error.includes('exit 1'), JSON.stringify(agy));
 	check('agy fails: it ran on the entry’s machine', lines(AGY_LOG).at(-1)?.startsWith('mac-box ') === true, lines(AGY_LOG).join('\n'));
@@ -400,62 +411,82 @@ setSources([
 }
 // An agy-limits entry its machine can't be reached for.
 setSources([
-	{name: 'here', group: 'Workstations', kind: 'ccusage', ssh: []},
-	{name: 'agy-gone', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'unreachable-agy']},
+	{name: 'here', host: 'relay', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']},
+	{name: 'agy-gone', host: 'agy-gone', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'unreachable-agy']},
 ]);
 {
-	const r = await collectUsage({relay: 'relay', windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const agy = r.sources.find(s => s.name === 'agy-gone');
 	check('agy unreachable: a failed status with ssh’s words', agy?.ok === false && agy.error.includes('Operation timed out'), JSON.stringify(agy));
 	same('agy unreachable: the rest reads', [r.agyLimits, r.sources.find(s => s.name === 'here')?.ok], ['failed', true]);
 }
 // No agy-limits entry: nothing read, and the report says it isn't set up.
 agyMode('signed-in');
-setSources([{name: 'here', group: 'Workstations', kind: 'ccusage', ssh: []}]);
+setSources([{name: 'here', host: 'relay', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']}]);
 {
 	const before = lines(AGY_LOG).length;
-	const r = await collectUsage({relay: 'relay', windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	same('agy not set up: the report says so', r.agyLimits, 'not set up');
 	same('agy not set up: no limits, no agy windows, no status', [r.relayLimits, r.windows.length, r.sources.map(s => s.name)], [[], 1, ['here']]);
 	same('agy not set up: agy isn’t run', lines(AGY_LOG).length, before);
 }
 // Two agy-limits entries: the file is wrong, naming both.
-throws('sources: two agy-limits entries', () => parseSources('{"sources": [{"name": "agy-a", "group": "L", "kind": "agy-limits", "ssh": []}, {"name": "agy-b", "group": "L", "kind": "agy-limits", "ssh": ["b"]}]}', W), 'more than one agy-limits entry (agy-a, agy-b)');
+throws('sources: two agy-limits entries', () => parseSources('{"sources": [{"name": "agy-a", "host": "a", "group": "L", "kind": "agy-limits", "ssh": ["a"]}, {"name": "agy-b", "host": "b", "group": "L", "kind": "agy-limits", "ssh": ["b"]}]}', W), 'more than one agy-limits entry (agy-a, agy-b)');
 setSources([
-	{name: 'agy-a', group: 'Limits', kind: 'agy-limits', ssh: []},
-	{name: 'agy-b', group: 'Limits', kind: 'agy-limits', ssh: ['agy-box']},
+	{name: 'agy-a', host: 'relay', group: 'Limits', kind: 'agy-limits', ssh: ['relay']},
+	{name: 'agy-b', host: 'agy-box', group: 'Limits', kind: 'agy-limits', ssh: ['agy-box']},
 ]);
 await (async () => {
 	try {
-		await collectUsage({relay: 'relay', windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
+		await collectUsage({reader: REMOTE, windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
 		check('agy twice: the read is refused', false, 'did not throw');
 	} catch (e) {
 		check('agy twice: the read is refused, naming both', (e as Error).message.includes('agy-a, agy-b'), (e as Error).message);
 	}
 })();
 
-// The relay itself, or its file, is a read that can't be made at all.
-const rejects = async (name: string, relay: string, says: string) => {
+// The reader itself, or its file, is a read that can't be made at all.
+const rejects = async (name: string, host: string, says: string) => {
 	try {
-		await collectUsage({relay, windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
+		await collectUsage({reader: {label: host, ssh: host}, windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
 		check(name, false, 'did not throw');
 	} catch (e) {
 		check(name, (e as Error).message.includes(says), (e as Error).message);
 	}
 };
-await rejects('relay: one that can’t be reached is an error', 'unreachable-relay', `Couldn't read unreachable-relay:~/.config/t3tui/usage-sources.json: ssh: connect to host unreachable-relay port 22: Operation timed out`);
+await rejects('reader: one that can’t be reached is an error', 'unreachable-relay', `Couldn't read unreachable-relay:~/.config/t3tui/usage-sources.json: ssh: connect to host unreachable-relay port 22: Operation timed out`);
 writeFileSync(join(home, '.config', 't3tui', 'usage-sources.json'), '{"sources": [{"name": "a"}]}');
-await rejects('relay: a bad sources file is an error saying what is wrong', 'relay', 'source 1 (a) has no "kind"');
+await rejects('reader: a bad sources file is an error saying what is wrong', 'relay', 'source 1 (a) has no "kind"');
 rmSync(join(home, '.config', 't3tui', 'usage-sources.json'));
-await rejects('relay: no sources file is an error', 'relay', 'No such file');
+await rejects('reader: no sources file is an error', 'relay', 'No such file');
 
 // Closing the view cancels the read and kills what it started.
-setSources([{name: 'slow', group: 'Other', kind: 'ccusage', ssh: ['slow-host']}]);
+// A reader that is this machine: everything runs here, its own entry
+// (this-box, in other case) without ssh, the rest through their hops.
+setSources([
+	{name: 'self', host: 'This-Box', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']},
+	{name: 'laptop', host: 'laptop', group: 'Workstations', kind: 'ccusage', ssh: ['-J', 'jump', 'me@laptop']},
+	{name: 'gone', host: 'gone', group: 'Other', kind: 'ccusage', ssh: ['unreachable-gone']},
+]);
+{
+	rmSync(SSH_LOG, {force: true});
+	rmSync(NPX_LOG, {force: true});
+	const r = await collectUsage({reader: LOCAL, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const st = Object.fromEntries(r.sources.map(x => [x.name, x]));
+	same('local reader: its own entry and one through a hop read', [st['self']?.ok, st['laptop']?.ok], [true, true]);
+	check('local reader: its own entry ran here, with no ssh at all', lines(NPX_LOG).filter(l => l.startsWith(' ')).length === 2 && !lines(SSH_LOG).some(l => l.includes('unreachable-self')), lines(NPX_LOG).join('\n'));
+	check('local reader: the hop is ssh from here, with nothing in front', lines(SSH_LOG).some(l => l.startsWith('-o\x1fBatchMode=yes\x1f-o\x1fConnectTimeout=10\x1f-J\x1fjump\x1fme@laptop\x1f--\x1f')), lines(SSH_LOG).join('\n'));
+	const g = st['gone'];
+	check('local reader: a source it can’t reach fails, naming it', g?.ok === false && g.error.startsWith("couldn't be reached from this machine: ssh: connect to host unreachable-gone"), JSON.stringify(g));
+	same('local reader: its window split', Object.keys(r.windows[0]!.byEntity), ['self', 'laptop']);
+}
+
+setSources([{name: 'slow', host: 'slow-host', group: 'Other', kind: 'ccusage', ssh: ['slow-host']}]);
 {
 	const stop = new AbortController();
 	let latest: SourceProgress[] = [];
 	const started = performance.now();
-	const read = collectUsage({relay: 'relay', windows: [W_CLAUDE], tz: MEL, days: 7, onProgress: p => (latest = p), signal: stop.signal}).then(
+	const read = collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 7, onProgress: p => (latest = p), signal: stop.signal}).then(
 		() => 'finished',
 		(e: Error) => e.name,
 	);

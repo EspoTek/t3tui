@@ -1,21 +1,22 @@
-// Reads a UsageReport through the relay (see types.ts): the sources file from
-// the relay, then every source at once, each with all of its runs at once
-// (its history, and one more run per window that has been used).
+// Reads a UsageReport through the reader (see types.ts): the reader's host
+// name and sources file, then Antigravity's limits, then every source at
+// once, each with all of its runs at once (its history, and one more run per
+// window that has been used).
 import {spawn} from 'node:child_process';
-import {SSH_OPTIONS} from '../t3/ssh.ts';
+import type {Shell} from '../t3/move.ts';
 import {ccusageCommand, parseCcusage} from './ccusage.ts';
 import {chadLlmCommand, parseChadLlm, rowSpend, type ChadLlmUsage} from './chadllm.ts';
 import {fetchPrices, type PriceList} from './pricing.ts';
 import {SOURCES_FILE, parseSources} from './sources.ts';
 import {randomBytes} from 'node:crypto';
-import {batchScript, parseBatch, sshArgsVia} from './shell.ts';
+import {batchScript, onReader, parseBatch, spawnOnReader, type BatchRun} from './shell.ts';
 import {addSpend, sumDays} from './spend.ts';
 import {AGY_USAGE, agyWindows, parseAgyUsage} from './agy.ts';
 import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from './time.ts';
 import type {Entity, ModelSpend, RelayLimit, SourceConfig, SourceProgress, SourceStatus, UsageReport, WindowRef, WindowSplit} from './types.ts';
 
 export type CollectOptions = {
-	relay: string; // ssh host of the relay, from settings.json's usageRelay
+	reader: Shell; // the machine the read goes through: this one (ssh null), or one reached over ssh
 	windows: WindowRef[]; // the windows to split, from T3's live usage
 	tz: string; // IANA zone to cut days in (the machine t3tui runs on)
 	days: number; // how many days of history, today included (365)
@@ -33,11 +34,12 @@ const lastLines = (s: string, n: number) =>
 
 type Ran = {stdout: string; stderr: string};
 
-// Runs this machine's ssh; rejects with the last lines it (or the command at
-// the far end) wrote to stderr. Aborting kills it.
-const runSsh = (args: string[], signal: AbortSignal): Promise<Ran> =>
+// Has the reader run a command line; rejects with the last lines it (or ssh
+// on the way) wrote to stderr. Aborting kills it.
+const runOnReader = (reader: Shell, line: string, signal: AbortSignal): Promise<Ran> =>
 	new Promise((resolve, reject) => {
-		const child = spawn('ssh', args, {signal, stdio: ['ignore', 'pipe', 'pipe']});
+		const {program, args} = spawnOnReader(reader, line);
+		const child = spawn(program, args, {signal, stdio: ['ignore', 'pipe', 'pipe']});
 		let stdout = '';
 		let stderr = '';
 		child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));
@@ -60,24 +62,41 @@ type SourceResult = {
 
 type Read = Omit<SourceResult, 'status'> & {note: string | null};
 
+// Commands run at once on a source over one connection (see batchScript):
+// through its hop, or on the reader itself (hop null). A connection that
+// fails is ssh's failure to reach the source from the reader, said in ssh's
+// own words; each command's own exit status comes back in its BatchRun.
+const runBatch = async (reader: Shell, hop: string[] | null, commands: string[], signal: AbortSignal): Promise<BatchRun[]> => {
+	const nonce = randomBytes(8).toString('hex');
+	let stdout: string;
+	try {
+		stdout = (await runOnReader(reader, onReader(hop, batchScript(commands, nonce)), signal)).stdout;
+	} catch (e) {
+		signal.throwIfAborted();
+		throw new Error(hop ? `couldn't be reached from ${reader.label}: ${(e as Error).message}` : (e as Error).message);
+	}
+	return parseBatch(stdout, nonce, commands.length);
+};
+
+const succeeded = (r: BatchRun): Ran => {
+	if (r.code !== 0) throw new Error(`${lastLines(r.stderr, 4) || 'no error output'} (exit ${r.code})`);
+	return {stdout: r.stdout, stderr: r.stderr};
+};
+
 type Context = {
 	opts: CollectOptions;
+	hopOf: (s: SourceConfig) => string[] | null; // null for the reader's own entry
 	days: string[];
 	used: [number, WindowRef][]; // the windows with something to split, by index
 	prices: () => Promise<PriceList>;
 	progress: (detail: string) => void;
 };
 
-// All of a source's commands, run at once over one ssh connection (see
-// batchScript). A command that fails fails the source, with its error lines.
+// All of a source's commands, run at once over one connection. A command
+// that fails fails the source, with its error lines.
 const runAll = async (source: SourceConfig, ctx: Context, commands: string[]): Promise<Ran[]> => {
 	ctx.progress(`${source.kind}, ${commands.length} ${commands.length === 1 ? 'run' : 'runs at once'}`);
-	const nonce = randomBytes(8).toString('hex');
-	const {stdout} = await runSsh(sshArgsVia(ctx.opts.relay, source.ssh, batchScript(commands, nonce)), ctx.opts.signal);
-	return parseBatch(stdout, nonce, commands.length).map(r => {
-		if (r.code !== 0) throw new Error(`${lastLines(r.stderr, 4) || 'no error output'} (exit ${r.code})`);
-		return {stdout: r.stdout, stderr: r.stderr};
-	});
+	return (await runBatch(ctx.opts.reader, ctx.hopOf(source), commands, ctx.opts.signal)).map(succeeded);
 };
 
 const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> => {
@@ -123,18 +142,24 @@ const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 };
 
 export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> => {
-	const {relay, signal, tz} = opts;
+	const {reader, signal, tz} = opts;
 	signal.throwIfAborted();
-	const where = `${relay}:${SOURCES_FILE}`;
-	let content: string;
+	const where = `${reader.label}:${SOURCES_FILE}`;
+	// The reader's own host name (as the sources file's `host` names it) and
+	// the file, in one run on the reader. The ~ is left for its shell.
+	let out: string;
 	try {
-		// The ~ is left for the relay's shell to expand.
-		content = (await runSsh([...SSH_OPTIONS, relay, '--', `cat ${SOURCES_FILE}`], signal)).stdout;
+		out = (await runOnReader(reader, onReader(null, `hostname -s && cat ${SOURCES_FILE}`), signal)).stdout;
 	} catch (e) {
 		signal.throwIfAborted();
 		throw new Error(`Couldn't read ${where}: ${(e as Error).message}`);
 	}
-	const all = parseSources(content, where);
+	const newline = out.indexOf('\n');
+	const readerHost = out.slice(0, newline).trim();
+	if (newline < 0 || !readerHost) throw new Error(`${reader.label} printed no host name before ${SOURCES_FILE}`);
+	const all = parseSources(out.slice(newline + 1), where);
+	// A machine often can't ssh to itself, so the reader's own entry runs there directly.
+	const hopOf = (s: SourceConfig) => (s.host.toLowerCase() === readerHost.toLowerCase() ? null : s.ssh);
 	const sources = all.filter((s): s is SourceConfig & {kind: 'ccusage' | 'chad_llm'} => s.kind !== 'agy-limits');
 	const agyEntry = all.find(s => s.kind === 'agy-limits') ?? null; // documented as optional: none is 'not set up'
 	const days = reportDays(Date.now(), tz, opts.days);
@@ -155,7 +180,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		const started = performance.now();
 		const base = {name: agyEntry.name, kind: agyEntry.kind, group: agyEntry.group};
 		try {
-			relayLimits = parseAgyUsage((await runSsh(sshArgsVia(relay, agyEntry.ssh, AGY_USAGE), signal)).stdout);
+			relayLimits = parseAgyUsage(succeeded((await runBatch(reader, hopOf(agyEntry), [AGY_USAGE], signal))[0]!).stdout);
 			agyStatus = {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null};
 			report({name: agyEntry.name, state: 'done', detail: null});
 		} catch (e) {
@@ -179,7 +204,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		const started = performance.now();
 		const seconds = () => Math.round((performance.now() - started) / 100) / 10;
 		const base = {name: source.name, kind: source.kind, group: source.group};
-		const ctx: Context = {opts, days, used, prices: getPrices, progress: detail => report({name: source.name, state: 'reading', detail})};
+		const ctx: Context = {opts, hopOf, days, used, prices: getPrices, progress: detail => report({name: source.name, state: 'reading', detail})};
 		try {
 			const read = source.kind === 'ccusage' ? await readCcusage(source, ctx) : await readChadLlm(source, ctx);
 			report({name: source.name, state: 'done', detail: read.note});

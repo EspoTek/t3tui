@@ -4,7 +4,7 @@
 // keys. Each step waits for what it changed (acted.mts, until.mts).
 //   npx tsx tests/usage-view-test.tsx
 import {PassThrough} from 'node:stream';
-import {mkdtempSync, writeFileSync} from 'node:fs';
+import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {useState} from 'react';
 import {render, type Instance, type Key} from 'ink';
@@ -12,6 +12,7 @@ import xterm from '@xterm/headless';
 import type {Backend, Machine, Snapshot, Usage} from '../src/ui/model.ts';
 import type {CollectOptions} from '../src/usage/collect.ts';
 import type {UsageReport, WindowRef} from '../src/usage/types.ts';
+import type {KeptUsage} from '../src/ui/UsageView.tsx';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 import {makeReport, makeUsage} from './usage-view-data.mts';
@@ -20,13 +21,13 @@ const dir = mkdtempSync('/tmp/t3tui-usage-view-');
 const settings = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = settings;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
-const withRelay = () => writeFileSync(settings, JSON.stringify({defaultMachine: 'last', defaultProject: 'last', usageRelay: 'relay-host'}));
 const {UsageView} = await import('../src/ui/UsageView.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 const {copy} = await import('../src/ui/copy.ts');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const U = await import('../src/usage/model.ts');
+const {readerOf} = await import('../src/t3/backend.ts');
 
 let failures = 0;
 let lastFrame = '';
@@ -130,6 +131,24 @@ const limit = (provider: string, label: string) => {
 	same('groups come in the order of the sources file', U.groupsOf(report).map(g => g.group), ['Workstations', 'Bots', 'Apps', 'Other']);
 }
 
+// ---------------------------------------------------------------- the machine usage is read on
+{
+	type E = {id: string; local: boolean; state: {state: string}};
+	const env = (id: string, local: boolean, state: string): E => ({id, local, state: {state}});
+	const shell = (e: E): Reader => ({label: e.id, ssh: e.local ? null : `${e.id}.example`});
+	const pick = (envs: E[]) => readerOf(envs, shell);
+	same('this machine when its T3 is up', pick([env('here', true, 'ready'), env('first', false, 'ready')]), {label: 'here', ssh: null});
+	same('otherwise the first linked machine that is up, in the order of the links', pick([env('here', true, 'error'), env('first', false, 'connecting'), env('second', false, 'ready'), env('third', false, 'ready')]), {label: 'second', ssh: 'second.example'});
+	same('this machine first wherever it is listed', pick([env('first', false, 'ready'), env('here', true, 'ready')]).label, 'here');
+	let thrown = '';
+	try {
+		pick([env('here', true, 'connecting'), env('first', false, 'error')]);
+	} catch (e) {
+		thrown = (e as Error).message;
+	}
+	same('with none up it says so', thrown, copy.usage.noReader);
+}
+
 // ---------------------------------------------------------------- the view
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
@@ -147,8 +166,12 @@ const W = 140;
 const H = 40;
 
 type Read = (o: CollectOptions) => Promise<UsageReport>;
-// The view alone, or (with no `read`) the whole workspace, which opens it with ⌘U and /usage.
-const start = async (read: Read | null, kept: UsageReport | null = null) => {
+type Reader = CollectOptions['reader'];
+// The machine reads run on, unless a check says otherwise: this one.
+const STUDIO: Reader = {label: 'studio', ssh: null};
+// The view alone, or (with no `read`) the whole workspace, which opens it with
+// ⌘U and /usage, with no machine up to read on.
+const start = async (read: Read | null, kept: UsageReport | null = null, pickReader: () => Reader = () => STUDIO) => {
 	const {bus, dispatch} = createBus();
 	const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
@@ -157,12 +180,14 @@ const start = async (read: Read | null, kept: UsageReport | null = null) => {
 	let closed = 0;
 	// Keeps the last report as the workspace does.
 	const Host = () => {
-		const [last, setLast] = useState<UsageReport | null>(kept);
-		return <UsageView width={W} height={H} usage={usage} kept={last} onRead={setLast} read={read!} onClose={() => closed++} />;
+		const [last, setLast] = useState<KeptUsage | null>(kept && {report: kept, reader: STUDIO.label});
+		return <UsageView width={W} height={H} usage={usage} kept={last} onRead={setLast} read={read!} pickReader={pickReader} onClose={() => closed++} />;
 	};
 	const MINI: Machine = {id: 'local', environmentId: 'env-mini', name: 'mini', local: true, online: true, connecting: false, listed: true};
 	const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [], threads: [], details: {}, usage, models: {local: []}, modelless: {local: []}, outputs: new Map(), repos: {}};
-	const known: Partial<Backend> = {snapshot: () => snap, subscribe: () => () => {}, openThread: () => {}, readOutputs: () => {}, findRepos: () => {}, agentCommands: () => []};
+	const known: Partial<Backend> = {snapshot: () => snap, subscribe: () => () => {}, openThread: () => {}, readOutputs: () => {}, findRepos: () => {}, agentCommands: () => [], usageReader: () => {
+		throw new Error(copy.usage.noReader);
+	}};
 	const backend = new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
 	let app!: Instance;
 	await acted(() => {
@@ -213,24 +238,37 @@ const lineWith = (s: string, ...parts: string[]) => s.split('\n').find(l => part
 const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 
 {
-	// No relay in settings.json: says what to put where, and reads nothing.
-	writeFileSync(settings, JSON.stringify({defaultMachine: 'last', defaultProject: 'last'}));
+	// No T3 machine is up to read on: it says so, reads nothing, and r asks
+	// again, reading once one is up.
 	let reads = 0;
-	const ui = await start(async () => (reads++, report));
-	const s = await ui.screenWhen(x => x.includes(copy.usage.noRelay(settings)[0]!));
-	check('with no relay set it says so', s.includes(copy.usage.noRelay(settings)[0]!), s);
-	check('and names the settings file and the sources file', s.includes('usageRelay') && s.includes(settings.replace(/^\/home\/[^/]+/, '~').slice(0, 20)) && s.includes('usage-sources.json'), s);
+	let up = false;
+	let asked = 0;
+	const ui = await start(
+		async () => (reads++, report),
+		null,
+		() => {
+			asked++;
+			if (!up) throw new Error(copy.usage.noReader);
+			return STUDIO;
+		},
+	);
+	const s = await ui.screenWhen(x => x.includes(copy.usage.noReaderTitle));
+	check('with no machine up to read on it says so', s.includes(copy.usage.noReaderTitle) && s.includes(copy.usage.noReader.slice(0, 40)), s);
 	same('and reads nothing', reads, 0);
+	up = true;
+	await ui.press('r');
+	const later = await ui.screenWhen(summaryShown);
+	check('r asks for a machine again, and reads on it once one is up', summaryShown(later) && asked === 2 && reads === 1, later);
 	await ui.press('esc');
 	same('esc closes it', ui.closed(), 1);
 	ui.stop();
 }
 {
 	// In the workspace: ⌘U (⌥U outside the app) opens the view over the whole
-	// window and closes it again, and so does /usage. No relay is set, so
+	// window and closes it again, and so does /usage. No machine is up, so
 	// nothing is read over ssh.
 	const ui = await start(null);
-	const open = (s: string) => s.includes(copy.usage.noRelay(settings)[0]!);
+	const open = (s: string) => s.includes(copy.usage.noReaderTitle);
 	check('the view isn’t open to start with', !open(await ui.screen()));
 	await ui.press('meta+u');
 	const s = await ui.screenWhen(open);
@@ -248,7 +286,6 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('and esc closes it', !open(gone), gone);
 	ui.stop();
 }
-withRelay();
 {
 	// While it is read: the live limits at once, and each source's progress.
 	let finish!: (r: UsageReport) => void;
@@ -260,10 +297,11 @@ withRelay();
 	const first = await ui.screenWhen(x => x.includes(copy.usage.reading.limits));
 	check('the live limits show while the report is read', lineWith(first, 'Claude 7-day', '40%') !== '' && lineWith(first, 'Codex 7-day', '0%') !== '', first);
 	check('saying Antigravity’s come with the report', first.includes(copy.usage.reading.relayLater), first);
-	check('before the relay lists its sources it says it is asking', first.includes(copy.usage.reading.asking('relay-host')), first);
+	check('before the sources file is read it says on which machine', first.includes(copy.usage.reading.asking('studio')), first);
+	check('and the line under the tabs names it too', first.includes('Reading on studio'), first);
 	const o = asked as CollectOptions | null;
 	if (!o) throw new Error('read was never called');
-	same('it reads through the relay from settings.json', o.relay, 'relay-host');
+	same('it reads on the machine the backend picked', o.reader, STUDIO);
 	same('for a year of days', o.days, 365);
 	same('splitting every window T3 gives a reset for', o.windows.map(w => `${w.account} ${w.label}`), ['claude 7d', 'claude Weekly · Fable', 'claude 5h', 'codex 7d']);
 	await acted(() =>
@@ -275,11 +313,11 @@ withRelay();
 	);
 	const mid = await ui.screenWhen(x => x.includes('oldbox'));
 	check('each source’s progress shows as it changes', lineWith(mid, 'desktop', copy.usage.reading.state.done) !== '' && lineWith(mid, 'oldbox', 'ssh timed out') !== '', mid);
-	check('with how many are read', mid.includes(copy.usage.reading.count(2, 3).trim()), mid);
+	check('with how many are read', mid.includes(copy.usage.reading.count(2, 3).trim()) && mid.includes('Reading on studio, 2 of 3 sources read'), mid);
 	await acted(() => finish(report));
 	const s = await ui.screenWhen(summaryShown);
 	check('then the summary', summaryShown(s), s);
-	check('saying when and through what it was read', s.includes('read through relay-host at'), s);
+	check('saying when and on which machine it was read', s.includes(copy.usage.readOn('studio', '')), s);
 	ui.stop();
 }
 {
@@ -287,11 +325,11 @@ withRelay();
 	let n = 0;
 	const ui = await start(async () => {
 		n++;
-		if (n === 1) throw new Error('ssh: Could not resolve hostname relay-host');
+		if (n === 1) throw new Error('studio: the sources file ~/.config/t3tui/usage-sources.json is missing');
 		return report;
 	});
-	const s = await ui.screenWhen(x => x.includes(copy.usage.failedTitle('relay-host')));
-	check('a read that fails says so, with the error', s.includes('Could not resolve hostname relay-host'), s);
+	const s = await ui.screenWhen(x => x.includes(copy.usage.failedTitle('studio')));
+	check('a read that fails says so, with the error', s.includes('usage-sources.json is missing'), s);
 	await ui.press('r');
 	const again = await ui.screenWhen(summaryShown);
 	check('r reads again', summaryShown(again) && n === 2, again);
@@ -305,16 +343,16 @@ withRelay();
 	same('a report kept from before shows at once, without reading', reads, 0);
 
 	check('the summary has a row per machine with its points of each limit, as upper bounds while oldbox is missing', lineWith(s, 'desktop', '≤16.3', '≤12.0') !== '', lineWith(s, 'desktop'));
-	check('saying why, and naming it', s.includes(copy.usage.summary.upper(['oldbox']).slice(0, 60)), s);
+	check('saying why on one line, naming it', s.includes(copy.usage.failedLine(['oldbox']).slice(0, 80)), s);
 	check('a share that could go either way is marked ?', lineWith(s, 'mini', '?') !== '', lineWith(s, 'mini'));
 	check('a used row with each limit’s %, Antigravity’s from the relay included', lineWith(s, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', s);
 	check('with columns for Antigravity’s limits', lineWith(s, 'Claude 7-day', 'Antigravity') !== '', lineWith(s, 'Claude 7-day'));
 	check('noted as read with the report, not live', s.includes(copy.usage.summary.relayLimits('TIME').split('TIME')[0]!), s);
 	check('and the $ as they were, with no bound', lineWith(s, 'laptop', '$441') !== '' && !lineWith(s, 'laptop').includes('≤$'), lineWith(s, 'laptop'));
-	check('failed sources are flagged on the summary', s.includes(copy.usage.failedLine([{name: 'oldbox', error: 'ssh: connect to host oldbox port 22: Connection timed out'}]).slice(0, 60)), s);
+	check('failed sources are flagged on the summary', lineWith(s, '≤ 1 source couldn’t be read (oldbox)') !== '', s);
 	check('and on the line under the tabs', s.includes(copy.usage.failedCount(1)), s);
 	check('an unpriced model is tokens only', s.includes('gemini-hydro-preview') && s.includes('Tokens only'), s);
-	check('the split notes when its figures start, against the reset', s.includes('Split from the hour nearest the reset'), s);
+	check('the split notes when its figures start, against the reset', s.includes(copy.usage.summary.counted([]).slice(0, 30)), s);
 	check('billed use is apart, as real money', s.includes(copy.usage.billedLong), s);
 	check('there are no sparklines anywhere', !/[▂▃▄▅▆▇]/.test(s), s);
 
@@ -370,7 +408,7 @@ withRelay();
 	await ui.press('r');
 	await until(() => reads === 1);
 	same('r reads the report again', reads, 1);
-	await ui.screenWhen(x => x.includes('read through relay-host at'));
+	await ui.screenWhen(x => x.includes(copy.usage.readOn('studio', '')));
 	await ui.press('esc');
 	same('esc on the summary closes the view', ui.closed(), 1);
 	ui.stop();
@@ -382,7 +420,7 @@ withRelay();
 	const ui = await start(async () => r, r);
 	const s = await ui.screenWhen(summaryShown);
 	check('a failed read of Antigravity’s limits is said, with its error', s.includes(copy.usage.agyFailed('Antigravity limits', 'ssh: connect').slice(0, 60)), s);
-	check('and leaves the shares exact', lineWith(s, 'laptop', '22.5') !== '' && !lineWith(s, 'laptop').includes('≤') && !s.includes(copy.usage.summary.upper(['Antigravity limits']).slice(0, 20)), lineWith(s, 'laptop'));
+	check('and leaves the shares exact', lineWith(s, 'laptop', '22.5') !== '' && !lineWith(s, 'laptop').includes('≤') && !s.includes(copy.usage.failedLine(['Antigravity limits']).slice(0, 20)), lineWith(s, 'laptop'));
 	check('with no Antigravity columns', !lineWith(s, 'Claude 7-day').includes('Antigravity'), lineWith(s, 'Claude 7-day'));
 	await ui.press('5');
 	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));

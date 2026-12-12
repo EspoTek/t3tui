@@ -360,6 +360,10 @@ export type Backend = {
 	// starts agy, which takes a few seconds). Rejects naming every agent that
 	// failed, with T3's reason; the others' lists are read in either case.
 	refreshModels: (machineId: string) => Promise<void>;
+	// The machine to read usage on (the Usage view): this one when its T3 is
+	// up, else the first linked machine that is up, in T3's order of links.
+	// Throws when none is up.
+	usageReader: () => {label: string; ssh: string | null};
 	// The slash commands the agent on this machine offers in this folder.
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.

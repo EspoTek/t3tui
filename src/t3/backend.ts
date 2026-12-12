@@ -1063,6 +1063,16 @@ type Env = {
 
 // T3CODE_HOME picks a different T3 data directory, as it does for the t3 CLI
 // (used to test against a separate server that can't touch real threads).
+// The machine usage is read on (the Usage view, ⌘U): this one when its T3 is
+// up, otherwise the first linked machine whose T3 is up, in the order T3
+// lists its links (`envs` comes in that order), reached as its shell is.
+// Every machine has the same sources file, so any of them can read it.
+export const readerOf = <E extends {local: boolean; state: {state: string}}>(envs: E[], shellOf: (env: E) => Shell): Shell => {
+	const up = [...envs.filter(e => e.local), ...envs.filter(e => !e.local)].find(e => e.state.state === 'ready');
+	if (!up) throw new Error(copy.usage.noReader);
+	return shellOf(up);
+};
+
 export const T3_HOME = process.env['T3CODE_HOME'] ?? join(homedir(), '.t3');
 
 // T3's record of the server running on this machine, written whole by the
@@ -2352,6 +2362,9 @@ export const createT3Backend = (): Backend => {
 			const failed = results.flatMap((r, i) => (r.status === 'rejected' ? [`${agents[i]!.displayName ?? agents[i]!.instanceId}: ${r.reason instanceof RpcError ? r.reason.detail : (r.reason as Error).message}`] : []));
 			if (failed.length) throw new Error(copy.model.refreshFailed(failed.join('; ')));
 		},
+		// A linked machine is ready only once it has connected with its saved
+		// token, so shellOf has its address.
+		usageReader: () => readerOf([...envs.values()], shellOf),
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);
 			// A draft brought back across a restart (/update) is drawn straight

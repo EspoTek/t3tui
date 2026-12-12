@@ -8,13 +8,15 @@
 //   list price (tokens only); records from 20 days ago.
 // - laptop: Claude Code and Codex, records from 200 days ago, so the oldest
 //   months of the year are unknown for every machine.
-// - mini: records from 3 days ago, so its 7 days are a lower bound.
+// - mini: records from 2 days ago, so its 7 days are a lower bound, and it is
+//   partway through every window whatever the time of day (a window counted
+//   from the whole hour nearest its start can begin on the next day).
 // - bot-1: Hermes, whose account isn't known, so it counts toward no limit.
 // - shop and scraper: apps on one server through chad_llm, shop with billed
 //   Anthropic API use (real money).
 // - nas: read fine with no records; oldbox couldn't be read.
 // - Claude has a 7-day window for Fable alone, whose split must count only
-//   Fable; Codex has nothing used. T3 reports no Antigravity limit: the relay
+//   Fable; Codex has nothing used. T3 reports no Antigravity limit: agy
 //   reads them (relayLimits), a 7-day one for Gemini, one for Claude and GPT
 //   models, and two 5-hour ones nothing has used, which have no reset time.
 // - Antigravity runs Gemini on desktop and mini, and a Claude model on
@@ -63,7 +65,7 @@ const daily = (tz: string, now: number, from: number, spend: ModelSpend[]): Reco
 };
 
 // `windows` are T3's to split (the view asks for them); Antigravity's come
-// with the report, as the collector reads them on the relay. `failed` are the
+// with the report, as the collector reads them with agy. `failed` are the
 // sources that couldn't be read, and `agy` says whether Antigravity's limits
 // were read (with no agy-limits entry in the sources file they are 'not set up').
 export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[]; failed?: string[]; agy?: UsageReport['agyLimits']} = {}): UsageReport => {
@@ -82,7 +84,7 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 			daily: daily(tz, now, 20, [ms('claude', 'claude-opus-5-5', 30), ms('claude', 'claude-fable-5-2', 10), ms('codex', 'gpt-6.2-sol', 4), ms('antigravity', 'gemini-4-neon', 2), ms('antigravity', 'gemini-hydro-preview', null, 5_000_000)]),
 		},
 		{id: 'laptop', label: 'laptop', group: 'Workstations', source: 'laptop', historyFrom: from(200), daily: daily(tz, now, 200, [ms('claude', 'claude-opus-5-5', 50), ms('claude', 'claude-fable-5-2', 5), ms('codex', 'gpt-6.2-sol', 8)])},
-		{id: 'mini', label: 'mini', group: 'Workstations', source: 'mini', historyFrom: from(3), daily: daily(tz, now, 3, [ms('claude', 'claude-sonnet-5-5', 3), ms('antigravity', 'gemini-4-neon', 6)])},
+		{id: 'mini', label: 'mini', group: 'Workstations', source: 'mini', historyFrom: from(2), daily: daily(tz, now, 2, [ms('claude', 'claude-sonnet-5-5', 3), ms('antigravity', 'gemini-4-neon', 6)])},
 		{id: 'bot-1', label: 'bot-1', group: 'Bots', source: 'bot-1', historyFrom: from(60), daily: daily(tz, now, 60, [ms('hermes', 'gpt-6.1-sol', 1.5)])},
 		{id: 'appserver/shop', label: 'shop', group: 'Apps', source: 'appserver', historyFrom: from(30), daily: daily(tz, now, 30, [ms('claude-cli', 'claude-haiku-5-5', 2), ms('anthropic-api', 'claude-opus-5-5', 1.25)])},
 		{id: 'appserver/scraper', label: 'scraper', group: 'Apps', source: 'appserver', historyFrom: from(30), daily: daily(tz, now, 30, [ms('codex', 'gpt-5.6-luna', 0.5)])},

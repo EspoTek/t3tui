@@ -693,18 +693,13 @@ export const copy = {
 		tabs: ['Summary', 'Machines', 'Spend', 'Models', 'Sources'],
 		dollarsLong: 'API-equivalent $ at list prices (subscriptions aren’t billed)',
 		dollarsShort: 'API-equivalent $ at list prices',
-		readAt: (relay: string, time: string) => `read through ${relay} at ${time}`,
-		readingAgain: (relay: string, done: number | null, total: number | null, seconds: number) =>
-			total === null ? `Asking ${relay} for its sources… ${seconds}s` : `Reading through ${relay}, ${done} of ${plural(total, 'source')} read… ${seconds}s`,
+		readOn: (reader: string, time: string) => `read on ${reader} at ${time}`,
 		readFailed: (error: string) => `couldn’t read it again: ${error}`,
 		failedCount: (n: number) => `${plural(n, 'source')} couldn’t be read`,
-		failedTitle: (relay: string) => `Usage couldn’t be read through ${relay}`,
-		noRelay: (file: string) => [
-			'Usage is read through a relay, and none is set up yet',
-			`Add "usageRelay" to ${file.replace(homedir(), '~')}, beside the settings already in it: "usageRelay": "<ssh host>", naming a machine that can reach all the others over ssh.`,
-			'That machine lists what to read in its own ~/.config/t3tui/usage-sources.json; the README’s section on where the Usage view’s figures come from has the details.',
-		],
-		badSettings: 'Usage can’t find its relay, because t3tui can’t use the settings file',
+		failedTitle: (reader: string) => `Usage couldn’t be read on ${reader}`,
+		noReaderTitle: 'Usage can’t be read',
+		// Thrown by the backend when it picks the machine to read on.
+		noReader: 'No T3 machine is up to read usage through: neither this machine’s T3 nor any linked machine’s is connected. Press r to try again once one is.',
 		noLimits: 'No agent is reporting usage limits.',
 		nothingUsedYet: 'nothing used yet',
 		// An Antigravity limit nothing has used, so agy gives it no reset time.
@@ -722,8 +717,8 @@ export const copy = {
 		billedTag: ' billed',
 		agyFailed: (name: string, error: string) => `Antigravity’s limits couldn’t be read, so they aren’t shown: ${name} (${error})`,
 		agyNotSetUp: 'Antigravity’s limits aren’t set up: add an agy-limits entry to the sources file',
-		failedLine: (failed: {name: string; error: string}[]) =>
-			`${plural(failed.length, 'source')} couldn’t be read, so ${failed.length === 1 ? 'its' : 'their'} use is in no figure here: ${failed.map(f => `${f.name} (${f.error})`).join(', ')}`,
+		failedLine: (names: string[]) =>
+			`≤ ${plural(names.length, 'source')} couldn’t be read (${names.join(', ')}), so ${names.length === 1 ? 'its' : 'their'} use is in no figure here and every share is at most what is shown, since that use of the same accounts would make the others smaller; Sources has why`,
 		unpriced: (models: {model: string; on: string[]}[]) => `Tokens only, with no list price, so in no $ or split: ${models.map(m => `${m.model} (${m.on.join(', ')})`).join(', ')}`,
 		unknownDays: 'History is only as long as each machine keeps its records, so days before they start are unknown rather than $0.',
 		moreBelow: (n: number) => `↓ ${plural(n, 'more row')} · ↑/↓ to scroll`,
@@ -742,10 +737,8 @@ export const copy = {
 					.filter(Boolean)
 					.join('; ')
 					.replace(/^n/, 'N'),
-			counted: (limits: {names: string[]; from: string[]; start: string}[]) => `Split from the hour nearest the reset: ${limits.map(l => `${l.names.join(' and ')} from ${l.from.join(' or ')} (reset ${l.start})`).join(', ')}`,
+			counted: (limits: {names: string[]; from: string[]; start: string}[]) => `Where a split’s figures don’t start at its reset: ${limits.map(l => `${l.names.join(' and ')} from ${l.from.join(' or ')} (reset ${l.start})`).join(', ')}`,
 			unsplit: (names: string[]) => `Not split: ${names.join(', ')}; Sources says why`,
-			upper: (missing: string[]) =>
-				`≤ while ${missing.join(', ')} can’t be read, each share is at most what is shown, since what ${missing.length === 1 ? 'it' : 'they'} used of the same accounts would make the others smaller`,
 			unknownShare: '? records start partway through the window and a source is missing, so that share could be bigger or smaller',
 			hidden: (limits: string[]) => `Left out for room, with nothing to split: ${limits.join(', ')}`,
 			unlogged: (names: string[]) => `No machine read logged any use of ${names.join(', ')}, though some of it is used, so there is no split to show`,
@@ -838,7 +831,9 @@ export const copy = {
 		reading: {
 			limits: 'Limits now',
 			limitsSubtitle: '  live from T3 · ┃ is where an even pace would be by now',
-			asking: (relay: string) => `Asking ${relay} for its list of sources…`,
+			asking: (reader: string) => `Reading the sources file on ${reader}…`,
+			progress: (reader: string, done: number | null, total: number | null, seconds: number) =>
+				total === null ? `Reading on ${reader}… ${seconds}s` : `Reading on ${reader}, ${done} of ${plural(total, 'source')} read… ${seconds}s`,
 			relayLater: 'Antigravity’s limits come with the report, since T3 doesn’t report them',
 			sources: 'Sources',
 			count: (done: number, n: number) => `  ${done} of ${n} read`,

@@ -1,8 +1,10 @@
-// How a usage command reaches a source: this machine runs ssh to the relay,
-// and the relay runs ssh to the source (or, for the relay itself, runs the
-// command there). Each layer is a shell that splits its command line again,
-// so every word is quoted once for each shell it passes through.
+// How a usage command reaches a source: through the reader, the machine the
+// Usage view reads through (this one, or another reached over ssh). The
+// reader runs ssh to the source, or, for its own entry, runs the command
+// itself. Each layer is a shell that splits its command line again, so every
+// word is quoted once for each shell it passes through.
 import {SSH_OPTIONS} from '../t3/ssh.ts';
+import type {Shell} from '../t3/move.ts';
 
 // One word for a POSIX shell (sh, bash, zsh): single quotes, with each single
 // quote inside closed, escaped and reopened.
@@ -13,14 +15,17 @@ export const shellQuote = (word: string): string => `'${word.replaceAll("'", `'\
 // shell of the user's own kind (zsh on a Mac, bash on Linux).
 export const inLoginShell = (command: string): string => `exec "$SHELL" -lc ${shellQuote(command)}`;
 
-// The arguments for this machine's ssh that run `command` on a source: `hop`
-// is the source's ssh arguments as the relay runs them (its host alias, -J,
-// -p, -o ...), or empty for the relay itself.
-export const sshArgsVia = (relay: string, hop: string[], command: string): string[] => {
-	const onSource = inLoginShell(command);
-	const onRelay = hop.length ? ['ssh', ...SSH_OPTIONS, ...hop, '--', onSource].map(shellQuote).join(' ') : onSource;
-	return [...SSH_OPTIONS, relay, '--', onRelay];
-};
+// The command line the reader runs to run `command` on a source: ssh with
+// the source's arguments as the reader runs them (its host alias, -J, -p,
+// -o ...), or, for the reader's own entry (hop null), the command itself.
+export const onReader = (hop: string[] | null, command: string): string =>
+	hop ? ['ssh', ...SSH_OPTIONS, ...hop, '--', inLoginShell(command)].map(shellQuote).join(' ') : inLoginShell(command);
+
+// What this machine spawns to have the reader run a command line: sh here
+// when the reader is this machine, or ssh to it, whose shell runs the line
+// as sh would.
+export const spawnOnReader = (reader: Shell, line: string): {program: string; args: string[]} =>
+	reader.ssh === null ? {program: '/bin/sh', args: ['-c', line]} : {program: 'ssh', args: [...SSH_OPTIONS, reader.ssh, '--', line]};
 
 // Several commands run at once on a source over ONE ssh connection, so a
 // machine that others are reached through (a jump host) never sees more

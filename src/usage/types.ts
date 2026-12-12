@@ -1,11 +1,13 @@
 // The usage report behind the Usage view (⌘U): what every machine's coding
-// agents spent, read through one relay machine that can reach them all.
+// agents spent, read through one machine, the reader.
 //
 // Where the figures come from:
-// - The relay is a machine named by `usageRelay` in settings.json (an ssh host,
-//   e.g. my-relay). It holds the list of sources in
-//   ~/.config/t3tui/usage-sources.json (see SourceConfig), so the machine
-//   names and ssh routes stay out of this public repo and in one place.
+// - The reader is the machine t3tui runs on when that runs T3, otherwise the
+//   first linked T3 machine that is up; the backend picks it. It reads the
+//   list of sources from its own ~/.config/t3tui/usage-sources.json (see
+//   SourceConfig), which is the same file on every machine, so the machine
+//   names and ssh routes stay out of this public repo. A source the reader
+//   can't reach is a failed source.
 // - A `ccusage` source is a machine whose agent logs ccusage reads (Claude
 //   Code, Codex, Antigravity, Hermes, ...). It becomes one Entity.
 // - A `chad_llm` source is a server whose apps call models through chad_llm,
@@ -23,13 +25,16 @@
 // Dollars are API-equivalent: what the tokens would cost at list price.
 // Subscriptions aren't billed; only `billed` agents are real money.
 
-// One entry of ~/.config/t3tui/usage-sources.json on the relay:
-//   {"sources": [{"name": "mbp", "group": "Workstations", "kind": "ccusage", "ssh": ["mbp"]}, ...]}
-// `ssh` is the argument list for `ssh` run ON THE RELAY (host alias, -J, -p,
-// -o options, user@host): the relay's own ssh config and keys do the work.
-// An empty list means the relay itself: the command runs there directly.
+// One entry of ~/.config/t3tui/usage-sources.json, as the reader reads it:
+//   {"sources": [{"name": "mbp", "host": "my-macbook", "group": "Workstations", "kind": "ccusage", "ssh": ["mbp"]}, ...]}
+// `ssh` is the argument list for `ssh` run ON THE READER (host alias, -J,
+// -p, -o options, user@host): the reader's own ssh config and keys do the
+// work. `host` is the machine's short name as `hostname -s` prints it: the
+// entry whose host is the reader's own (compared without case) runs on the
+// reader directly and its `ssh` isn't used there, since a machine often
+// can't ssh to itself.
 export type SourceKind = 'ccusage' | 'chad_llm' | 'agy-limits';
-export type SourceConfig = {name: string; group: string; kind: SourceKind; ssh: string[]};
+export type SourceConfig = {name: string; host: string; group: string; kind: SourceKind; ssh: string[]};
 
 // What one agent spent on one model. `agent` is ccusage's agent id (claude,
 // codex, antigravity, hermes, opencode, ...) or, for chad_llm, its transport
@@ -80,7 +85,7 @@ export type SourceStatus =
 	| {name: string; kind: SourceKind; group: string; ok: true; entities: string[]; seconds: number; note: string | null}
 	| {name: string; kind: SourceKind; group: string; ok: false; error: string; seconds: number};
 
-// An Antigravity limit as `agy -p /usage` gives it, read through the relay,
+// An Antigravity limit as `agy -p /usage` gives it, read through the reader,
 // on the machine the agy-limits entry names (T3 doesn't report
 // Antigravity's). agy prints one tab-separated line per window, e.g.
 //   Gemini Models\tWeekly Limit Remaining\t15%\t2026-12-13T03:11:18Z
@@ -99,7 +104,7 @@ export type UsageReport = {
 	windows: WindowSplit[];
 	sources: SourceStatus[];
 	unpricedModels: string[]; // models with tokens but no known price
-	// Antigravity's limits, read through the relay, on the machine the
+	// Antigravity's limits, read through the reader, on the machine the
 	// agy-limits entry names. Their windows (those with a reset time) are
 	// split like T3's: they are in `windows` too.
 	relayLimits: RelayLimit[];

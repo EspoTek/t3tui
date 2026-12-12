@@ -5,7 +5,6 @@ import {copy} from './copy.ts';
 import type {Usage} from './model.ts';
 import {POPUP, useKeys, useTick} from './keys.tsx';
 import {wrapText} from './ui.tsx';
-import {SETTINGS_FILE, SettingsError, readSettings} from '../app/settings.ts';
 import type {CollectOptions} from '../usage/collect.ts';
 import {agentInfo, type Entity, type SourceProgress, type UsageReport} from '../usage/types.ts';
 import * as U from '../usage/model.ts';
@@ -20,8 +19,8 @@ import * as U from '../usage/model.ts';
 //   Spend    spend by day, week or month, split by group
 //   Models   models by API-equivalent $ over 7, 30, 90 or 365 days
 //   Sources  what was read from where, and what couldn't be
-// The limits are T3's, live; the rest is a UsageReport read through the
-// relay named in settings.json (src/usage/types.ts), which takes several
+// The limits are T3's, live; the rest is a UsageReport read on this machine,
+// or a linked one when this one's T3 is down (Backend.usageReader), which takes several
 // seconds over ssh, so the limits and each source's progress show while it
 // is read. The last report is kept while t3tui runs (`kept`), so opening the
 // view again shows it at once; r reads it again.
@@ -269,7 +268,8 @@ const failedLines = (x: Ctx): Seg[][] => {
 	const spend = failed.filter(s => U.SPEND_KINDS.includes(s.kind));
 	const agy = failed.filter(s => s.kind === 'agy-limits');
 	return [
-		spend.length ? [[copy.usage.failedLine(spend.map(s => ({name: s.name, error: s.error}))), c.err]] : [],
+		// Every one that couldn't be read on one line: Sources has each one's error.
+		spend.length ? [[copy.usage.failedLine(spend.map(s => s.name)), c.err]] : [],
 		...agy.map((s): Seg[] => [[copy.usage.agyFailed(s.name, s.error), c.err]]),
 		x.report.agyLimits === 'not set up' ? [[copy.usage.agyNotSetUp, c.warn]] : [],
 	];
@@ -404,8 +404,6 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, sel: Entity[], selected:
 		else counted.push({names: [fullName(l)], ...k});
 	}
 	const unsplit = x.limits.filter(l => split(x, l).state === 'unsplit').map(fullName);
-	const split0 = x.limits.map(l => split(x, l)).find(s => s.state === 'split');
-	const missing = split0?.state === 'split' ? split0.missing : [];
 	const unknownCells = x.limits.some(l => x.all.some(e => cellOf(x, l, e).kind === 'unknown'));
 	const relayAt = x.limits.find(l => l.readAt !== null)?.readAt ?? null;
 	// Used, but no machine read logged any of it: the use came from somewhere unread.
@@ -421,7 +419,6 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, sel: Entity[], selected:
 		[[copy.usage.summary.total, c.muted], [amt(U.sumOf(x.report.entities, week)), undefined, true]],
 		billedSegs(x, W),
 		...failedLines(x),
-		missing.length ? [[copy.usage.summary.upper(missing), c.warn]] : [],
 		unknownCells ? [[copy.usage.summary.unknownShare, c.muted]] : [],
 		relayAt !== null ? [[copy.usage.summary.relayLimits(clock(relayAt, x.now)), c.muted]] : [],
 		unlogged.length ? [[copy.usage.summary.unlogged(unlogged), c.warn]] : [],
@@ -723,7 +720,7 @@ const modelsTab = (g: Grid, W: number, H: number, x: Ctx, ri: number) => {
 // ================================================================== tab 5: Sources
 // Returns how far it can scroll.
 const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scroll: number): number => {
-	// T3's, then the relay's (Antigravity's), as the summary has them.
+	// T3's, then Antigravity's from the report, as the summary has them.
 	const all = [...live, ...x.limits.filter(l => l.readAt !== null)];
 	const r = x.report;
 	type Row = Seg[];
@@ -799,7 +796,8 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 
 // ================================================================== while it is read
 const STATE_GLYPH: Record<SourceProgress['state'], [string, string]> = {waiting: [gl.pending, c.muted], reading: ['', c.accent], done: [gl.tick, c.ok], failed: [gl.cross, c.err]};
-const reading = (g: Grid, W: number, H: number, live: U.Limit[], progress: SourceProgress[] | null, relay: string, tick: number, now: number) => {
+const reading = (g: Grid, W: number, H: number, live: U.Limit[], busy: {reader: string; progress: SourceProgress[] | null} | null, tick: number, now: number) => {
+	const progress = busy?.progress ?? null;
 	let y = 0;
 	g.put(0, y++, [[copy.usage.reading.limits, undefined, true], [copy.usage.reading.limitsSubtitle, c.muted]], W);
 	const lab = 24;
@@ -810,11 +808,12 @@ const reading = (g: Grid, W: number, H: number, live: U.Limit[], progress: Sourc
 		g.put(lab + bw + 3, y++, [[pctText(l.window.usedPct).padStart(4), pctCol(l.window.usedPct), true], [l.ref ? `  ${copy.usage.resetsIn}${duration(l.ref.resetsAt - now)}` : '', c.muted]], W);
 	}
 	if (!live.length) g.put(0, y++, [[copy.usage.noLimits, c.muted]], W);
-	// T3 doesn't report Antigravity's limits: the relay reads them with the report.
+	// T3 doesn't report Antigravity's limits: agy reads them with the report.
 	g.put(0, y++, [[copy.usage.reading.relayLater, c.muted]], W);
 	y++;
+	if (!busy) return;
 	if (!progress) {
-		g.put(0, y++, [[`${gl.spinner[tick % gl.spinner.length]} `, c.accent], [copy.usage.reading.asking(relay), c.muted]], W);
+		g.put(0, y++, [[`${gl.spinner[tick % gl.spinner.length]} `, c.accent], [copy.usage.reading.asking(busy.reader), c.muted]], W);
 		return;
 	}
 	const done = progress.filter(p => p.state === 'done' || p.state === 'failed').length;
@@ -871,18 +870,10 @@ const Chrome = ({tabs, tab, width, height, subtitle, footer, children}: {tabs: b
 	</Box>
 );
 
-// The relay from settings.json, or why there is none to use.
-type Relay = {kind: 'relay'; host: string} | {kind: 'unset'} | {kind: 'bad'; error: string};
-const relayOf = (): Relay => {
-	try {
-		const host = readSettings().usageRelay;
-		return host === null ? {kind: 'unset'} : {kind: 'relay', host};
-	} catch (e) {
-		// A settings file t3tui can't use is said on screen, in its own words.
-		if (e instanceof SettingsError) return {kind: 'bad', error: e.message};
-		throw e;
-	}
-};
+// The machine a read runs on, as the backend picks it (Backend.usageReader).
+type Reader = CollectOptions['reader'];
+// The last report read while t3tui runs, and the machine it was read on.
+export type KeptUsage = {report: UsageReport; reader: string};
 
 export type ReadUsage = (opts: CollectOptions) => Promise<UsageReport>;
 
@@ -893,17 +884,18 @@ export const UsageView = ({
 	kept,
 	onRead,
 	read,
+	pickReader,
 	onClose,
 }: {
 	width: number;
 	height: number;
 	usage: Usage; // T3's live limits
-	kept: UsageReport | null; // the last report read while t3tui runs
-	onRead: (report: UsageReport) => void;
+	kept: KeptUsage | null;
+	onRead: (kept: KeptUsage) => void;
 	read: ReadUsage; // collectUsage, or a stand-in in the tests
+	pickReader: () => Reader; // asked at each read, since machines come and go; throws when none is up
 	onClose: () => void;
 }) => {
-	const [relay] = useState(relayOf);
 	const [tab, setTab] = useState(0);
 	const [sel, setSel] = useState(0); // a row of the summary table
 	const [mid, setMid] = useState<string | null>(null); // the entity on the Machines tab
@@ -912,21 +904,32 @@ export const UsageView = ({
 	const [mi, setMi] = useState(1);
 	const [scroll, setScroll] = useState(0);
 	const scrollMax = useRef(0);
-	// A read under way: each source's progress once the relay has listed them.
-	const [busy, setBusy] = useState<{progress: SourceProgress[] | null; since: number} | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	// A read under way: the machine it runs on, and each source's progress once
+	// that machine has listed them.
+	const [busy, setBusy] = useState<{reader: string; progress: SourceProgress[] | null; since: number} | null>(null);
+	// Why the last read failed, and on which machine; `reader` is null when no
+	// machine was up to read on.
+	const [error, setError] = useState<{reader: string | null; message: string} | null>(null);
 	const [reads, setReads] = useState(kept ? 0 : 1); // bumped by r; opening with no report reads at once
 	const usageNow = useRef(usage);
 	usageNow.current = usage;
 	const tick = useTick(busy ? 120 : 30_000);
 
 	useEffect(() => {
-		if (relay.kind !== 'relay' || reads === 0) return;
+		if (reads === 0) return;
+		let reader: Reader;
+		try {
+			reader = pickReader();
+		} catch (e) {
+			// No machine is up to read on: said on screen, and r asks again.
+			setError({reader: null, message: (e as Error).message});
+			return;
+		}
 		const abort = new AbortController();
-		setBusy({progress: null, since: Date.now()});
+		setBusy({reader: reader.label, progress: null, since: Date.now()});
 		setError(null);
 		read({
-			relay: relay.host,
+			reader,
 			windows: U.windowRefs(U.limitsOf(usageNow.current)),
 			tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
 			days: 365,
@@ -936,20 +939,20 @@ export const UsageView = ({
 			report => {
 				if (abort.signal.aborted) return;
 				setBusy(null);
-				onRead(report);
+				onRead({report, reader: reader.label});
 			},
 			(e: Error) => {
 				// Closing the view stops the read: that is no error to show.
 				if (abort.signal.aborted) return;
 				setBusy(null);
-				setError(e.message);
+				setError({reader: reader.label, message: e.message});
 			},
 		);
 		return () => abort.abort();
 	}, [reads]);
 
 	const now = Date.now();
-	const report = kept;
+	const report = kept?.report ?? null;
 	const x = report ? ctxOf(report, usage, now) : null;
 	const live = U.limitsOf(usage);
 	const week = report ? U.lastDays(report, 7) : [];
@@ -965,7 +968,7 @@ export const UsageView = ({
 			if (x && tab === 1) return go(0);
 			return onClose();
 		}
-		if (plain && input === 'r' && relay.kind === 'relay' && !busy) return setReads(n => n + 1);
+		if (plain && input === 'r' && !busy) return setReads(n => n + 1);
 		if (!x) return;
 		const n = Number(input);
 		if (plain && Number.isInteger(n) && n >= 1 && n <= TABS.length) return go(n - 1);
@@ -992,52 +995,37 @@ export const UsageView = ({
 
 	const W = width - 2;
 	const H = height - CHROME;
-	const host = relay.kind === 'relay' ? relay.host : '';
 	const failedCount = report ? U.failedSources(report).length : 0;
 	const wide = width >= 120;
 	const busyText = (b: NonNullable<typeof busy>) => {
 		const done = b.progress ? b.progress.filter(p => p.state === 'done' || p.state === 'failed').length : null;
-		return copy.usage.readingAgain(host, done, b.progress?.length ?? null, Math.floor((now - b.since) / 1000));
+		return copy.usage.reading.progress(b.reader, done, b.progress?.length ?? null, Math.floor((now - b.since) / 1000));
 	};
 	const subtitle: Seg[] =
-		relay.kind !== 'relay'
-			? []
-			: report
-				? [
-						[wide ? copy.usage.dollarsLong : copy.usage.dollarsShort, c.muted],
-						...(busy
-							? ([[` ${gl.dot} ${busyText(busy)}`, c.accent]] as Seg[])
-							: error
-								? ([[` ${gl.dot} ${copy.usage.readFailed(error)}`, c.err]] as Seg[])
-								: ([[` ${gl.dot} ${copy.usage.readAt(host, clock(report.readAt, now))}`, c.muted]] as Seg[])),
-						...(failedCount ? ([[` ${gl.dot} ${copy.usage.failedCount(failedCount)}`, c.err]] as Seg[]) : []),
-					]
-				: busy
-					? [[busyText(busy), c.muted]]
-					: [];
+		kept && report
+			? [
+					[wide ? copy.usage.dollarsLong : copy.usage.dollarsShort, c.muted],
+					...(busy
+						? ([[` ${gl.dot} ${busyText(busy)}`, c.accent]] as Seg[])
+						: error
+							? ([[` ${gl.dot} ${copy.usage.readFailed(error.message)}`, c.err]] as Seg[])
+							: ([[` ${gl.dot} ${copy.usage.readOn(kept.reader, clock(report.readAt, now))}`, c.muted]] as Seg[])),
+					...(failedCount ? ([[` ${gl.dot} ${copy.usage.failedCount(failedCount)}`, c.err]] as Seg[]) : []),
+				]
+			: busy
+				? [[busyText(busy), c.muted]]
+				: [];
 
 	let body: ReactNode;
 	let keys: [string, string][];
-	if (relay.kind === 'unset' || relay.kind === 'bad') {
-		// A heading, then each paragraph wrapped, a blank line between them.
-		const [head, ...paras] = relay.kind === 'unset' ? copy.usage.noRelay(SETTINGS_FILE) : [copy.usage.badSettings, relay.error];
+	if (!report && error) {
 		body = paint(W, H, g => {
-			let y = 0;
-			g.put(0, y++, [[head!, undefined, true]], W);
-			for (const p of paras) {
-				y++;
-				for (const l of wrapText(p, W)) g.put(0, y++, [[l, relay.kind === 'bad' ? c.err : c.muted]], W);
-			}
-		});
-		keys = [['esc', copy.usage.keys.close]];
-	} else if (!report && error) {
-		body = paint(W, H, g => {
-			g.put(0, 0, [[copy.usage.failedTitle(host), c.err, true]], W);
-			wrapText(error, W).forEach((l, i) => g.put(0, 2 + i, [[l, c.err]], W));
+			g.put(0, 0, [[error.reader === null ? copy.usage.noReaderTitle : copy.usage.failedTitle(error.reader), c.err, true]], W);
+			wrapText(error.message, W).forEach((l, i) => g.put(0, 2 + i, [[l, c.err]], W));
 		});
 		keys = [['r', copy.usage.keys.tryAgain], ['esc', copy.usage.keys.close]];
 	} else if (!report || !x) {
-		body = paint(W, H, g => reading(g, W, H, live, busy?.progress ?? null, host, tick, now));
+		body = paint(W, H, g => reading(g, W, H, live, busy, tick, now));
 		keys = [['esc', copy.usage.keys.stop]];
 	} else {
 		let max = 0;
@@ -1066,7 +1054,7 @@ export const UsageView = ({
 		];
 	}
 	return (
-		<Chrome tabs={!!x && relay.kind === 'relay'} tab={tab} width={width} height={height} subtitle={subtitle} footer={keySegs(keys)}>
+		<Chrome tabs={!!x} tab={tab} width={width} height={height} subtitle={subtitle} footer={keySegs(keys)}>
 			{body}
 		</Chrome>
 	);

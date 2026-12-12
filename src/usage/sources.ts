@@ -1,13 +1,13 @@
-// The list of sources, kept on the relay (see SourceConfig in types.ts).
+// The list of sources, read on the reader (see SourceConfig in types.ts).
 import {asObject, list, parseJson, text} from './json.ts';
 import type {SourceConfig} from './types.ts';
 
 export const SOURCES_FILE = '~/.config/t3tui/usage-sources.json';
 
 const KINDS: SourceConfig['kind'][] = ['ccusage', 'chad_llm', 'agy-limits'];
-const SOURCE_KEYS = ['name', 'group', 'kind', 'ssh'];
+const SOURCE_KEYS = ['name', 'host', 'group', 'kind', 'ssh'];
 
-// `where` names the file in errors (relay:path).
+// `where` names the file in errors (reader:path).
 export const parseSources = (content: string, where: string): SourceConfig[] => {
 	const root = asObject(parseJson(content, where), where);
 	const extra = Object.keys(root).filter(k => k !== 'sources');
@@ -21,8 +21,8 @@ export const parseSources = (content: string, where: string): SourceConfig[] => 
 		const kind = text(o, 'kind', `${what} (${name})`);
 		if (!KINDS.includes(kind as SourceConfig['kind'])) throw new Error(`${what} (${name}) has kind "${kind}"; it should be one of ${KINDS.join(', ')}`);
 		const ssh = list(o, 'ssh', `${what} (${name})`);
-		if (!ssh.every(a => typeof a === 'string' && a)) throw new Error(`${what} (${name}) needs "ssh" as a list of non-empty strings (empty for the relay itself)`);
-		return {name, group: text(o, 'group', `${what} (${name})`), kind: kind as SourceConfig['kind'], ssh: ssh as string[]};
+		if (!ssh.length || !ssh.every(a => typeof a === 'string' && a)) throw new Error(`${what} (${name}) needs "ssh" as a list of non-empty strings, the arguments that reach it with ssh`);
+		return {name, host: text(o, 'host', `${what} (${name})`), group: text(o, 'group', `${what} (${name})`), kind: kind as SourceConfig['kind'], ssh: ssh as string[]};
 	});
 	if (!sources.length) throw new Error(`${where} lists no sources`);
 	const names = sources.map(s => s.name);

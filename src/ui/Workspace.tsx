@@ -23,9 +23,8 @@ import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS,
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
-import {UsageView} from './UsageView.tsx';
 import {collectUsage} from '../usage/collect.ts';
-import type {UsageReport} from '../usage/types.ts';
+import {UsageView, type KeptUsage} from './UsageView.tsx';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
@@ -99,7 +98,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
 	// The last usage report read (⌘U), kept while t3tui runs so the Usage view
 	// shows it at once when opened again; r there reads it again.
-	const [usageReport, setUsageReport] = useState<UsageReport | null>(null);
+	const [usageReport, setUsageReport] = useState<KeptUsage | null>(null);
 	// What /move has heard from T3 about where the open thread can go. Each
 	// /move asks afresh, and only the latest ask's answer is kept.
 	const [moveList, setMoveList] = useState<MoveList>({state: 'asking'});
@@ -2062,7 +2061,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}
 
 	// The Usage view takes the whole window, thread list and all, for its table.
-	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.usage} kept={usageReport} onRead={setUsageReport} read={collectUsage} onClose={close} />;
+	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.usage} kept={usageReport} onRead={setUsageReport} read={collectUsage} pickReader={backend.usageReader} onClose={close} />;
 
 	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
 	// The thread list takes the whole height of the window on the left. Beside

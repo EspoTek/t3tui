@@ -1,4 +1,4 @@
-// Antigravity's limits, which T3 doesn't report, read through the relay, on
+// Antigravity's limits, which T3 doesn't report, read through the reader, on
 // the machine the agy-limits entry names, with agy's own /usage command (a
 // slash command, so it makes no model request). Its
 // JSON output carries each limit as fields (window, remaining_fraction,

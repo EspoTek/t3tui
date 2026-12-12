@@ -12,7 +12,7 @@ import * as U from '../usage/model.ts';
 // The Usage view (⌘U, /usage): what every machine's coding agents used,
 // against the accounts' limits, over the whole window. Six tabs:
 //   Summary  a row per machine or app (grouped), a column per limit, each
-//            cell a bar of that machine's points of the whole limit; ↑/↓
+//            cell that machine's points of the whole limit. ↑/↓
 //            and enter open a machine on Machines
 //   Machines one machine: its share of each limit, its models, its spend by
 //            day or week
@@ -22,11 +22,9 @@ import * as U from '../usage/model.ts';
 //   Spend    spend by day, week or month, split by group
 //   Models   models by API-equivalent $ over 7, 30, 90 or 365 days
 //   Sources  what was read from where, and what couldn't be
-// The limits are T3's, live; the rest is a UsageReport read on this machine,
-// or a linked one when this one's T3 is down (Backend.usageReader), which takes several
-// seconds over ssh, so the limits and each source's progress show while it
-// is read. The last report is kept while t3tui runs (`kept`), so opening the
-// view again shows it at once; r reads it again.
+// Show T3's figures during the initial check and open the tabs on the
+// first results. Only the completed report is kept across opens. It stays
+// visible during an automatic refresh or a manual one (r).
 
 // ================================================================== drawing
 // The body is painted on a grid of cells exactly W × H, so nothing ever wraps:
@@ -102,7 +100,7 @@ const segLen = (segs: Seg[]) => segs.reduce((s, x) => s + [...x[0]].length, 0);
 const present = (...lines: Seg[][]) => lines.filter(l => l.length);
 
 const FRAME = '#3a3a3a';
-const SEL_BG = '#303030';
+const SEL_BG = '#252b3b';
 const DIM = '#4a4a4a';
 const WHITE = '#ffffff';
 const EIGHTHS = ' ▏▎▍▌▋▊▉█';
@@ -181,9 +179,9 @@ const duration = (ms: number) => {
 const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions = {day: 'numeric', month: 'short'}) => new Date(`${d}T12:00:00`).toLocaleDateString('en-AU', opts);
 const longDay = (d: string) => dayLabel(d, {day: 'numeric', month: 'short', year: 'numeric'});
 // A time of day, with the day too when it isn't the same day as `near`.
-const clock = (ms: number, near: number) => {
+const clock = (ms: number, near: number, seconds = false) => {
 	const d = new Date(ms);
-	const time = d.toLocaleTimeString('en-AU', {hour: '2-digit', minute: '2-digit', hour12: false});
+	const time = d.toLocaleTimeString('en-AU', {hour: '2-digit', minute: '2-digit', second: seconds ? '2-digit' : undefined, hour12: false});
 	if (d.toDateString() === new Date(near).toDateString()) return time;
 	const day = (o: Intl.DateTimeFormatOptions) => d.toLocaleDateString('en-AU', o);
 	return `${day({weekday: 'short'})} ${day({day: 'numeric'})} ${day({month: 'short'})} ${time}`;
@@ -222,11 +220,11 @@ type Ctx = {
 	all: Entity[]; // in group order
 	color: (e: Entity) => string;
 	groupColor: (group: string) => string;
-	projects: U.Projects;
+	projects: U.Projects | null;
 };
-const ctxOf = (report: UsageReport, projects: U.Projects, usage: Usage, now: number): Ctx => {
+const ctxOf = (report: UsageReport, projects: U.Projects | null, live: U.Limit[], now: number): Ctx => {
 	// T3's limits on the three accounts, then Antigravity's from the report.
-	const limits = [...U.limitsOf(usage).filter(l => l.account !== null), ...U.relayLimitsOf(report.relayLimits, report.readAt)];
+	const limits = [...live.filter(l => l.account !== null), ...U.relayLimitsOf(report.relayLimits, report.readAt).filter(l => current(l, now))];
 	const groups = U.groupsOf(report).map((gr, i) => ({...gr, color: GROUP_COLORS[i % GROUP_COLORS.length]!}));
 	const all = groups.flatMap(gr => gr.entities);
 	return {
@@ -270,8 +268,8 @@ const whoIs = (x: Ctx, among: U.Project[], p: U.Project, w: number): Who => ({
 	label: projectLabel(p, w),
 	color: ENTITY_COLORS[Math.max(0, among.indexOf(p)) % ENTITY_COLORS.length]!,
 	es: p.parts,
-	cell: l => U.projectCell(x.report, x.projects, p, split(x, l)),
-	sum: (days, keep) => U.projectSum(x.report, x.projects, p, days, keep),
+	cell: l => U.projectCell(x.report, x.projects!, p, split(x, l)),
+	sum: (days, keep) => U.projectSum(x.report, x.projects!, p, days, keep),
 });
 // The rows a table shows: those that used a limit or spent anything in 7 days.
 const active = (x: Ctx, who: Who) => x.limits.some(l => who.cell(l).kind === 'pts') || (who.sum(U.lastDays(x.report, 7))?.usd ?? 0) >= 0.005;
@@ -317,92 +315,76 @@ const unpricedSegs = (on: {label: string; es: Entity[]}[], days: string[], extra
 
 // Limits that are used, but that no machine read logged any use of: it came from somewhere unread.
 const unloggedSegs = (x: Ctx): Seg[] => {
+	if (x.report.pending.length) return [];
 	const unlogged = x.limits.filter(l => {
 		const s = split(x, l);
 		return s.state === 'split' && s.total < 0.005;
 	});
 	return unlogged.length ? [[copy.usage.summary.unlogged(unlogged.map(fullName)), c.warn]] : [];
 };
-// Points against an older figure of the limit than the live one beside them.
-const staleSegs = (x: Ctx): Seg[] => {
-	const stale = x.limits.flatMap(l => {
-		const s = split(x, l);
-		return s.state === 'split' && s.usedPct !== l.window.usedPct ? [{name: fullName(l), then: pctText(s.usedPct), now: pctText(l.window.usedPct)}] : [];
-	});
-	return stale.length ? [[copy.usage.summary.stale(clock(x.report.readAt, x.now), stale), c.warn]] : [];
-};
-
 // ================================================================== the table of Summary and Projects
 // A row for each of `groups`' rows, under its group's name when it has one,
 // and a column per limit. `notes` go at the foot.
 type Group = {name: string | null; color: string; rows: Who[]};
-const table = (g: Grid, W: number, H: number, x: Ctx, t: {title: string; subtitle: string; labelW: number; groups: Group[]; selected: Who | null; empty: string; notes: Seg[][]}) => {
-	const wide = W >= 120;
-	const lw = t.labelW;
-	const dw = 9;
-	const avail = W - lw - dw - 1;
-	// Column widths for a set of columns: the 5-hour ones narrow first when the
-	// 7-day ones would be too narrow for a bar.
-	const widths = (ls: U.Limit[]) => {
-		const n5 = ls.filter(l => l.span === '5h').length;
-		const n7 = ls.length - n5;
-		const cw5 = n7 ? (wide && (avail - n5 * 13) / n7 >= 16 ? 13 : 9) : Math.floor(avail / Math.max(1, n5));
-		return {cw5, cw7: n7 ? Math.floor((avail - n5 * cw5) / n7) : cw5};
-	};
-	// A column too narrow for its figures leaves the unused ones out (5-hour
-	// ones first, last first): they have nothing to split, and a note names them.
-	const MIN_COL = 8;
+const table = (g: Grid, W: number, H: number, x: Ctx, t: {title: string; subtitle: string; total: U.Amount; labelW: number; groups: Group[]; selected: Who | null; empty: string; notes: Seg[][]}) => {
+	const week = U.lastDays(x.report, 7);
+	const lw = Math.min(t.labelW, W < 95 ? 18 : 26);
+	const avail = W - lw - 9;
+	// Keep the labels and figures on the same right edge. Give unused
+	// windows up first when a terminal is too narrow to distinguish them.
 	let cols = x.limits;
-	while (widths(cols).cw7 < MIN_COL) {
-		const drop = [...cols].reverse().sort((a, b) => (a.span === '5h' ? 0 : 1) - (b.span === '5h' ? 0 : 1)).find(l => split(x, l).state === 'unused');
+	while (cols.length * 9 > avail) {
+		const drop = cols.findLast(l => l.window.usedPct === 0 && l.span === '5h') ?? cols.findLast(l => l.window.usedPct === 0);
 		if (!drop) break;
 		cols = cols.filter(l => l !== drop);
 	}
 	const hidden = x.limits.filter(l => !cols.includes(l));
-	const {cw5, cw7} = widths(cols);
-	const cwOf = (l: U.Limit) => (l.span === '5h' ? cw5 : cw7);
-	const xs: number[] = [];
-	let at = lw;
-	for (const l of cols) xs.push(at), (at += cwOf(l));
-	const week = U.lastDays(x.report, 7);
-	const models = cols.some(l => l.window.model !== null);
-	const head = models ? 4 : 3; // the rows above the table's first
-
-	g.put(0, 0, [
-		[t.title, undefined, true],
-		[t.subtitle, c.muted],
-	]);
+	const edge = (i: number) => lw + Math.floor((avail * i) / cols.length);
+	const compact = H < 19;
+	const top = compact ? 5 : 6;
+	const resetY = top - 2;
+	g.put(0, 0, [[t.title, c.accent, true]], lw);
+	g.put(0, 1, [[copy.usage.summary.window, c.muted]]);
+	g.put(0, 2, [[copy.usage.summary.used, undefined, true]]);
+	if (!compact) g.put(0, 3, [[copy.usage.summary.pace, c.muted]]);
+	g.put(0, resetY, [[copy.usage.summary.reset, c.muted]]);
+	g.right(W, 0, [[copy.usage.machine.spend, c.accent, true]]);
+	g.right(W, 1, [[copy.usage.summary.dollarColumn, c.muted]]);
+	g.right(W, 2, [[amt(t.total), undefined, true]]);
+	if (!cols.length) g.put(lw, 0, [[copy.usage.noLimits, c.muted]], W - 10);
 	cols.forEach((l, i) => {
-		const cw = cwOf(l);
-		const first = cols.findIndex(m => m.provider === l.provider && m.accountLabel === l.accountLabel) === i;
-		// The model a window is for goes on a row of its own when any has one.
-		const long = limitName(l, wide, first, !models);
-		g.put(xs[i]! + 1, 1, [[long.length < cw - 1 ? long : limitName(l, false, first, !models), accountColor(l), true]], xs[i]! + cw);
-		if (models && l.window.model) g.put(xs[i]! + 1, 2, [[l.window.model, accountColor(l)]], xs[i]! + cw);
-		const s = split(x, l);
-		const sub =
-			s.state === 'unused'
-				? unusedText(l).length < cw
-					? unusedText(l)
-					: copy.usage.unused
-				: s.state === 'unsplit'
-					? copy.usage.cantSplit.length < cw
-						? copy.usage.cantSplit
-						: copy.usage.notSplit
-					: l.ref
-						? (cw >= 18 ? copy.usage.resetsIn : '') + duration(l.ref.resetsAt - x.now)
-						: '';
-		g.put(xs[i]! + 1, head - 1, [[sub, c.muted]], xs[i]! + cw);
+		const color = accountColor(l);
+		const right = edge(i + 1) - 1;
+		const w = right - edge(i);
+		// Each account spans its own group of columns.
+		const same = (other: U.Limit | undefined) => other?.provider === l.provider && other.accountLabel === l.accountLabel;
+		if (!same(cols[i - 1])) {
+			let end = i + 1;
+			while (same(cols[end])) end++;
+			const space = edge(end) - edge(i) - 1;
+			const name = fit(l.accountLabel, space).trimEnd();
+			const left = Math.floor((space - name.length) / 2);
+			const rule = (n: number) => '─'.repeat(Math.max(0, n - 1));
+			g.put(edge(i), 0, [[rule(left), color]]);
+			g.put(edge(i) + left, 0, [[name, color, true], [' ' + rule(space - name.length - left), color]], edge(end));
+		}
+		const model = l.window.model === 'Claude and GPT' ? 'C+GPT' : l.window.model === 'Gemini' && w < 9 ? 'Gem' : l.window.model;
+		const label = l.span && model ? `${l.span} ${model}` : limitName(l, false, false);
+		g.right(right, 1, [[fit(label, w).trimEnd(), color]]);
+		g.right(right, 2, [[pctText(l.window.usedPct), pctCol(l.window.usedPct), true]]);
+		if (!compact) g.put(edge(i), 3, gauge(l.window.usedPct, U.elapsedPct(l, x.now), w, color));
+		const reset = l.window.resetsAt === null ? (l.readAt === null ? '—' : copy.usage.unused) : duration(l.window.resetsAt - x.now);
+		g.right(right, resetY, [[fit(reset.length > w ? reset.replace(' ', '') : reset, w).trimEnd(), c.muted]]);
 	});
-	g.right(W, 1, [['$', c.muted, true]]);
-	g.right(W, head - 1, [[copy.usage.summary.dollarColumn, c.muted]]);
+	g.put(0, top - 1, [['─'.repeat(W), FRAME]]);
+	if (!compact) g.put(0, top - 1, [[t.subtitle + ' ', c.muted]], W - 18);
 
-	// A cell: a framed bar over the whole limit when there's room, then the points.
+	// A small bar is useful only if there's room for it beside the points.
 	const cellSegs = (cw: number, k: U.Cell, color: string): Seg[] => {
-		const bw = cw - 9;
-		if (k.kind !== 'pts') return k.kind === 'unsplit' ? [] : [[' '.repeat(Math.max(0, cw - 2)) + (k.kind === 'nologs' ? '—' : k.kind === 'unknown' ? '?' : gl.dot), c.muted]];
+		if (k.kind !== 'pts') return k.kind === 'unsplit' ? [] : [[(k.kind === 'nologs' ? '—' : k.kind === 'unknown' ? '?' : gl.dot).padStart(cw - 1), c.muted]];
+		const bw = cw - 8;
 		const num = ptsText(k);
-		return [...(bw >= 3 ? framed([[bar(k.points, 100, bw), color]], bw) : [[' '.repeat(Math.max(0, cw - 7))] as Seg]), [num.padStart(6), undefined, true], [' ']];
+		return bw >= 5 ? [[bar(k.points, 100, bw).padEnd(bw), color], [num.padStart(7), undefined, true]] : [[num.padStart(cw - 1), color, true]];
 	};
 	type Line = {who?: Who; paint: (y: number) => void};
 	const lines: Line[] = [];
@@ -418,7 +400,7 @@ const table = (g: Grid, W: number, H: number, x: Ctx, t: {title: string; subtitl
 						const p = ks.reduce((s, k) => s + (k.kind === 'pts' ? k.points : 0), 0);
 						// A bound when any of its machines' is; nothing when one of them isn't known.
 						const mark = ks.some(k => k.kind === 'pts' && k.bound === 'upper') ? '≤' : ks.some(k => k.kind === 'pts' && k.bound === 'lower') ? '≥' : '';
-						if (p > 0 && !ks.some(k => k.kind === 'unknown')) g.right(xs[i]! + cwOf(l) - 1, y, [[p < 0.05 ? (mark === '≥' ? '≥0.0' : '<0.1') : mark + pts(p), c.muted]]);
+						if (p > 0 && !ks.some(k => k.kind === 'unknown')) g.right(edge(i + 1) - 1, y, [[p < 0.05 ? (mark === '≥' ? '≥0.0' : '<0.1') : mark + pts(p), c.muted]]);
 					});
 					g.right(W, y, [[amt(U.sumOf(gr.rows.flatMap(who => who.es), week)), c.muted]]);
 				},
@@ -430,30 +412,26 @@ const table = (g: Grid, W: number, H: number, x: Ctx, t: {title: string; subtitl
 				paint: y => {
 					const on = t.selected === who;
 					if (on) g.shade(0, y, W, SEL_BG), g.put(0, y, [['▌', c.accent, true, SEL_BG]]);
-					g.put(indent, y, [[fit(who.label, lw - indent - 1).trimEnd()]], lw);
-					cols.forEach((l, i) => g.put(xs[i]!, y, cellSegs(cwOf(l), who.cell(l), who.color), xs[i]! + cwOf(l)));
+					g.put(indent, y, [[fit(who.label, lw - indent - 1).trimEnd(), on ? WHITE : undefined, on]], lw);
+					cols.forEach((l, i) => g.put(edge(i), y, cellSegs(edge(i + 1) - edge(i), who.cell(l), accountColor(l)), edge(i + 1)));
 					g.right(W, y, [[amt(who.sum(week))]]);
 					if (on) g.shade(0, y, W, SEL_BG);
 				},
 			});
 	}
-	const notes = present(...t.notes, hidden.length ? [[copy.usage.summary.hidden(hidden.map(l => `${fullName(l)} ${unusedText(l)}`)), c.muted]] : []);
-
-	const top = head;
-	const room = Math.max(1, H - notes.length - 2 - top);
-	const totalY = top + Math.min(room, lines.length);
+	// Keep the selected row visible even at the minimum 80 × 20. Full
+	// source errors and exact window boundaries live on Sources.
+	const notes = present(x.report.pending.length ? [[copy.usage.reading.waiting(x.report.pending), c.accent]] : [], ...t.notes, hidden.length ? [[copy.usage.summary.hidden(hidden.length), c.muted]] : []);
+	const budget = Math.max(1, H - top - Math.min(lines.length, 8));
+	const shown = notes.slice(0, budget);
+	const room = Math.max(1, H - top - shown.length - (compact ? 0 : 1));
 	const selLine = lines.findIndex(l => l.who !== undefined && l.who === t.selected);
 	const first = lines.length <= room ? 0 : Math.max(0, Math.min(selLine - Math.floor(room / 2), lines.length - room));
+	if (lines.length > room) g.right(W, top - 1, [[copy.usage.summary.rows(first + 1, first + room, lines.length), c.accent]]);
 	lines.slice(first, first + room).forEach((l, i) => l.paint(top + i));
 	if (!lines.length) g.put(2, top, [[t.empty, c.muted]], W);
-	g.put(0, totalY + (lines.length ? 0 : 1), [[copy.usage.summary.used, undefined, true], [lines.length > room ? copy.usage.summary.rows(first + 1, first + room, lines.length) : '', c.muted]], lw);
-	cols.forEach((l, i) => {
-		const cw = cwOf(l);
-		const bw = cw - 9;
-		const pct: Seg = [pctText(l.window.usedPct).padStart(6), pctCol(l.window.usedPct), true];
-		g.put(xs[i]!, totalY + (lines.length ? 0 : 1), bw >= 3 ? [['▕', FRAME], ...gauge(l.window.usedPct, U.elapsedPct(l, x.now), bw, accountColor(l)), ['▏', FRAME], pct] : [[' '.repeat(Math.max(0, cw - 7))], pct], xs[i]! + cw);
-	});
-	notes.forEach((n, i) => g.put(0, H - notes.length + i, n, W));
+	const start = Math.min(H - shown.length, top + Math.max(1, lines.length) + 1);
+	shown.forEach((n, i) => g.put(0, start + i, n, W));
 };
 
 // ================================================================== tab 1: Summary, a row per machine
@@ -466,16 +444,6 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: n
 		return a !== null && !a.partial;
 	});
 	const unknown = quiet.filter(e => !none.includes(e));
-	// Limits that start alike share one note.
-	const counted: {names: string[]; from: string[]; start: string}[] = [];
-	for (const l of x.limits) {
-		const s = split(x, l);
-		const k = s.state === 'split' ? countedFrom(s, x.now) : null;
-		if (!k) continue;
-		const same = counted.find(c0 => c0.start === k.start && c0.from.join() === k.from.join());
-		if (same) same.names.push(fullName(l));
-		else counted.push({names: [fullName(l)], ...k});
-	}
 	const unsplit = x.limits.filter(l => split(x, l).state === 'unsplit').map(fullName);
 	const unknownCells = x.limits.some(l => x.all.some(e => cellOf(x, l, e).kind === 'unknown'));
 	const relayAt = x.limits.find(l => l.readAt !== null)?.readAt ?? null;
@@ -484,22 +452,20 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: n
 		return s.state === 'split' ? s.unpriced : [];
 	});
 	const notes = present(
-		[[copy.usage.summary.total, c.muted], [amt(U.sumOf(x.report.entities, week)), undefined, true]],
 		billedSegs(x, W),
 		...failedLines(x, copy.usage.failedLine),
 		unknownCells ? [[copy.usage.summary.unknownShare, c.muted]] : [],
 		relayAt !== null ? [[copy.usage.summary.relayLimits(clock(relayAt, x.now)), c.muted]] : [],
 		unloggedSegs(x),
 		none.length || unknown.length ? [[copy.usage.summary.quiet(none.map(e => e.label), unknown.map(e => e.label)), c.muted]] : [],
-		counted.length ? [[copy.usage.summary.counted(counted), c.muted]] : [],
 		unsplit.length ? [[copy.usage.summary.unsplit(unsplit), c.muted]] : [],
-		staleSegs(x),
 		unpricedSegs(x.all.map(e => whoOf(x, e)), week, splitUnpriced),
 	);
 	table(g, W, H, x, {
 		title: copy.usage.summary.title,
+		total: U.sumOf(x.report.entities, week),
 		subtitle: wide ? copy.usage.summary.subtitle : copy.usage.summary.subtitleShort,
-		labelW: wide ? 22 : 20,
+		labelW: W >= 100 ? 23 : 20,
 		groups: x.groups.map(gr => ({name: gr.group, color: gr.color, rows: rows.filter(r => gr.entities.some(e => e.id === r.key))})),
 		selected: rows[selected] ?? null,
 		empty: copy.usage.summary.noRows,
@@ -586,7 +552,7 @@ const detail = (g: Grid, W: number, H: number, x: Ctx, {who, about, at, of, mach
 	// What its figures may be missing, at the foot: for a project, what machines
 	// that couldn't be read may hold of it.
 	const failed = U.missingSpend(x.report);
-	const missing = machines ? [...(failed.length ? [[[copy.usage.projects.failedLine(failed), c.err]] as Seg[]] : []), ...folderLines(x)] : [];
+	const missing = machines ? [...failedLines(x, copy.usage.projects.failedLine), ...folderLines(x)] : [];
 	const notes: Seg[][] = missing.length ? missing : [[[copy.usage.unknownDays, c.muted]]];
 	// On a short screen the blank lines go when the chart wouldn't fit with them.
 	const CHART = 6; // its title, 4 rows and its legend
@@ -724,25 +690,26 @@ const projectNotes = (x: Ctx, rows: Who[], failed: (names: string[]) => string):
 	...folderLines(x),
 	x.limits.some(l => rows.some(r => r.cell(l).kind === 'unknown')) ? [[copy.usage.projects.unknownShare, c.muted]] : [],
 	unloggedSegs(x),
-	staleSegs(x),
+
 	unpricedSegs(rows, U.lastDays(x.report, 7)),
 ];
 const projectsTab = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: number) => {
 	const t = copy.usage.projects;
 	const week = U.lastDays(x.report, 7);
-	const quiet = x.projects.list.length - rows.length;
-	const none = x.projects.list.find(p => p.kind === 'none');
+	const quiet = x.projects!.list.length - rows.length;
+	const none = x.projects!.list.find(p => p.kind === 'none');
 	table(g, W, H, x, {
 		title: t.title,
+		total: U.sumOf(x.report.entities, week),
 		subtitle: W >= 120 ? t.subtitle : t.subtitleShort,
 		labelW: labelW(W, rows),
 		groups: [{name: null, color: OTHER, rows}],
 		selected: rows[selected] ?? null,
 		empty: copy.usage.summary.noRows,
 		notes: [
-			[[copy.usage.summary.total, c.muted], [amt(U.sumOf(x.report.entities, week)), undefined, true], [quiet ? t.quiet(quiet) : '', c.muted]],
 			billedSegs(x, W),
 			...projectNotes(x, rows, t.failedLine),
+			quiet ? [[t.quiet(quiet), c.muted]] : [],
 			none && rows.some(r => r.key === none.key) ? [[t.noneLine(projectAbout(none)), c.muted]] : [],
 		],
 	});
@@ -753,13 +720,14 @@ const threadsTab = (g: Grid, W: number, H: number, x: Ctx, p: U.Project, rows: W
 	const quiet = p.members.length - rows.length;
 	table(g, W, H, x, {
 		title: t.kinds.scratch,
+		total: U.projectSum(x.report, x.projects!, p, U.lastDays(x.report, 7)),
 		subtitle: W >= 120 ? t.threadsSubtitle : t.threadsSubtitleShort,
 		labelW: labelW(W, rows),
 		groups: [{name: null, color: OTHER, rows}],
 		selected: rows[selected] ?? null,
 		empty: t.noThreads,
 		notes: [
-			[[copy.usage.machine.spend, undefined, true], ...SPEND_COLS.flatMap(([label, n]): Seg[] => [[`  ${label} `, c.muted], [amt(U.projectSum(x.report, x.projects, p, U.lastDays(x.report, n))), undefined, true]])],
+			[[copy.usage.machine.spend, undefined, true], ...SPEND_COLS.flatMap(([label, n]): Seg[] => [[`  ${label} `, c.muted], [amt(U.projectSum(x.report, x.projects!, p, U.lastDays(x.report, n))), undefined, true]])],
 			quiet ? [[t.quietThreads(quiet), c.muted]] : [],
 			...projectNotes(x, rows, copy.usage.failedLine),
 		],
@@ -881,21 +849,22 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 	type Row = Seg[];
 	const nw = 20;
 	const gw = 14;
-	const kw = 20;
-	const sw = 20;
+	const kw = W < 100 ? 11 : 20;
+	const sw = 19;
 	const fw = 14;
 	const lines: Row[] = [];
-	lines.push([[fit(copy.usage.sources.source, nw) + fit(copy.usage.sources.group, gw) + fit(copy.usage.sources.readWith, kw) + fit(copy.usage.sources.status, sw) + fit(copy.usage.sources.from, fw) + copy.usage.sources.note, c.muted]]);
+	if (r.pending.length) lines.push([[copy.usage.reading.waiting(r.pending), c.accent]]);
+	lines.push([[fit(copy.usage.sources.source, nw) + fit(copy.usage.sources.group, gw) + fit(copy.usage.sources.readWith, kw) + fit(copy.usage.sources.status, sw) + fit(copy.usage.sources.from, fw) + (W < 100 ? '' : copy.usage.sources.note), c.muted]]);
 	for (const s of r.sources) {
 		const from = s.ok ? U.historyOfSource(r, s.name) : null;
 		lines.push([
 			[fit(s.name, nw)],
 			[fit(s.group, gw), c.muted],
-			[fit(copy.usage.sources.kind[s.kind], kw), c.muted],
+			[fit(W < 100 && s.kind === 'chad_llm' ? s.kind : copy.usage.sources.kind[s.kind], kw), c.muted],
 			s.ok ? [fit(`${gl.tick} ${copy.usage.sources.read(s.seconds)}`, sw), c.ok] : [fit(`${gl.cross} ${copy.usage.sources.failed}`, sw), c.err],
 			// A source of Antigravity's limits keeps no records of spend.
 			[fit(s.kind === 'agy-limits' ? '' : s.ok ? (from ? longDay(from) : copy.usage.sources.noRecords) : '—', fw), s.ok && from ? undefined : c.muted],
-			s.ok && s.folderProblems.length ? [copy.usage.sources.foldersFailed, c.err] : s.ok ? [s.note ?? (s.kind === 'chad_llm' ? copy.usage.sources.apps(s.entities.length) : s.kind === 'agy-limits' ? copy.usage.sources.agyNote : ''), c.muted] : [s.error, c.err],
+			W < 100 ? [''] : s.ok && s.folderProblems.length ? [copy.usage.sources.foldersFailed, c.err] : s.ok ? [s.note ?? (s.kind === 'chad_llm' ? copy.usage.sources.apps(s.entities.length) : s.kind === 'agy-limits' ? copy.usage.sources.agyNote : ''), c.muted] : [s.error, c.err],
 		]);
 	}
 	// What went wrong with each source that couldn't be read, in full.
@@ -944,7 +913,7 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 		[[copy.usage.unknownDays, c.muted]],
 	);
 	const room = Math.max(1, H - notes.length - 1);
-	const max = Math.max(0, lines.length - room);
+	const max = lines.length > room ? lines.length - room + 1 : 0;
 	const s = Math.min(scroll, max);
 	const shown = max ? lines.slice(s, s + room - 1) : lines;
 	shown.forEach((l, i) => g.put(0, i, l, W));
@@ -957,34 +926,36 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 const STATE_GLYPH: Record<SourceProgress['state'], [string, string]> = {waiting: [gl.pending, c.muted], reading: ['', c.accent], done: [gl.tick, c.ok], failed: [gl.cross, c.err]};
 const reading = (g: Grid, W: number, H: number, live: U.Limit[], busy: {reader: string; progress: SourceProgress[] | null} | null, tick: number, now: number) => {
 	const progress = busy?.progress ?? null;
+	const relay = progress?.find(p => p.relayLimits)?.relayLimits;
+	const limits = relay ? [...live, ...U.relayLimitsOf(relay, now).filter(l => current(l, now))] : live;
 	let y = 0;
-	g.put(0, y++, [[copy.usage.reading.limits, undefined, true], [copy.usage.reading.limitsSubtitle, c.muted]], W);
-	const lab = 24;
-	const bw = Math.max(10, Math.min(40, W - lab - 30));
-	for (const l of live) {
+	g.put(0, y++, [[copy.usage.reading.limits, c.accent, true], [copy.usage.reading.limitsSubtitle, c.muted]], W);
+	const lab = Math.min(36, Math.max(22, ...limits.map(l => fullName(l).length + 1)));
+	const bw = Math.min(52, W - lab - 26);
+	for (const l of limits) {
 		g.put(0, y, [[fit(fullName(l), lab), accountColor(l)]]);
-		g.put(lab, y, [['▕', FRAME], ...gauge(l.window.usedPct, U.elapsedPct(l, now), bw, accountColor(l)), ['▏', FRAME]]);
-		g.put(lab + bw + 3, y++, [[pctText(l.window.usedPct).padStart(4), pctCol(l.window.usedPct), true], [l.ref ? `  ${copy.usage.resetsIn}${duration(l.ref.resetsAt - now)}` : '', c.muted]], W);
+		g.put(lab, y, gauge(l.window.usedPct, U.elapsedPct(l, now), bw, accountColor(l)));
+		g.put(lab + bw + 1, y++, [[pctText(l.window.usedPct).padStart(4), pctCol(l.window.usedPct), true], [l.ref ? `  ${copy.usage.resetsIn}${duration(l.ref.resetsAt - now)}` : '', c.muted]], W);
 	}
-	if (!live.length) g.put(0, y++, [[copy.usage.noLimits, c.muted]], W);
-	// T3 doesn't report Antigravity's limits: agy reads them with the report.
-	g.put(0, y++, [[copy.usage.reading.relayLater, c.muted]], W);
-	y++;
-	if (!busy) return;
+	if (!limits.length) g.put(0, y++, [[copy.usage.noLimits, c.muted]], W);
 	if (!progress) {
-		g.put(0, y++, [[`${gl.spinner[tick % gl.spinner.length]} `, c.accent], [copy.usage.reading.asking(busy.reader), c.muted]], W);
+		g.put(0, y++, [[copy.usage.reading.relayLater, c.muted]], W);
+		if (busy) g.put(0, y + 1, [[`${gl.spinner[tick % gl.spinner.length]} `, c.accent], [copy.usage.reading.asking(busy.reader), c.muted]], W);
 		return;
 	}
 	const done = progress.filter(p => p.state === 'done' || p.state === 'failed').length;
-	g.put(0, y++, [[copy.usage.reading.sources, undefined, true], [copy.usage.reading.count(done, progress.length), c.muted]], W);
-	const rows = Math.max(1, H - y);
-	const cols = Math.max(1, Math.ceil(progress.length / rows));
+	if (H - y > 6) y++;
+	g.put(0, y++, [[copy.usage.reading.sources, c.accent, true], [copy.usage.reading.count(done, progress.length), c.muted]], W);
+	const cols = Math.max(1, Math.ceil(progress.length / Math.max(1, H - y)));
+	const rows = Math.ceil(progress.length / cols);
 	const colW = Math.floor(W / cols);
 	progress.forEach((p, i) => {
 		const cx = Math.floor(i / rows) * colW;
 		const cy = y + (i % rows);
 		const [glyph, color] = STATE_GLYPH[p.state];
-		g.put(cx, cy, [[`${p.state === 'reading' ? gl.spinner[tick % gl.spinner.length] : glyph} `, color], [fit(p.name, 20)], [` ${copy.usage.reading.state[p.state]}`, p.state === 'failed' ? c.err : c.muted], [p.detail ? ` ${p.detail}` : '', p.state === 'failed' ? c.err : c.muted]], cx + colW - 1);
+		const label = copy.usage.reading.state[p.state];
+		const detail = p.state === 'failed' && p.detail && p.detail.length + 42 < colW ? p.detail : null;
+		g.put(cx, cy, [[`${p.state === 'reading' ? gl.spinner[tick % gl.spinner.length] : glyph} `, color], [fit(p.name, Math.min(21, colW - 11))], [' ' + label, p.state === 'failed' ? c.err : c.muted], [detail ? `  ${detail}` : '', c.muted]], cx + colW - 1);
 	});
 };
 
@@ -1037,6 +1008,9 @@ export type KeptUsage = {report: UsageReport; reader: string};
 
 export type ReadUsage = (opts: CollectOptions) => Promise<UsageReport>;
 
+const REFRESH_MS = 60_000;
+const current = (l: U.Limit, now: number) => l.window.resetsAt === null || l.window.resetsAt > now;
+
 export const UsageView = ({
 	width,
 	height,
@@ -1046,6 +1020,7 @@ export const UsageView = ({
 	onRead,
 	read,
 	pickReader,
+	refreshUsage,
 	onClose,
 }: {
 	width: number;
@@ -1055,15 +1030,16 @@ export const UsageView = ({
 	kept: KeptUsage | null;
 	onRead: (kept: KeptUsage) => void;
 	read: ReadUsage; // collectUsage, or a stand-in in the tests
+	refreshUsage: (fresh: boolean) => Promise<Usage>;
 	pickReader: () => Reader; // asked at each read, since machines come and go; throws when none is up
 	onClose: () => void;
 }) => {
 	const [tab, setTab] = useState(0);
-	const [sel, setSel] = useState(0); // a row of the summary table
+	const [sel, setSel] = useState<string | null>(null); // a row of the summary table
 	const [mid, setMid] = useState<string | null>(null); // the entity on the Machines tab
-	const [psel, setPsel] = useState(0); // a row of the projects' table
+	const [psel, setPsel] = useState<string | null>(null); // a row of the projects' table
 	const [open, setOpen] = useState<string | null>(null); // the project opened from it, by key
-	const [tsel, setTsel] = useState(0); // a row of Scratch threads' table
+	const [tsel, setTsel] = useState<string | null>(null); // a row of Scratch threads' table
 	const [chartBy, setChartBy] = useState<'days' | 'weeks'>('days');
 	const [by, setBy] = useState(0);
 	const [mi, setMi] = useState(1);
@@ -1071,23 +1047,44 @@ export const UsageView = ({
 	const scrollMax = useRef(0);
 	// A read under way: the machine it runs on, and each source's progress once
 	// that machine has listed them.
-	const [busy, setBusy] = useState<{reader: string; progress: SourceProgress[] | null; since: number} | null>(null);
+	const [busy, setBusy] = useState<{reader: string; progress: SourceProgress[] | null; partial?: UsageReport; since: number} | null>(null);
 	// Why the last read failed, and on which machine; `reader` is null when no
 	// machine was up to read on.
 	const [error, setError] = useState<{reader: string | null; message: string} | null>(null);
-	const [reads, setReads] = useState(kept ? 0 : 1); // bumped by r; opening with no report reads at once
-	const usageNow = useRef(usage);
-	usageNow.current = usage;
-	const tick = useTick(busy ? 120 : 30_000);
+	const now = Date.now();
+	const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+	// A day in the report is a calendar day in its original time zone. Never
+	// label the previous day's totals "today" while a new read is running.
+	const today = U.dayIn(now, tz);
+	const usable = (r: UsageReport) => r.tz === tz && r.days.at(-1) === today;
+	const cached = kept && usable(kept.report) ? kept.report : null;
+	const report = cached ?? (busy?.partial && usable(busy.partial) ? busy.partial : null);
+	const live = U.limitsOf(usage).filter(l => current(l, now));
+	const changed = report !== null && live.some(l => l.ref && !U.splitFor(report, l));
+	const [request, setRequest] = useState<{fresh: boolean} | null>(null);
+	const tick = useTick(busy ? (report ? 1000 : 160) : 15_000);
+
+	// One timer, only while visible and idle. A changed window invalidates
+	// its shares immediately. Reopening within a minute costs no SSH work.
+	useEffect(() => {
+		if (request) return;
+		// If the view opened during startup, retry the local reader check
+		// promptly. No source commands run until a machine is connected.
+		const delay = error ? (error.reader === null ? 3000 : REFRESH_MS) : !report || changed ? 0 : report.readAt + REFRESH_MS - Date.now();
+		const refresh = () => setRequest({fresh: false});
+		if (delay <= 0) return refresh();
+		const timer = setTimeout(refresh, delay);
+		return () => clearTimeout(timer);
+	}, [request, report, changed, error]);
 
 	useEffect(() => {
-		if (reads === 0) return;
+		if (!request) return;
 		let reader: Reader;
 		try {
 			reader = pickReader();
 		} catch (e) {
-			// No machine is up to read on: said on screen, and r asks again.
 			setError({reader: null, message: (e as Error).message});
+			setRequest(null);
 			return;
 		}
 		const abort = new AbortController();
@@ -1095,44 +1092,47 @@ export const UsageView = ({
 		setError(null);
 		read({
 			reader,
-			windows: U.windowRefs(U.limitsOf(usageNow.current)),
-			tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+			getWindows: async () => {
+				const limits = U.limitsOf(await refreshUsage(request.fresh));
+				return U.windowRefs(limits.filter(l => current(l, Date.now())));
+			},
+			tz,
 			days: 365,
-			onProgress: p => !abort.signal.aborted && setBusy(b => (b ? {...b, progress: p} : b)),
+			onProgress: (p, partial) => !abort.signal.aborted && setBusy(b => (b ? {...b, progress: p, partial} : b)),
 			signal: abort.signal,
 		}).then(
 			report => {
 				if (abort.signal.aborted) return;
-				setBusy(null);
 				onRead({report, reader: reader.label});
+				setBusy(null);
+				setRequest(null);
 			},
 			(e: Error) => {
-				// Closing the view stops the read: that is no error to show.
 				if (abort.signal.aborted) return;
 				setBusy(null);
 				setError({reader: reader.label, message: e.message});
+				setRequest(null);
 			},
 		);
 		return () => abort.abort();
-	}, [reads]);
+	}, [request]);
 
-	const now = Date.now();
-	const report = kept?.report ?? null;
-	const projects = useMemo(() => report && U.projectsOf(report, threads), [report, threads]);
-	const x = report && projects ? ctxOf(report, projects, usage, now) : null;
-	const live = U.limitsOf(usage);
-	const within = (at: number, list: unknown[]) => Math.min(at, Math.max(0, list.length - 1));
+	const projects = useMemo(() => report && tab === TAB.projects ? U.projectsOf(report, threads) : null, [report, threads, tab]);
+	const x = report ? ctxOf(report, projects, live, now) : null;
+	// New machines can arrive above the cursor and projects can change
+	// rank. Follow the chosen row by key while it is still in the report.
+	const rowOf = (id: string | null, list: Who[]) => Math.max(0, list.findIndex(r => r.key === id));
 	const rows = x ? x.all.map(e => whoOf(x, e)).filter(who => active(x, who)) : [];
-	const selected = within(sel, rows);
+	const selected = rowOf(sel, rows);
 	const shownEntity = x ? (x.all.find(e => e.id === mid) ?? x.all.find(e => e.id === rows[selected]?.key) ?? x.all[0] ?? null) : null;
 	// The Projects tab's rows, and the project opened from them.
 	const W = width - 2;
 	const whos = (among: U.Project[]) => (x ? among.map(p => whoIs(x, among, p, projectW(W) - 3)).filter(who => active(x, who)) : []);
-	const onProjects = tab === TAB.projects && x !== null;
-	const projectRows = onProjects ? whos(x.projects.list) : [];
-	const project = (onProjects && x.projects.list.find(p => p.key === open)) || null;
+	const onProjects = projects !== null;
+	const projectRows = projects ? whos(projects.list) : [];
+	const project = projects?.list.find(p => p.key === open) ?? null;
 	// Scratch threads open as a table, so the pages ↑ and ↓ step through leave it out.
-	const pages = x ? x.projects.list.filter(p => p.kind !== 'scratch') : [];
+	const pages = projects ? projects.list.filter(p => p.kind !== 'scratch') : [];
 	const threadRows = project?.kind === 'scratch' ? whos(project.members) : [];
 
 	const go = (t: number) => (setTab(t), setScroll(0), setOpen(null));
@@ -1143,15 +1143,15 @@ export const UsageView = ({
 			if (project) return setOpen(null);
 			return onClose();
 		}
-		if (plain && input === 'r' && !busy) return setReads(n => n + 1);
+		if (plain && input === 'r' && !request) return setRequest({fresh: true});
 		if (!x) return;
 		const n = Number(input);
 		if (plain && Number.isInteger(n) && n >= 1 && n <= TABS.length) return go(n - 1);
 		if (key.leftArrow) return go((tab + TABS.length - 1) % TABS.length);
 		if (key.rightArrow) return go((tab + 1) % TABS.length);
 		if (tab === TAB.summary && rows.length) {
-			if (key.upArrow) return setSel((selected + rows.length - 1) % rows.length);
-			if (key.downArrow) return setSel((selected + 1) % rows.length);
+			if (key.upArrow) return setSel(rows[(selected + rows.length - 1) % rows.length]!.key);
+			if (key.downArrow) return setSel(rows[(selected + 1) % rows.length]!.key);
 			if (key.return) return setMid(rows[selected]!.key), go(TAB.machines);
 		}
 		if (tab === TAB.machines && shownEntity && (key.upArrow || key.downArrow)) {
@@ -1159,20 +1159,20 @@ export const UsageView = ({
 			const next = x.all[(i + (key.upArrow ? x.all.length - 1 : 1)) % x.all.length]!;
 			setMid(next.id);
 			const row = rows.findIndex(r => r.key === next.id);
-			if (row >= 0) setSel(row);
+			if (row >= 0) setSel(next.id);
 			return;
 		}
 		if (onProjects && (key.upArrow || key.downArrow)) {
 			const step = (at: number, n: number) => (at + (key.upArrow ? n - 1 : 1)) % n;
-			if (!project) return projectRows.length ? setPsel(step(within(psel, projectRows), projectRows.length)) : undefined;
-			if (project.kind === 'scratch') return threadRows.length ? setTsel(step(within(tsel, threadRows), threadRows.length)) : undefined;
+			if (!project) return projectRows.length ? setPsel(projectRows[step(rowOf(psel, projectRows), projectRows.length)]!.key) : undefined;
+			if (project.kind === 'scratch') return threadRows.length ? setTsel(threadRows[step(rowOf(tsel, threadRows), threadRows.length)]!.key) : undefined;
 			// On a page: the project before or after it, whether or not the table has a row for it.
 			const next = pages[step(pages.indexOf(project), pages.length)]!;
 			const row = projectRows.findIndex(r => r.key === next.key);
-			if (row >= 0) setPsel(row);
+			if (row >= 0) setPsel(next.key);
 			return setOpen(next.key);
 		}
-		if (onProjects && !project && key.return && projectRows.length) return setTsel(0), setOpen(projectRows[within(psel, projectRows)]!.key);
+		if (onProjects && !project && key.return && projectRows.length) return setTsel(null), setOpen(projectRows[rowOf(psel, projectRows)]!.key);
 		if ((tab === TAB.machines || (project && project.kind !== 'scratch')) && key.tab) return setChartBy(b => (b === 'days' ? 'weeks' : 'days'));
 		if (tab === TAB.spend && key.tab) return setBy(b => (b + 1) % PERIODS.length);
 		if (tab === TAB.models && key.tab) return setMi(r => (r + 1) % MRANGES.length);
@@ -1185,22 +1185,19 @@ export const UsageView = ({
 	const wide = width >= 120;
 	const busyText = (b: NonNullable<typeof busy>) => {
 		const done = b.progress ? b.progress.filter(p => p.state === 'done' || p.state === 'failed').length : null;
-		return copy.usage.reading.progress(b.reader, done, b.progress?.length ?? null, Math.floor((now - b.since) / 1000));
+		const elapsed = Math.floor((now - b.since) / 1000);
+		if (cached && b.reader === kept?.reader) return copy.usage.reading.refresh(elapsed);
+		return copy.usage.reading.progress(b.reader, done, b.progress?.length ?? null, elapsed);
 	};
-	const subtitle: Seg[] =
-		kept && report
-			? [
-					[wide ? copy.usage.dollarsLong : copy.usage.dollarsShort, c.muted],
-					...(busy
-						? ([[` ${gl.dot} ${busyText(busy)}`, c.accent]] as Seg[])
-						: error
-							? ([[` ${gl.dot} ${copy.usage.readFailed(error.message)}`, c.err]] as Seg[])
-							: ([[` ${gl.dot} ${copy.usage.readOn(kept.reader, clock(report.readAt, now))}`, c.muted]] as Seg[])),
-					...(failedCount ? ([[` ${gl.dot} ${copy.usage.failedCount(failedCount)}`, c.err]] as Seg[]) : []),
-				]
-			: busy
-				? [[busyText(busy), c.muted]]
-				: [];
+	const subtitle: Seg[] = [];
+	if (cached && kept) {
+		subtitle.push([copy.usage.readOn(kept.reader, clock(cached.readAt, now, true)), c.muted]);
+		if (failedCount) subtitle.push([` ${gl.dot} ${copy.usage.failedCount(failedCount)}`, c.warn]);
+	}
+	if (report?.pending.length) subtitle.push([copy.usage.reading.partial, c.warn]);
+	if (busy) subtitle.push([(report ? ` ${gl.dot} ` : '') + busyText(busy), c.accent]);
+	else if (error && report) subtitle.push([` ${gl.dot} ${copy.usage.readFailed(error.message)}`, c.err]);
+	else if (report) subtitle.push([` ${gl.dot} ${wide ? copy.usage.dollarsLong : copy.usage.dollarsShort}`, c.muted]);
 
 	let body: ReactNode;
 	let keys: [string, string][];
@@ -1221,9 +1218,9 @@ export const UsageView = ({
 				if (!shownEntity) return void g.put(0, 0, [[copy.usage.machine.none, c.muted]], W);
 				const about = `${shownEntity.group} ${gl.dot} ${shownEntity.historyFrom ? copy.usage.machine.recordsFrom(longDay(shownEntity.historyFrom)) : copy.usage.machine.noRecords}`;
 				detail(g, W, H, x, {who: whoOf(x, shownEntity), about, at: x.all.indexOf(shownEntity), of: x.all.length, machines: false}, chartBy);
-			} else if (project?.kind === 'scratch') threadsTab(g, W, H, x, project, threadRows, within(tsel, threadRows));
-			else if (project) detail(g, W, H, x, {who: whoIs(x, x.projects.list, project, W), about: projectAbout(project), at: pages.indexOf(project), of: pages.length, machines: true}, chartBy);
-			else if (tab === TAB.projects) projectsTab(g, W, H, x, projectRows, within(psel, projectRows));
+			} else if (project?.kind === 'scratch') threadsTab(g, W, H, x, project, threadRows, rowOf(tsel, threadRows));
+			else if (project) detail(g, W, H, x, {who: whoIs(x, x.projects!.list, project, W), about: projectAbout(project), at: pages.indexOf(project), of: pages.length, machines: true}, chartBy);
+			else if (tab === TAB.projects) projectsTab(g, W, H, x, projectRows, rowOf(psel, projectRows));
 			else if (tab === TAB.spend) overTime(g, W, H, x, PERIODS[by]!);
 			else if (tab === TAB.models) modelsTab(g, W, H, x, mi);
 			else max = sourcesTab(g, W, H, x, live, scroll);

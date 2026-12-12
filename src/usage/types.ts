@@ -136,12 +136,13 @@ export type FolderSpend = {
 export type FolderProblem = {agents: string[]; error: string};
 
 export type UsageReport = {
-	readAt: number; // ms, when the read finished
+	readAt: number; // ms, when the limits were collected and the source reads began
 	tz: string; // IANA zone the days are cut in
 	days: string[]; // every day of the report, oldest first, today last
 	entities: Entity[];
 	windows: WindowSplit[];
 	sources: SourceStatus[];
+	pending: string[]; // spend sources still being read, empty on the completed report
 	unpricedModels: string[]; // models with tokens but no known price
 	// Antigravity's limits, read through the reader, on the machine the
 	// agy-limits entry names. Their windows (those with a reset time) are
@@ -157,7 +158,13 @@ export type UsageReport = {
 
 // Progress while a report is read (several seconds over ssh): the view shows
 // each source's state as it changes.
-export type SourceProgress = {name: string; state: 'waiting' | 'reading' | 'done' | 'failed'; detail: string | null};
+export type SourceProgress = {
+	name: string;
+	state: 'waiting' | 'reading' | 'done' | 'failed';
+	detail: string | null;
+	// Available on success, so the first screen needn't wait for slower machines.
+	relayLimits?: RelayLimit[];
+};
 
 // The agents and what each one draws on. `account` is the subscription whose
 // limits it uses, 'by model' for one signed in to several (Hermes: see

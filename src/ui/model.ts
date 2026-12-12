@@ -364,6 +364,8 @@ export type Backend = {
 	// up, else the first linked machine that is up, in T3's order of links.
 	// Throws when none is up.
 	usageReader: () => {label: string; ssh: string | null};
+	// Ask T3 to check just its usage limits. Only an explicit refresh bypasses provider caches.
+	refreshUsage: (fresh: boolean) => Promise<Usage>;
 	// The slash commands the agent on this machine offers in this folder.
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.

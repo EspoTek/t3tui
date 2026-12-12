@@ -163,5 +163,5 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 			windows: Object.fromEntries(windows.map((w, i) => [i, part(w.byEntity[id]!, of, w.window.account)])),
 		}));
 	});
-	return {readAt: now, tz, days, entities, windows, folders, sources, unpricedModels: ['gemini-hydro-preview'], relayLimits, agyLimits: agy};
+	return {readAt: now, tz, days, entities, windows, folders, sources, pending: [], unpricedModels: ['gemini-hydro-preview'], relayLimits, agyLimits: agy};
 };

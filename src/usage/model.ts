@@ -12,6 +12,7 @@
 //   window with nothing used isn't split, and a window that can't be placed
 //   in time isn't split at all. The same split is cut by project.
 import type {Provider, Thread, Usage, UsageWindow} from '../ui/model.ts';
+import {dateIn as dayIn} from './time.ts';
 import {addSpend} from './spend.ts';
 import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
@@ -85,12 +86,12 @@ export const elapsedPct = (l: Limit, now: number): number | null => (l.ref ? Mat
 // the window, but read again it can move by seconds; the next window of the
 // same limit starts no earlier than this one's reset, so it resets at least 5
 // hours later. A reset within an hour is the same window; null when the report
-// has no split for it (read before this window began, or it can't be placed).
+// has no split for it (use has changed, a new window has begun or it cannot be placed).
 const SAME_WINDOW_MS = HOUR;
 export const splitFor = (report: UsageReport, l: Limit): WindowSplit | null => {
 	if (!l.ref) return null;
 	const ref = l.ref;
-	return report.windows.find(s => s.window.account === ref.account && s.window.label === ref.label && s.window.model === ref.model && Math.abs(s.window.resetsAt - ref.resetsAt) < SAME_WINDOW_MS) ?? null;
+	return report.windows.find(s => s.window.account === ref.account && s.window.label === ref.label && s.window.model === ref.model && s.window.usedPct === ref.usedPct && Math.abs(s.window.resetsAt - ref.resetsAt) < SAME_WINDOW_MS) ?? null;
 };
 
 // The spend that draws on a window: use of its account, and for a
@@ -108,7 +109,7 @@ export const keeps = (ref: WindowRef, s: ModelSpend) => {
 // ---------------------------------------------------------------- days
 
 // YYYY-MM-DD of a moment in a time zone.
-export const dayIn = (ms: number, tz: string) => new Intl.DateTimeFormat('en-CA', {timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit'}).format(ms);
+export {dayIn};
 export const known = (e: Entity, day: string) => e.historyFrom !== null && day >= e.historyFrom;
 
 // An API-equivalent sum: null when none of the entities kept records for any
@@ -232,7 +233,6 @@ export const splitOf = (report: UsageReport, l: Limit): Split => {
 	if (!l.ref) return {state: 'unsplit', why: 'unplaced'};
 	const split = splitFor(report, l);
 	if (!split) return {state: 'unsplit', why: 'notRead'};
-	if (split.window.usedPct === 0) return {state: 'unused'};
 	const usd = new Map<string, number>();
 	const unpriced: {entity: Entity; model: string; tokens: number}[] = [];
 	for (const e of report.entities) {
@@ -290,8 +290,8 @@ export const entityOf = (report: UsageReport, id: string): Entity => {
 export const quietSources = (report: UsageReport) =>
 	report.sources.filter((s): s is Extract<SourceStatus, {ok: true}> => s.ok && SPEND_KINDS.includes(s.kind) && s.entities.every(id => entityOf(report, id).historyFrom === null));
 export const failedSources = (report: UsageReport) => report.sources.filter((s): s is Extract<SourceStatus, {ok: false}> => !s.ok);
-// Sources of spend that couldn't be read.
-export const missingSpend = (report: UsageReport) => failedSources(report).filter(s => SPEND_KINDS.includes(s.kind)).map(s => s.name);
+// Missing spend, whether still pending or unreadable.
+export const missingSpend = (report: UsageReport) => [...report.pending, ...failedSources(report).filter(s => SPEND_KINDS.includes(s.kind)).map(s => s.name)];
 // The first day any of a source's entities has a record; null for none.
 export const historyOfSource = (report: UsageReport, source: string): string | null => {
 	const days = report.entities.filter(e => e.source === source && e.historyFrom !== null).map(e => e.historyFrom!);

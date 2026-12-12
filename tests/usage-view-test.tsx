@@ -211,8 +211,6 @@ const keyOf: Record<string, [string, Key]> = {
 	left: ['', K({leftArrow: true})],
 	right: ['', K({rightArrow: true})],
 };
-const W = 140;
-const H = 40;
 
 type Read = (o: CollectOptions) => Promise<UsageReport>;
 type Reader = CollectOptions['reader'];
@@ -220,7 +218,7 @@ type Reader = CollectOptions['reader'];
 const STUDIO: Reader = {label: 'studio', ssh: null};
 // The view alone, or (with no `read`) the whole workspace, which opens it with
 // ⌘U and /usage, with no machine up to read on.
-const start = async (read: Read | null, kept: UsageReport | null = null, pickReader: () => Reader = () => STUDIO) => {
+const start = async (read: Read | null, kept: UsageReport | null = null, pickReader: () => Reader = () => STUDIO, W = 140, H = 40, refreshUsage: (fresh: boolean) => Promise<Usage> = async () => usage) => {
 	const {bus, dispatch} = createBus();
 	const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
@@ -230,7 +228,7 @@ const start = async (read: Read | null, kept: UsageReport | null = null, pickRea
 	// Keeps the last report as the workspace does.
 	const Host = () => {
 		const [last, setLast] = useState<KeptUsage | null>(kept && {report: kept, reader: STUDIO.label});
-		return <UsageView width={W} height={H} usage={usage} threads={THREADS} kept={last} onRead={setLast} read={read!} pickReader={pickReader} onClose={() => closed++} />;
+		return <UsageView width={W} height={H} usage={usage} threads={THREADS} kept={last} onRead={setLast} read={read!} pickReader={pickReader} refreshUsage={refreshUsage} onClose={() => closed++} />;
 	};
 	const MINI: Machine = {id: 'local', environmentId: 'env-mini', name: 'mini', local: true, online: true, connecting: false, listed: true};
 	const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [], threads: [], details: {}, usage, models: {local: []}, modelless: {local: []}, outputs: new Map(), repos: {}};
@@ -352,7 +350,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	if (!o) throw new Error('read was never called');
 	same('it reads on the machine the backend picked', o.reader, STUDIO);
 	same('for a year of days', o.days, 365);
-	same('splitting every window T3 gives a reset for', o.windows.map(w => `${w.account} ${w.label}`), ['claude 7d', 'claude Weekly · Fable', 'claude 5h', 'codex 7d']);
+	same('splitting every window T3 gives a reset for', (await o.getWindows()).map(w => `${w.account} ${w.label}`), ['claude 7d', 'claude Weekly · Fable', 'claude 5h', 'codex 7d']);
 	await acted(() =>
 		o.onProgress([
 			{name: 'desktop', state: 'done', detail: null},
@@ -362,7 +360,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	);
 	const mid = await ui.screenWhen(x => x.includes('oldbox'));
 	check('each source’s progress shows as it changes', lineWith(mid, 'desktop', copy.usage.reading.state.done) !== '' && lineWith(mid, 'oldbox', 'ssh timed out') !== '', mid);
-	check('with how many are read', mid.includes(copy.usage.reading.count(2, 3).trim()) && mid.includes('Reading on studio, 2 of 3 sources read'), mid);
+	check('with how many are read', mid.includes(copy.usage.reading.count(2, 3).trim()) && mid.includes('Reading on studio, 2 of 3 sources checked'), mid);
 	await acted(() => finish(report));
 	const s = await ui.screenWhen(summaryShown);
 	check('then the summary', summaryShown(s), s);
@@ -395,13 +393,12 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('saying why on one line, naming it', s.includes(copy.usage.failedLine(['oldbox']).slice(0, 80)), s);
 	check('a share that could go either way is marked ?', lineWith(s, 'mini', '?') !== '', lineWith(s, 'mini'));
 	check('a used row with each limit’s %, Antigravity’s from the relay included', lineWith(s, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', s);
-	check('with columns for Antigravity’s limits', lineWith(s, 'Claude 7-day', 'Antigravity') !== '', lineWith(s, 'Claude 7-day'));
+	check('with columns for Antigravity’s limits', lineWith(s, 'Claude', 'Antigravity') !== '' && lineWith(s, '7d Fable', '7d Gemini', '7d C+GPT') !== '', s);
 	check('noted as read with the report, not live', s.includes(copy.usage.summary.relayLimits('TIME').split('TIME')[0]!), s);
 	check('and the $ as they were, with no bound', lineWith(s, 'laptop', '$441') !== '' && !lineWith(s, 'laptop').includes('≤$'), lineWith(s, 'laptop'));
-	check('failed sources are flagged on the summary', lineWith(s, '≤ 1 source couldn’t be read (oldbox)') !== '', s);
+	check('failed sources are flagged on the summary', lineWith(s, '≤', 'oldbox', 'missing') !== '', s);
 	check('and on the line under the tabs', s.includes(copy.usage.failedCount(1)), s);
 	check('an unpriced model is tokens only', s.includes('gemini-hydro-preview') && s.includes('Tokens only'), s);
-	check('the split notes when its figures start, against the reset', s.includes(copy.usage.summary.counted([]).slice(0, 30)), s);
 	check('billed use is apart, as real money', s.includes(copy.usage.billedLong), s);
 	check('there are no sparklines anywhere', !/[▂▃▄▅▆▇]/.test(s), s);
 
@@ -429,7 +426,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	const projects = await ui.screenWhen(x => x.includes(copy.usage.projects.title));
 	check('3 opens Projects, a row per project with its points and its $ for 7 days', lineWith(projects, 'Orchard', '~9.0', '≥$382') !== '', lineWith(projects, 'Orchard') || projects);
 	check('with the same Used row as the summary', lineWith(projects, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', projects);
-	check('and bars', lineWith(projects, 'Orchard').includes('▕'), lineWith(projects, 'Orchard'));
+	check('and a gauge for each limit', lineWith(projects, copy.usage.summary.pace, '█', '░') !== '', projects);
 	check('two repos of one name show their owners', projects.includes('acme/widget') && projects.includes('other/widget'), projects);
 	check('it says whose use is in no project', projects.includes(copy.usage.projects.noneLine(copy.usage.projects.about.none(['Hermes', 'OpenCode']))), projects);
 	check('and that a missing source’s use is left out', projects.includes(copy.usage.projects.failedLine(['oldbox']).slice(0, 80)), projects);
@@ -503,7 +500,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	const s = await ui.screenWhen(summaryShown);
 	check('a failed read of Antigravity’s limits is said, with its error', s.includes(copy.usage.agyFailed('Antigravity limits', 'ssh: connect').slice(0, 60)), s);
 	check('and leaves the shares exact', lineWith(s, 'laptop', '22.0') !== '' && !lineWith(s, 'laptop').includes('≤') && !s.includes(copy.usage.failedLine(['Antigravity limits']).slice(0, 20)), lineWith(s, 'laptop'));
-	check('with no Antigravity columns', !lineWith(s, 'Claude 7-day').includes('Antigravity'), lineWith(s, 'Claude 7-day'));
+	check('with no Antigravity columns', !lineWith(s, copy.usage.summary.title).includes('Antigravity'), lineWith(s, copy.usage.summary.title));
 	await ui.press('6');
 	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
 	check('Sources lists it as failed, with its error', lineWith(src, 'Antigravity limits', copy.usage.sources.failed) !== '' && src.includes('Antigravity limits: ssh: connect to host'), src);
@@ -551,6 +548,100 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	const old = makeReport(now, {windows: U.windowRefs(U.limitsOf(makeUsage(now - 7 * DAY)))});
 	const fable = U.splitOf(old, limit('claude', 'Weekly · Fable'));
 	same('a report read in an earlier window isn’t used to split this one', fable.state === 'unsplit' ? fable.why : fable.state, 'notRead');
+}
+
+{
+	// On a cold read, the same snapshot can be explored while slower
+	// machines are pending. A pending machine hasn't failed.
+	let opts!: CollectOptions;
+	let finish!: (r: UsageReport) => void;
+	const ui = await start(o => {
+		opts = o;
+		return new Promise(done => (finish = done));
+	});
+	const partial = makeReport(now, {windows: U.windowRefs(limits), failed: []});
+	partial.pending = ['another'];
+	await acted(() => opts.onProgress([{name: 'another', state: 'reading', detail: null}], partial));
+	const s = await ui.screenWhen(summaryShown);
+	check('results are usable before the slowest source, with bounded shares', s.includes(copy.usage.reading.partial) && s.includes('Still reading another') && lineWith(s, 'desktop', '≤16.0') !== '', s);
+	await ui.press('3');
+	const p = await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+	check('pending project spend is a lower bound', lineWith(p, 'Orchard', '≥$382') !== '', p);
+	await acted(() => finish(report));
+	const final = await ui.screenWhen(x => x.includes(copy.usage.readOn('studio', '')));
+	check('the completed read replaces partial figures on the same tab', final.includes(copy.usage.projects.title) && !final.includes(copy.usage.reading.partial), final);
+	ui.stop();
+}
+{
+	let reads = 0;
+	let finish!: (r: UsageReport) => void;
+	const mode: boolean[] = [];
+	const ui = await start(o => {
+		reads++;
+		void o.getWindows();
+		return new Promise(done => (finish = done));
+	}, {...report, readAt: now - 61_000}, () => STUDIO, 80, 20, async fresh => (mode.push(fresh), usage));
+	const s = await ui.screenWhen(x => summaryShown(x) && x.includes('Refreshing…'));
+	check('an old report stays readable while refreshed, even at 80×20', s.includes('desktop') && s.includes('laptop') && s.includes('mini') && s.includes('esc close'), s);
+	same('an old report refreshes automatically', mode, [false]);
+	await ui.press('r', 'r');
+	same('keypresses during a refresh cannot start another one', reads, 1);
+	await acted(() => finish(report));
+	await ui.screenWhen(x => summaryShown(x) && !x.includes('Refreshing…'));
+	await ui.press('r');
+	same('a manual refresh asks T3 to bypass its cache', mode, [false, true]);
+	ui.stop();
+}
+{
+	const old = structuredClone(report);
+	old.windows.find(w => w.window.model === 'Fable')!.window.usedPct = 9;
+	let signal!: AbortSignal;
+	const ui = await start(o => {
+		signal = o.signal;
+		return new Promise(() => {});
+	}, old);
+	const s = await ui.screenWhen(x => x.includes('Refreshing…'));
+	check('a changed live limit refreshes immediately and hides just its old split', lineWith(s, 'Used', '18%') !== '' && lineWith(s, 'desktop', '≤16.0') !== '' && !lineWith(s, 'desktop').includes('≤6.0'), s);
+	ui.stop();
+	await until(() => signal.aborted);
+	check('unmount cancels the refresh', signal.aborted);
+}
+{
+	const yesterday = makeReport(now - DAY, {windows: U.windowRefs(limits)});
+	const ui = await start(() => new Promise(() => {}), yesterday);
+	const s = await ui.screenWhen(x => x.includes('Reading on studio'));
+	check('the previous day is never presented as today', !summaryShown(s) && s.includes(copy.usage.reading.limits), s);
+	ui.stop();
+}
+{
+	// A single machine timing out is different from losing the reader.
+	// Once the other machines finish, the old figures must leave every total.
+	const awake = makeReport(now, {windows: U.windowRefs(limits), failed: []});
+	const asleep = makeReport(now, {windows: U.windowRefs(limits), failed: ['laptop']});
+	asleep.entities = asleep.entities.filter(e => e.source !== 'laptop');
+	asleep.folders = asleep.folders.filter(f => f.entity !== 'laptop');
+	for (const split of asleep.windows) {
+		delete split.byEntity.laptop;
+		delete split.countedFrom.laptop;
+	}
+	let next = asleep;
+	const ui = await start(async () => next, awake);
+	const before = await ui.screenWhen(summaryShown);
+	check('an awake machine contributes its spend', lineWith(before, 'laptop', '$441') !== '', before);
+	await ui.press('r');
+	const during = await ui.screenWhen(s => s.includes(copy.usage.failedLine(['laptop'])));
+	check('a timed-out machine leaves the report and bounds the remaining shares', !during.includes('$441') && lineWith(during, 'desktop', '≤') !== '', during);
+	next = awake;
+	await ui.press('r');
+	const after = await ui.screenWhen(s => lineWith(s, 'laptop', '$441') !== '');
+	check('the next successful read restores the machine and its shares', !lineWith(after, 'desktop').includes('≤') && !after.includes(copy.usage.failedCount(1)), after);
+	ui.stop();
+}
+{
+	const ui = await start(async () => {throw new Error('source file missing')}, {...report, readAt: now - 61_000});
+	const s = await ui.screenWhen(x => x.includes('source file missing'));
+	check('a failed refresh keeps the old timestamp and reports the failure', s.includes(copy.usage.readOn('studio', '')) && summaryShown(s), s);
+	ui.stop();
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');

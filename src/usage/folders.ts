@@ -11,6 +11,7 @@
 import {CCUSAGE, CCUSAGE_ENV, ccusageDays} from './ccusage.ts';
 import {asObject, count, list, parseJson, text, type JsonObject} from './json.ts';
 import {addSpend} from './spend.ts';
+import {dateIn, startOfDay} from './time.ts';
 import type {FolderInfo, ModelSpend} from './types.ts';
 
 // One read of the source: what `agents` spent since `since` (YYYYMMDD), in
@@ -174,12 +175,22 @@ const linked = async (agent, found, shared) => {
 			mkdirSync(dirname(to), {recursive: true});
 			symlinkSync(file, to);
 		}
-		for (const [i, cut] of cutsFor(agent)) runs.push({folder: folder.index, at, i, cut});
+		runs.push({folder: folder.index, at});
 	}
 	// Nothing else of this machine's environment, which can name other places to read logs from.
 	const env = {PATH: process.env.PATH, CCUSAGE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1'};
-	const reports = await each(runs, r => ccusage(['daily', '--by-agent'], r.cut, {...env, HOME: r.at}));
-	runs.forEach((r, n) => reports[n].daily.length && spend.push({folder: r.folder, cut: r.i, report: reports[n]}));
+	// Most folders haven't been used this week. Their history already
+	// answers every later window, without starting ccusage again for each.
+	const read = async ({folder, at}, i) => {
+		const report = await ccusage(['daily', '--by-agent'], CUTS[i], {...env, HOME: at});
+		if (report.daily.length) spend.push({folder, cut: i, report});
+		return report.daily;
+	};
+	const days = await each(runs, r => read(r, 0));
+	const windows = runs.flatMap((r, n) => cutsFor(agent)
+		.filter(([i, cut]) => i > 0 && days[n].some(d => d.period >= cut.firstDay))
+		.map(([i]) => ({r, i})));
+	await each(windows, ({r, i}) => read(r, i));
 };
 
 // ---- git
@@ -223,7 +234,13 @@ try {
 // The helper, inside one npx, which takes about a second to start: every
 // ccusage run in it is then quick.
 export const foldersCommand = (cuts: Cut[]): string => {
-	const program = Buffer.from(`const CUTS = ${JSON.stringify(cuts)};${HELPER}`).toString('base64');
+	// Compare dates in the history's zone. The day containing the cut
+	// can overlap it even when the two calendars give it different dates.
+	const dated = cuts.map(cut => {
+		const day = cut.since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+		return {...cut, firstDay: dateIn(startOfDay(day, cut.tz), cuts[0]!.tz)};
+	});
+	const program = Buffer.from(`const CUTS = ${JSON.stringify(dated)};${HELPER}`).toString('base64');
 	return `${CCUSAGE_ENV} npx -y -p ${CCUSAGE} -c 'node --no-warnings --input-type=module -e "import \\"data:text/javascript;base64,${program}\\""'`;
 };
 

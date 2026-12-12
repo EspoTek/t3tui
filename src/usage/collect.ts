@@ -18,10 +18,10 @@ import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderProblem, ty
 
 export type CollectOptions = {
 	reader: Shell; // the machine the read goes through: this one (ssh null), or one reached over ssh
-	windows: WindowRef[]; // the windows to split, from T3's live usage
+	getWindows: () => Promise<WindowRef[]>; // refresh T3 in parallel with agy
 	tz: string; // IANA zone to cut days in (the machine t3tui runs on)
 	days: number; // how many days of history, today included (365)
-	onProgress: (p: SourceProgress[]) => void; // called whenever a source's state changes
+	onProgress: (p: SourceProgress[], partial?: UsageReport) => void; // called whenever a source's state changes
 	signal: AbortSignal; // closing the view cancels the read (kills the ssh processes)
 };
 
@@ -112,7 +112,7 @@ const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 		reads[at]!.agents = [...new Set([...reads[at]!.agents, ...agents])];
 		return at;
 	});
-	const ran = await runAll(source, ctx, [...reads.map(r => ccusageCommand(r.tz, r.since)), foldersCommand(reads)]);
+	const ran = await runAll(source, ctx, [...reads.map(r => ccusageCommand(r.tz, r.since, r.agents)), foldersCommand(reads)]);
 	const byFolder = ran.pop()!;
 	const totals = ran.map(succeeded).map(r => parseCcusage(r.stdout, r.stderr));
 	const daily = totals[0]!.daily;
@@ -145,8 +145,12 @@ const readCcusage = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 };
 
 const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> => {
-	const ran = (await runAll(source, ctx, [startOfDay(ctx.days[0]!, ctx.opts.tz), ...ctx.used.map(([, w]) => w.start)].map(since => chadLlmCommand(isoWithOffset(since), ctx.opts.tz)))).map(succeeded);
-	const [history, ...windows]: ChadLlmUsage[] = ran.map(r => parseChadLlm(r.stdout));
+	// A weekly limit and its model-specific limits often start at the same second.
+	const starts = [startOfDay(ctx.days[0]!, ctx.opts.tz), ...ctx.used.map(([, w]) => w.start)].map(isoWithOffset);
+	const unique = [...new Set(starts)];
+	const ran = await runAll(source, ctx, unique.map(since => chadLlmCommand(since, ctx.opts.tz)));
+	const reports = ran.map(r => parseChadLlm(succeeded(r).stdout));
+	const [history, ...windows]: ChadLlmUsage[] = starts.map(s => reports[unique.indexOf(s)]!);
 	const first = history!.firstMinute;
 	if (first === null) return {entities: [], splits: new Map(), unpriced: [], folders: [], folderProblems: [], note: 'nothing recorded yet'};
 	const all = [history!, ...windows].flatMap(u => u.rows);
@@ -197,7 +201,6 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 	const hopOf = (s: SourceConfig) => (s.host.toLowerCase() === readerHost.toLowerCase() ? null : s.ssh);
 	const sources = all.filter((s): s is SourceConfig & {kind: 'ccusage' | 'chad_llm'} => s.kind !== 'agy-limits');
 	const agyEntry = all.find(s => s.kind === 'agy-limits') ?? null; // documented as optional: none is 'not set up'
-	const days = reportDays(Date.now(), tz, opts.days);
 
 	const progress = new Map<string, SourceProgress>(all.map(s => [s.name, {name: s.name, state: s === agyEntry ? 'reading' : 'waiting', detail: null}]));
 	const report = (p: SourceProgress) => {
@@ -209,23 +212,28 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 	// Antigravity's limits come first: their windows are split like T3's, so
 	// the sources' cuts are known only once they are in. agy failing is that
 	// entry's failure alone: the report goes on without Antigravity's limits.
-	let agyStatus: SourceStatus | null = null;
 	let relayLimits: RelayLimit[] = [];
-	if (agyEntry) {
+	const readAgy = async (): Promise<SourceStatus | null> => {
+		if (!agyEntry) return null;
 		const started = performance.now();
 		const base = {name: agyEntry.name, kind: agyEntry.kind, group: agyEntry.group};
 		try {
 			relayLimits = parseAgyUsage(succeeded((await runBatch(reader, hopOf(agyEntry), [AGY_USAGE], signal))[0]!).stdout);
-			agyStatus = {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null, folderProblems: []};
-			report({name: agyEntry.name, state: 'done', detail: null});
+			report({name: agyEntry.name, state: 'done', detail: null, relayLimits});
+			return {...base, ok: true, entities: [], seconds: Math.round((performance.now() - started) / 100) / 10, note: null, folderProblems: []};
 		} catch (e) {
 			signal.throwIfAborted();
 			const error = (e as Error).message;
-			agyStatus = {...base, ok: false, error, seconds: Math.round((performance.now() - started) / 100) / 10};
 			report({name: agyEntry.name, state: 'failed', detail: error});
+			return {...base, ok: false, error, seconds: Math.round((performance.now() - started) / 100) / 10};
 		}
-	}
-	const allWindows = [...opts.windows, ...agyWindows(relayLimits)];
+	};
+
+	const [t3, agyStatus] = await Promise.all([opts.getWindows(), readAgy()]);
+	signal.throwIfAborted();
+	const readAt = Date.now();
+	const days = reportDays(readAt, tz, opts.days);
+	const allWindows = [...t3, ...agyWindows(relayLimits)];
 	const used = allWindows.flatMap((w, i): [number, WindowRef][] => (w.usedPct > 0 ? [[i, w]] : []));
 
 	// LiteLLM's prices, fetched once, and only if a source has tokens to price.
@@ -242,41 +250,53 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		const ctx: Context = {opts, hopOf, days, used, prices: getPrices, progress: detail => report({name: source.name, state: 'reading', detail})};
 		try {
 			const read = source.kind === 'ccusage' ? await readCcusage(source, ctx) : await readChadLlm(source, ctx);
-			report({name: source.name, state: 'done', detail: read.note});
 			return {status: {...base, ok: true, entities: read.entities.map(e => e.id), seconds: seconds(), note: read.note, folderProblems: read.folderProblems}, entities: read.entities, splits: read.splits, unpriced: read.unpriced, folders: read.folders};
 		} catch (e) {
 			// Closing the view ends the whole read; any other failure is this source's alone.
 			signal.throwIfAborted();
 			const error = (e as Error).message;
-			report({name: source.name, state: 'failed', detail: error});
 			return {status: {...base, ok: false, error, seconds: seconds()}, entities: [], splits: new Map(), unpriced: [], folders: []};
 		}
 	};
-	const results = await Promise.all(sources.map(readSource));
-	signal.throwIfAborted();
-
-	const windows: WindowSplit[] = allWindows.map((window, i) => {
-		const split: WindowSplit = {window, countedFrom: {}, byEntity: {}};
-		for (const [k, r] of results.entries()) {
-			const part = r.splits.get(i);
-			if (!part) continue;
-			split.countedFrom[sources[k]!.name] = part.countedFrom;
-			Object.assign(split.byEntity, part.byEntity);
-		}
-		return split;
-	});
-	return {
-		readAt: Date.now(),
-		tz,
-		days,
-		entities: results.flatMap(r => r.entities),
-		windows,
-		// In the file's order, the agy-limits entry's where it is listed.
-		sources: all.map(s => (s === agyEntry ? agyStatus! : results[sources.indexOf(s as (typeof sources)[number])]!.status)),
-		unpricedModels: [...new Set(results.flatMap(r => r.unpriced))].sort(),
-		relayLimits,
-		folders: results.flatMap(r => r.folders),
-		agyLimits: agyStatus === null ? 'not set up' : agyStatus.ok ? 'read' : 'failed',
+	// Publish a snapshot as each source settles, preserving configuration
+	// order regardless of completion order. Pending spend bounds the shares
+	// just like missing spend, but isn't a failure.
+	const finished = new Map<string, SourceResult>();
+	const snapshot = (): UsageReport => {
+		const results = sources.flatMap(s => finished.has(s.name) ? [finished.get(s.name)!] : []);
+		const windows: WindowSplit[] = allWindows.map((window, i) => {
+			const split: WindowSplit = {window, countedFrom: {}, byEntity: {}};
+			for (const r of results) {
+				const part = r.splits.get(i);
+				if (!part) continue;
+				split.countedFrom[r.status.name] = part.countedFrom;
+				Object.assign(split.byEntity, part.byEntity);
+			}
+			return split;
+		});
+		return {
+			readAt, tz, days, windows, relayLimits,
+			entities: results.flatMap(r => r.entities),
+			sources: all.flatMap(s => {
+				if (s === agyEntry) return [agyStatus!];
+				const result = finished.get(s.name);
+				return result ? [result.status] : [];
+			}),
+			pending: sources.filter(s => !finished.has(s.name)).map(s => s.name),
+			unpricedModels: [...new Set(results.flatMap(r => r.unpriced))].sort(),
+			folders: results.flatMap(r => r.folders),
+			agyLimits: agyStatus === null ? 'not set up' : agyStatus.ok ? 'read' : 'failed',
+		};
 	};
+	await Promise.all(sources.map(async source => {
+		const result = await readSource(source);
+		signal.throwIfAborted();
+		const {status} = result;
+		finished.set(source.name, result);
+		progress.set(source.name, {name: source.name, state: status.ok ? 'done' : 'failed', detail: status.ok ? status.note : status.error});
+		const partial = finished.size < sources.length && [...finished.values()].some(r => r.entities.length);
+		opts.onProgress([...progress.values()], partial ? snapshot() : undefined);
+	}));
+	signal.throwIfAborted();
+	return snapshot();
 };
-

@@ -217,7 +217,7 @@ writeFileSync(at('.config/t3tui/usage-sources.json'), JSON.stringify({sources: [
 const HOUR = 3_600_000;
 const window = (account: WindowRef['account'], start: number): WindowRef => ({account, label: '7d', model: null, start, resetsAt: start + 168 * HOUR, usedPct: 50});
 const start = Date.parse(`${D5}T00:00Z`);
-const readAll = () => collectUsage({reader: LOCAL, windows: [window('claude', start), window('codex', start)], tz: 'Etc/UTC', days: 365, onProgress: () => {}, signal: new AbortController().signal});
+const readAll = () => collectUsage({reader: LOCAL, getWindows: async () => [window('claude', start), window('codex', start)], tz: 'Etc/UTC', days: 365, onProgress: () => {}, signal: new AbortController().signal});
 const statusOf = (r: UsageReport) => {
 	const s = r.sources[0]!;
 	if (!s.ok) throw new Error(s.error);
@@ -262,6 +262,7 @@ check('read: the summaries are read from a copy, with nothing left beside them',
 			days: [day],
 			entities: [entity('a'), entity('b'), ...apps.map(x => entity(`server/${x}`, 'server')).map(e => ({...e, label: e.id.slice(7)}))],
 			windows: [],
+			pending: [],
 			sources: ['a', 'b', 'server'].map(name => ({name, kind: name === 'server' ? 'chad_llm' : 'ccusage', group: 'G', ok: true, entities: [], seconds: 1, note: null, folderProblems: []})),
 			unpricedModels: [],
 			relayLimits: [],

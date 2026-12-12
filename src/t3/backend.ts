@@ -2365,6 +2365,14 @@ export const createT3Backend = (): Backend => {
 		// A linked machine is ready only once it has connected with its saved
 		// token, so shellOf has its address.
 		usageReader: () => readerOf([...envs.values()], shellOf),
+		refreshUsage: async fresh => {
+			// Only local providers supply Snapshot.usage. A linked reader can
+			// still collect spend when this machine's T3 is disconnected.
+			if (local.state.state !== 'ready') return [];
+			await conn.call('server.refreshProviders', {limitsOnly: true, fresh});
+			await readConfig(local, conn);
+			return backend.snapshot().usage;
+		},
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);
 			// A draft brought back across a restart (/update) is drawn straight

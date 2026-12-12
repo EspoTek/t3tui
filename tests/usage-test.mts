@@ -24,7 +24,7 @@ import {tokenCost} from '../src/usage/pricing.ts';
 import {onReader, shellQuote, spawnOnReader} from '../src/usage/shell.ts';
 import {parseSources} from '../src/usage/sources.ts';
 import {dateIn, isoWithOffset, reportDays, startOfDay, wholeHourCut} from '../src/usage/time.ts';
-import type {SourceProgress, WindowRef} from '../src/usage/types.ts';
+import type {SourceProgress, UsageReport, WindowRef} from '../src/usage/types.ts';
 import {until} from './until.mts';
 
 let failures = 0;
@@ -334,9 +334,16 @@ setSources([
 rmSync(NPX_LOG, {force: true});
 rmSync(UV_LOG, {force: true});
 const seen: SourceProgress[][] = [];
+const partials: UsageReport[] = [];
 rmSync(SSH_LOG, {force: true}); // count only the read's own connections
 agyMode('signed-in');
-const report = await collectUsage({reader: REMOTE, windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: p => seen.push(p), signal: new AbortController().signal});
+const report = await collectUsage({reader: REMOTE, getWindows: async () => [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: (p, partial) => {
+	seen.push(p);
+	if (partial) partials.push(partial);
+}, signal: new AbortController().signal});
+check('progress: completed sources are available while others are pending', partials.length > 0 && partials.every(r => r.entities.length && r.pending.length && r.pending.length + r.sources.length === report.sources.length && r.sources.every(s => !r.pending.includes(s.name))));
+same('progress: nothing pending in the final report', report.pending, []);
+check('progress: relay limits available before the first machine', seen.some(p => p.some(s => s.relayLimits?.length) && p[0]!.state === 'waiting'));
 const status = Object.fromEntries(report.sources.map(s => [s.name, s]));
 same('read: every source is in the report, in the file’s order', report.sources.map(s => s.name), ['here', 'laptop', 'gone', 'prod-old', 'prod-new', 'prod-or', 'agy']);
 same('agy read: its status is its entry’s', status['agy'], {...status['agy'], name: 'agy', kind: 'agy-limits', group: 'Limits', ok: true, entities: [], note: null});
@@ -409,7 +416,7 @@ setSources([
 	{name: 'agy-mac', host: 'mac-box', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'mac-box']},
 ]);
 {
-	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, getWindows: async () => [W_CLAUDE, W_UNUSED], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const agy = r.sources.find(s => s.name === 'agy-mac');
 	check('agy fails: a failed status with agy’s words', agy?.ok === false && agy.kind === 'agy-limits' && agy.error.includes('authentication required') && agy.error.includes('exit 1'), JSON.stringify(agy));
 	check('agy fails: it ran on the entry’s machine', lines(AGY_LOG).at(-1)?.startsWith('mac-box ') === true, lines(AGY_LOG).join('\n'));
@@ -425,7 +432,7 @@ setSources([
 	{name: 'agy-gone', host: 'agy-gone', group: 'Limits', kind: 'agy-limits', ssh: ['-J', 'jump', 'unreachable-agy']},
 ]);
 {
-	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, getWindows: async () => [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const agy = r.sources.find(s => s.name === 'agy-gone');
 	check('agy unreachable: a failed status with ssh’s words', agy?.ok === false && agy.error.includes('Operation timed out'), JSON.stringify(agy));
 	same('agy unreachable: the rest reads', [r.agyLimits, r.sources.find(s => s.name === 'here')?.ok], ['failed', true]);
@@ -435,7 +442,7 @@ agyMode('signed-in');
 setSources([{name: 'here', host: 'relay', group: 'Workstations', kind: 'ccusage', ssh: ['unreachable-self']}]);
 {
 	const before = lines(AGY_LOG).length;
-	const r = await collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: REMOTE, getWindows: async () => [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	same('agy not set up: the report says so', r.agyLimits, 'not set up');
 	same('agy not set up: no limits, no agy windows, no status', [r.relayLimits, r.windows.length, r.sources.map(s => s.name)], [[], 1, ['here']]);
 	same('agy not set up: agy isn’t run', lines(AGY_LOG).length, before);
@@ -448,7 +455,7 @@ setSources([
 ]);
 await (async () => {
 	try {
-		await collectUsage({reader: REMOTE, windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
+		await collectUsage({reader: REMOTE, getWindows: async () => [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
 		check('agy twice: the read is refused', false, 'did not throw');
 	} catch (e) {
 		check('agy twice: the read is refused, naming both', (e as Error).message.includes('agy-a, agy-b'), (e as Error).message);
@@ -458,7 +465,7 @@ await (async () => {
 // The reader itself, or its file, is a read that can't be made at all.
 const rejects = async (name: string, host: string, says: string) => {
 	try {
-		await collectUsage({reader: {label: host, ssh: host}, windows: [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
+		await collectUsage({reader: {label: host, ssh: host}, getWindows: async () => [], tz: MEL, days: 7, onProgress: () => {}, signal: new AbortController().signal});
 		check(name, false, 'did not throw');
 	} catch (e) {
 		check(name, (e as Error).message.includes(says), (e as Error).message);
@@ -481,7 +488,7 @@ setSources([
 {
 	rmSync(SSH_LOG, {force: true});
 	rmSync(NPX_LOG, {force: true});
-	const r = await collectUsage({reader: LOCAL, windows: [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
+	const r = await collectUsage({reader: LOCAL, getWindows: async () => [W_CLAUDE], tz: MEL, days: 30, onProgress: () => {}, signal: new AbortController().signal});
 	const st = Object.fromEntries(r.sources.map(x => [x.name, x]));
 	same('local reader: its own entry and one through a hop read', [st['self']?.ok, st['laptop']?.ok], [true, true]);
 	check('local reader: its own entry ran here, with no ssh at all', lines(NPX_LOG).filter(l => l.startsWith(' ')).length === 3 && !lines(SSH_LOG).some(l => l.includes('unreachable-self')), lines(NPX_LOG).join('\n'));
@@ -496,7 +503,7 @@ setSources([{name: 'slow', host: 'slow-host', group: 'Other', kind: 'ccusage', s
 	const stop = new AbortController();
 	let latest: SourceProgress[] = [];
 	const started = performance.now();
-	const read = collectUsage({reader: REMOTE, windows: [W_CLAUDE], tz: MEL, days: 7, onProgress: p => (latest = p), signal: stop.signal}).then(
+	const read = collectUsage({reader: REMOTE, getWindows: async () => [W_CLAUDE], tz: MEL, days: 7, onProgress: p => (latest = p), signal: stop.signal}).then(
 		() => 'finished',
 		(e: Error) => e.name,
 	);

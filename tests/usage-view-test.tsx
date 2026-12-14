@@ -177,7 +177,8 @@ const limit = (provider: string, label: string) => {
 	same('every project may have more than it shows, and that row is exact', [bounds('Orchard'), bounds('unread')], ['lower', 'exact']);
 	same('in $ as well', [U.projectSum(part, pp, pp.list.find(p => p.name === 'Orchard')!, U.lastDays(part, 7))?.partial, U.projectSum(part, pp, pp.unread!, U.lastDays(part, 7))?.partial], [true, false]);
 
-	same('groups come in the order of the sources file', U.groupsOf(report).map(g => g.group), ['Workstations', 'Bots', 'Apps', 'Other']);
+	same('groups are sorted by usage highest first', U.groupsOf(report).map(g => g.group), ['Workstations', 'Apps', 'Bots', 'Other']);
+	same('entities within each group are sorted by usage highest first', U.groupsOf(report)[0]!.entities.map(e => e.id), ['laptop', 'desktop', 'mini']);
 }
 
 // ---------------------------------------------------------------- the machine usage is read on
@@ -402,17 +403,19 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('billed use is apart, as real money', s.includes(copy.usage.billedLong), s);
 	check('there are no sparklines anywhere', !/[▂▃▄▅▆▇]/.test(s), s);
 
-	// ↓ and enter open the second row on Machines.
+	const rowIndex = (name: string) => s.split('\n').findIndex(l => new RegExp(`(?:^|[▌ ])${name}\\b`).test(l));
+	check('machines and groups on the summary are sorted highest usage first', rowIndex('laptop') > 0 && rowIndex('laptop') < rowIndex('desktop') && rowIndex('desktop') < rowIndex('mini') && rowIndex('Apps') < rowIndex('Bots'), s);
+	// ↓ and enter open the second row (desktop, after highest-usage laptop) on Machines.
 	await ui.press('down', 'enter');
-	const m = await ui.screenWhen(x => x.includes(copy.usage.machine.shareTitle));
-	check('↓ and enter open the chosen machine on Machines', m.includes('laptop · Workstations'), m.split('\n').slice(4, 6).join('\n'));
-	check('an unused window shows “nothing used yet”', lineWith(m, 'Codex 7-day', copy.usage.nothingUsedYet) !== '', m);
-	check('the per-model window counts only that model’s use for laptop', lineWith(m, 'Claude 7-day Fable', '≤6.0 of 18%', '$50') !== '', lineWith(m, 'Claude 7-day Fable'));
-	await ui.press('up');
-	const d = await ui.screenWhen(x => x.includes('desktop · Workstations'));
-	check('↑ shows the machine before it', d.includes('desktop · Workstations'));
+	const d = await ui.screenWhen(x => x.includes(copy.usage.machine.shareTitle));
+	check('↓ and enter open the chosen machine on Machines', d.includes('desktop · Workstations'), d.split('\n').slice(4, 6).join('\n'));
+	check('an unused window shows “nothing used yet”', lineWith(d, 'Codex 7-day', copy.usage.nothingUsedYet) !== '', d);
 	check('and its Fable share counts only its $100 of Fable', lineWith(d, 'Claude 7-day Fable', '≤12.0 of 18%', '$100') !== '', lineWith(d, 'Claude 7-day Fable'));
 	check('and its Claude and GPT share in Antigravity', lineWith(d, 'Antigravity 7-day Claude and GPT', '≤20.0 of 30%', '$10') !== '', lineWith(d, 'Antigravity 7-day Claude'));
+	await ui.press('up');
+	const m = await ui.screenWhen(x => x.includes('laptop · Workstations'));
+	check('↑ shows the highest-usage machine before it', m.includes('laptop · Workstations'));
+	check('the per-model window counts only that model’s use for laptop', lineWith(m, 'Claude 7-day Fable', '≤6.0 of 18%', '$50') !== '', lineWith(m, 'Claude 7-day Fable'));
 	await ui.press('down', 'down');
 	const mini = await ui.screenWhen(x => x.includes('mini · Workstations'));
 	check('a machine whose records start this week has its 30 days as a lower bound', /30 days ≥\$/.test(mini), lineWith(mini, 'Spend'));
@@ -642,6 +645,15 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	const s = await ui.screenWhen(x => x.includes('source file missing'));
 	check('a failed refresh keeps the old timestamp and reports the failure', s.includes(copy.usage.readOn('studio', '')) && summaryShown(s), s);
 	ui.stop();
+}
+{
+	// Disk cache round-trips completed reports and ignores partial ones.
+	const {loadUsageCache, saveUsageCache} = await import('../src/usage/cache.ts');
+	same('disk cache starts empty', loadUsageCache(), null);
+	await saveUsageCache({reader: 'studio', report});
+	same('disk cache reloads a completed report immediately', loadUsageCache()?.report.readAt, report.readAt);
+	await saveUsageCache({reader: 'studio', report: {...report, pending: ['laptop']}});
+	same('disk cache ignores a partial report', loadUsageCache(), null);
 }
 
 console.log(failures ? `\n${failures} FAILED` : '\nall passed');

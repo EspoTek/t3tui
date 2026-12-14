@@ -23,7 +23,10 @@ import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS,
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
-import {collectUsage} from '../usage/collect.ts';
+import {collectUsage, type CollectOptions} from '../usage/collect.ts';
+import {loadUsageCache, saveUsageCache} from '../usage/cache.ts';
+import * as U from '../usage/model.ts';
+import type {SourceProgress, UsageReport} from '../usage/types.ts';
 import {UsageView, type KeptUsage} from './UsageView.tsx';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
@@ -96,9 +99,24 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
-	// The last usage report read (⌘U), kept while t3tui runs so the Usage view
-	// shows it at once when opened again; r there reads it again.
-	const [usageReport, setUsageReport] = useState<KeptUsage | null>(null);
+	// The last usage report read (⌘U), persisted to disk and refreshed in the
+	// background while connected so pressing ⌘U shows results immediately.
+	const [usageReport, setUsageReport] = useState<KeptUsage | null>(() => loadUsageCache());
+	const recordUsage = (next: KeptUsage) => {
+		setUsageReport(next);
+		void saveUsageCache(next).catch(() => {});
+	};
+	type WarmUsage = {
+		reader: string;
+		abort: AbortController;
+		promise: Promise<UsageReport>;
+		progress: SourceProgress[] | null;
+		partial?: UsageReport;
+		listeners: Set<(p: SourceProgress[], partial?: UsageReport) => void>;
+	};
+	const warmUsage = useRef<WarmUsage | null>(null);
+	const usageNow = useRef(snap.usage);
+	usageNow.current = snap.usage;
 	// What /move has heard from T3 about where the open thread can go. Each
 	// /move asks afresh, and only the latest ask's answer is kept.
 	const [moveList, setMoveList] = useState<MoveList>({state: 'asking'});
@@ -211,7 +229,96 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [updating, setUpdating] = useState<string | null>(null);
 
 	const later = (ms: number, fn: () => void) => timers.current.push(setTimeout(fn, ms));
-	useEffect(() => () => timers.current.forEach(clearTimeout), []);
+	useEffect(() => () => {
+		timers.current.forEach(clearTimeout);
+		warmUsage.current?.abort.abort();
+	}, []);
+
+	// Keep the usage report warm in the background while connected so ⌘U is instant.
+	const usageSig = snap.usage.map(u => `${u.provider}:${u.windows.map(w => `${w.label}=${w.usedPct}@${w.resetsAt}`).join(',')}`).join('|');
+	useEffect(() => {
+		if (snap.connection.state !== 'ready' || dialog === 'usage' || !('usageReader' in backend)) return;
+		const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+		const now = Date.now();
+		const today = U.dayIn(now, tz);
+		const cur = usageReport && usageReport.report.tz === tz && usageReport.report.days.at(-1) === today ? usageReport.report : null;
+		const live = U.limitsOf(usageNow.current).filter(l => l.window.resetsAt === null || l.window.resetsAt > now);
+		const changed = cur !== null && live.some(l => l.ref && !U.splitFor(cur, l));
+		const BACKGROUND_REFRESH_MS = 120_000;
+		const delay = !cur ? 1500 : changed ? 5000 : Math.max(1500, cur.readAt + BACKGROUND_REFRESH_MS - now);
+		const timer = setTimeout(() => {
+			if (warmUsage.current) return;
+			let reader: CollectOptions['reader'];
+			try {
+				reader = backend.usageReader();
+			} catch {
+				return;
+			}
+			const abort = new AbortController();
+			const listeners = new Set<(p: SourceProgress[], partial?: UsageReport) => void>();
+			const run: WarmUsage = {
+				reader: reader.label,
+				abort,
+				progress: null,
+				listeners,
+				promise: Promise.resolve() as unknown as Promise<UsageReport>,
+			};
+			run.promise = collectUsage({
+				reader,
+				getWindows: async () => {
+					const limits = U.limitsOf(await backend.refreshUsage(false));
+					return U.windowRefs(limits.filter(l => l.window.resetsAt === null || l.window.resetsAt > Date.now()));
+				},
+				tz,
+				days: 365,
+				onProgress: (p, partial) => {
+					run.progress = p;
+					if (partial) run.partial = partial;
+					for (const fn of listeners) fn(p, partial);
+				},
+				signal: abort.signal,
+			});
+			warmUsage.current = run;
+			run.promise.then(
+				report => {
+					if (!abort.signal.aborted) recordUsage({report, reader: reader.label});
+				},
+				() => {},
+			).finally(() => {
+				if (warmUsage.current === run) warmUsage.current = null;
+			});
+		}, delay);
+		return () => clearTimeout(timer);
+	}, [snap.connection.state, dialog, usageReport, usageSig]);
+
+	const readUsageForView = (opts: CollectOptions): Promise<UsageReport> => {
+		const run = warmUsage.current;
+		if (run && run.reader === opts.reader.label) {
+			if (run.progress) opts.onProgress(run.progress, run.partial);
+			run.listeners.add(opts.onProgress);
+			return new Promise((resolve, reject) => {
+				const onAbort = () => {
+					run.listeners.delete(opts.onProgress);
+					reject(opts.signal.reason ?? Object.assign(new Error('Aborted'), {name: 'AbortError'}));
+				};
+				if (opts.signal.aborted) return onAbort();
+				opts.signal.addEventListener('abort', onAbort, {once: true});
+				run.promise.then(
+					r => {
+						run.listeners.delete(opts.onProgress);
+						opts.signal.removeEventListener('abort', onAbort);
+						if (!opts.signal.aborted) resolve(r);
+					},
+					e => {
+						run.listeners.delete(opts.onProgress);
+						opts.signal.removeEventListener('abort', onAbort);
+						if (!opts.signal.aborted) reject(e);
+					},
+				);
+			});
+		}
+		return collectUsage(opts);
+	};
 	const showToast = (text: string, color?: string, ms = 4000) => {
 		setToast({text, color});
 		later(ms, () => setToast(t => (t?.text === text ? null : t)));
@@ -2061,7 +2168,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}
 
 	// The Usage view takes the whole window, thread list and all, for its table.
-	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.connection.state === 'ready' ? snap.usage : []} threads={snap.threads} kept={usageReport} onRead={setUsageReport} read={collectUsage} pickReader={backend.usageReader} refreshUsage={backend.refreshUsage} onClose={close} />;
+	if (dialog === 'usage') return <UsageView width={W} height={H} usage={snap.connection.state === 'ready' ? snap.usage : []} threads={snap.threads} kept={usageReport} onRead={recordUsage} read={readUsageForView} pickReader={backend.usageReader} refreshUsage={backend.refreshUsage} onClose={close} />;
 
 	const helpWidths = copy.help.map(col => Math.max(...col.map(s => s.length)) + 4);
 	// The thread list takes the whole height of the window on the left. Beside

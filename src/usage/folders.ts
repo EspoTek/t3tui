@@ -1,61 +1,58 @@
-// Which folder each agent's spend on a ccusage source was in. ccusage alone
-// can't say (only its Claude Code report splits by folder, under names that
-// lose the real path), so a helper runs on the source: it reads which folder
-// every session ran in, has ccusage price each folder's sessions apart, and
-// asks git which repo each folder is of.
+// Reads a ccusage source (totals and per-folder spend for every requested cut)
+// in one Node program over one SSH connection.
+//
+// Why one helper with a per-source cache (~/.cache/t3tui/ccusage-cache-v1.json):
+// - Resolves the pinned ccusage@20.1.3 native binary directly from ~/.npm/_npx
+//   (3 ms instead of ~800 ms per npx launch), falling back to npx only once on
+//   a machine that has not installed that version yet.
+// - Refreshes ccusage's price cache at most once per hour (--no-offline once,
+//   then --offline everywhere else).
+// - Caches unchanged folders' daily spend keyed by (version, tz, price cache,
+//   codex config.toml, file sizes/mtimes) so refreshes only re-price the 0–3
+//   folders that actually changed instead of re-scanning gigabytes of logs and
+//   spawning 100+ ccusage processes.
+// - Filters window cuts by file mtime (24 h margin) and caches per-cut results.
+// - Caches git remote/checkout lookups for 10 minutes.
 //
 // The helper is the text of a Node program, since it has to travel inside the
 // one file a release is bundled into and then run on machines that have
 // nothing of t3tui's. It is sent base64-encoded in the command line, which
 // must stay under 128 KB once quoted (Linux's limit for one argument).
-import {CCUSAGE, CCUSAGE_ENV, ccusageDays} from './ccusage.ts';
-import {asObject, count, list, parseJson, text, type JsonObject} from './json.ts';
+import {CCUSAGE, CCUSAGE_ENV, type CcusageDays} from './ccusage.ts';
+import {DATE, asObject, count, dollars, list, parseJson, text, type JsonObject} from './json.ts';
 import {addSpend} from './spend.ts';
-import {dateIn, startOfDay} from './time.ts';
-import type {FolderInfo, ModelSpend} from './types.ts';
+import {startOfDay} from './time.ts';
+import type {FolderInfo, FolderProblem, ModelSpend} from './types.ts';
 
 // One read of the source: what `agents` spent since `since` (YYYYMMDD), in
-// days cut in `tz`. Reading only the agents a window is about spares a machine
-// with gigabytes of logs most of the work.
+// days cut in `tz`.
 export type Cut = {tz: string; since: string; agents: string[]};
 
-// What the helper does, in order:
-// - Claude Code: `ccusage claude daily --instances`, whose project is the
-//   log folder's name. That name is lossy ('/', '.' and '_' are all '-'), so
-//   the real folder is the `cwd` in its logs that Claude Code would name so.
-// - Codex and Antigravity: ccusage has no split by folder, so each folder's
-//   sessions are linked into a made-up home folder of their own, and ccusage
-//   reads that as if it were the whole machine. Codex's folder is in the
-//   first line of each rollout; Antigravity's in its conversation summaries,
-//   which are read from a copy, since opening them in place would leave
-//   SQLite's side files beside them. Codex's config.toml is linked too:
-//   ccusage prices by the service tier in it.
-// - git: each folder's repo. Only owner/repo is printed, never the URL, which
-//   can have a password in it.
-// The made-up homes are removed when it ends, however it ends.
+const CCUSAGE_VER = CCUSAGE.slice(CCUSAGE.indexOf('@') + 1);
+
 const HELPER = String.raw`
 import {spawn} from 'node:child_process';
-import {copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync} from 'node:fs';
-import {availableParallelism, homedir, tmpdir} from 'node:os';
-import {basename, delimiter, dirname, join} from 'node:path';
+import {copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync} from 'node:fs';
+import {availableParallelism, homedir, hostname, tmpdir} from 'node:os';
+import {basename, dirname, join, relative} from 'node:path';
 import {pipeline} from 'node:stream';
 import {fileURLToPath} from 'node:url';
 import {createZstdDecompress} from 'node:zlib';
 
 const home = homedir();
-const temp = mkdtempSync(join(tmpdir(), 't3tui-folders-'));
+const temp = mkdtempSync(join(tmpdir(), 't3tui-usage-'));
 process.on('exit', () => rmSync(temp, {recursive: true, force: true}));
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(1));
 
-// Several at once, as many as the machine has cores.
 const each = async (items, work) => {
 	const queue = items.entries();
 	const out = [];
-	await Promise.all(Array.from({length: availableParallelism()}, async () => {
+	await Promise.all(Array.from({length: Math.min(items.length || 1, availableParallelism())}, async () => {
 		for (const [i, item] of queue) out[i] = await work(item, i);
 	}));
 	return out;
 };
+
 const run = (program, args, env) => new Promise((resolve, reject) => {
 	const child = spawn(program, args, {env, stdio: ['ignore', 'pipe', 'pipe']});
 	let out = '';
@@ -65,23 +62,65 @@ const run = (program, args, env) => new Promise((resolve, reject) => {
 	child.on('error', reject);
 	child.on('close', code => resolve({code, out, err: err.trim()}));
 });
-// ccusage, as npx put it on the PATH, run by this Node itself: a made-up home
-// would stop a version manager's node from starting.
-const onPath = process.env.PATH.split(delimiter).map(d => join(d, 'ccusage')).find(f => existsSync(f));
-if (!onPath) throw new Error('npx put no ccusage on the PATH');
-const CCUSAGE = realpathSync(onPath);
-const ccusage = async (args, cut, env) => {
-	const all = [...args, '--json', '--no-offline', '-z', cut.tz, '--since', cut.since];
-	const {code, out, err} = await run(process.execPath, [CCUSAGE, ...all], env);
-	if (code !== 0) throw new Error('ccusage ' + all.join(' ') + ' ended with ' + code + ': ' + err.slice(-400));
-	return JSON.parse(out);
+
+const baseEnv = {...process.env, CCUSAGE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1', npm_config_prefer_offline: 'true'};
+const nativeSub = () => join('@ccusage', 'ccusage-' + process.platform + '-' + process.arch, 'bin', process.platform === 'win32' ? 'ccusage.exe' : 'ccusage');
+
+const isNodeScript = file => {
+	if (/\.[cm]?js$/i.test(file)) return true;
+	try {
+		const fd = readFileSync(file, {encoding: 'utf8', flag: 'r'}).slice(0, 80);
+		return fd.startsWith('#!') && /node\b/.test(fd.split('\n')[0] ?? '');
+	} catch { return false; }
 };
-// Where ccusage keeps the price list it fetched: without it, every made-up
-// home would fetch the list again.
-const PRICES = [join(home, '.cache', 'ccusage')];
-const filesUnder = dir => existsSync(dir) ? readdirSync(dir, {recursive: true, withFileTypes: true}).filter(e => e.isFile()).map(e => join(e.parentPath, e.name)).sort() : [];
-// A log's lines, read only as far as they are asked for: some machines hold
-// gigabytes of logs.
+const binOf = file => (isNodeScript(file) ? {cmd: process.execPath, prefix: [file]} : {cmd: file, prefix: []});
+
+const resolveCcusage = async () => {
+	const npxDir = join(home, '.npm', '_npx');
+	if (existsSync(npxDir)) {
+		for (const d of readdirSync(npxDir)) {
+			const pkg = join(npxDir, d, 'node_modules', 'ccusage', 'package.json');
+			if (!existsSync(pkg)) continue;
+			try {
+				if (JSON.parse(readFileSync(pkg, 'utf8')).version !== CCUSAGE_VER) continue;
+			} catch { continue; }
+			const nat = join(npxDir, d, 'node_modules', nativeSub());
+			if (existsSync(nat)) return {cmd: nat, prefix: []};
+			const bin = join(npxDir, d, 'node_modules', '.bin', 'ccusage');
+			if (existsSync(bin)) return binOf(realpathSync(bin));
+		}
+	}
+	const r = await run('npx', ['-y', '-p', CCUSAGE_PKG, '-c', 'command -v ccusage'], baseEnv);
+	if (r.code !== 0) throw new Error('npx ' + CCUSAGE_PKG + ' failed (exit ' + r.code + '): ' + r.err.slice(-400));
+	const found = r.out.trim().split('\n').filter(Boolean).pop();
+	if (!found) throw new Error('npx put no ccusage on the PATH');
+	const real = realpathSync(found);
+	const nat = join(dirname(dirname(real)), '..', nativeSub());
+	if (existsSync(nat)) return {cmd: nat, prefix: []};
+	return binOf(real);
+};
+
+const filesUnder = dir => {
+	if (!existsSync(dir)) return [];
+	const out = [];
+	const walk = d => {
+		for (const e of readdirSync(d, {withFileTypes: true})) {
+			const full = join(d, e.name);
+			if (e.isDirectory()) walk(full);
+			else if (e.isFile() || e.isSymbolicLink()) out.push(full);
+		}
+	};
+	walk(dir);
+	return out.sort();
+};
+
+const statInfo = file => {
+	const st = statSync(file);
+	return {file, size: st.size, mtimeMs: Math.round(st.mtimeMs)};
+};
+
+const fpOf = infos => infos.map(x => x.rel + ':' + x.size + ':' + x.mtimeMs).join('\n');
+
 async function* lines(file) {
 	const raw = createReadStream(file);
 	const input = file.endsWith('.zst') ? pipeline(raw, createZstdDecompress(), () => {}) : raw;
@@ -93,166 +132,567 @@ async function* lines(file) {
 	}
 	if (rest) yield rest;
 }
+
 const parsed = line => {
-	try {
-		return JSON.parse(line);
-	} catch {
-		return null; // a line cut short: the session ended, or is being written
+	try { return JSON.parse(line); } catch { return null; }
+};
+
+const addSpend = (into, s) => {
+	const same = into.find(e => e.agent === s.agent && e.model === s.model);
+	if (!same) { into.push({...s}); return; }
+	same.tokens += s.tokens;
+	same.usd = same.usd === null || s.usd === null ? null : same.usd + s.usd;
+};
+
+const mergeDaily = (into, daily) => {
+	for (const [day, list] of Object.entries(daily)) {
+		const dst = (into[day] ??= []);
+		for (const s of list) addSpend(dst, s);
 	}
 };
 
-// Every folder found, by its path, or by Claude Code's name for it when no log
-// says its path, or neither: a session that names no folder.
+const parseBreakdowns = (agent, list, unpriced) => {
+	const out = [];
+	for (const m of list) {
+		const tokens = m.inputTokens + m.outputTokens + m.cacheCreationTokens + m.cacheReadTokens;
+		addSpend(out, {agent, model: m.modelName, usd: unpriced.includes(m.modelName) ? null : m.cost, tokens});
+	}
+	return out;
+};
+
+const parseDailyReport = (raw, keepAgent) => {
+	const unpriced = Array.isArray(raw.totals?.unpricedModels) ? raw.totals.unpricedModels : [];
+	const days = {};
+	const seenUnpriced = new Set();
+	for (const d of raw.daily ?? []) {
+		for (const a of d.agents ?? []) {
+			if (keepAgent && !keepAgent(a.agent)) continue;
+			const spend = parseBreakdowns(a.agent, a.modelBreakdowns ?? [], unpriced);
+			if (!spend.length) continue;
+			const dst = (days[d.period] ??= []);
+			for (const s of spend) {
+				addSpend(dst, s);
+				if (s.usd === null) seenUnpriced.add(s.model);
+			}
+		}
+	}
+	return {days, unpriced: [...seenUnpriced]};
+};
+
+const filterDaysSince = (days, sinceDay) => {
+	const out = {};
+	for (const [d, list] of Object.entries(days)) if (d >= sinceDay) out[d] = list;
+	return out;
+};
+
+const priceCacheInfo = () => {
+	const dir = join(home, '.cache', 'ccusage', 'http-cache');
+	if (!existsSync(dir)) return {newest: 0, key: 'none'};
+	const files = readdirSync(dir).sort().map(name => {
+		const st = statSync(join(dir, name));
+		return {name, size: st.size, mtimeMs: Math.round(st.mtimeMs)};
+	});
+	const newest = files.reduce((m, f) => Math.max(m, f.mtimeMs), 0);
+	return {newest, key: files.map(f => f.name + ':' + f.size + ':' + f.mtimeMs).join('|') || 'none'};
+};
+
+const fileKey = file => {
+	if (!existsSync(file)) return 'none';
+	const st = statSync(file);
+	return st.size + ':' + Math.round(st.mtimeMs);
+};
+
+const cleanEnv = {PATH: process.env.PATH, CCUSAGE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1'};
+const emptyDir = join(temp, 'empty');
+mkdirSync(join(emptyDir, 'projects'), {recursive: true});
+mkdirSync(join(emptyDir, 'sessions'), {recursive: true});
+
+const linkFile = (src, dst) => {
+	mkdirSync(dirname(dst), {recursive: true});
+	symlinkSync(src, dst);
+};
+
+const PRICES_DIR = join(home, '.cache', 'ccusage');
+const linkPrices = at => {
+	if (existsSync(PRICES_DIR)) linkFile(PRICES_DIR, join(at, '.cache', 'ccusage'));
+};
+
 const folders = new Map();
 const folderOf = (path, logName) => {
 	const key = JSON.stringify([path, path === null ? logName : null]);
 	if (!folders.has(key)) folders.set(key, {index: folders.size, path, logName: path === null ? logName : null, remote: null, checkout: null, logged: null});
 	return folders.get(key);
 };
-const spend = [];
-const cutsFor = agent => [...CUTS.entries()].filter(([, cut]) => cut.agents.includes(agent));
 
-// ---- Claude Code
-const claude = async () => {
-	const logs = join(home, '.claude', 'projects');
-	const nameFor = path => path.replace(/[^a-zA-Z0-9]/g, '-');
-	const cwdOf = async name => {
-		for (const file of filesUnder(join(logs, name)).filter(f => f.endsWith('.jsonl')))
-			for await (const line of lines(file)) {
-				const cwd = line.includes('"cwd"') ? parsed(line)?.cwd : undefined;
-				if (typeof cwd === 'string' && nameFor(cwd) === name) return cwd;
-			}
-		return null; // no log says it: shown as not known
-	};
-	const cuts = cutsFor('claude');
-	const reports = await Promise.all(cuts.map(([, cut]) => ccusage(['claude', 'daily', '--instances'], cut, process.env)));
-	// With no use at all ccusage prints an empty list of days and no projects.
-	const projects = reports.map(r => (Array.isArray(r.daily) && !r.daily.length ? {} : r.projects));
-	const names = [...new Set(projects.flatMap(p => Object.keys(p)))];
-	const paths = new Map(await each(names, async name => [name, await cwdOf(name)]));
-	projects.forEach((p, i) => {
-		for (const [name, days] of Object.entries(p))
-			spend.push({folder: folderOf(paths.get(name), name).index, cut: cuts[i][0], report: {totals: reports[i].totals, daily: days.map(d => ({period: d.date, agents: [{agent: 'claude', modelBreakdowns: d.modelBreakdowns}]}))}});
-	});
-};
-
-// ---- Codex and Antigravity
-// Each gives its session files as [file, the folder it ran in] pairs.
-const codexFiles = async () => {
-	const codex = join(home, '.codex');
-	const files = ['sessions', 'archived_sessions'].flatMap(d => filesUnder(join(codex, d))).filter(f => /\.jsonl(\.zst)?$/.test(f));
-	return each(files, async file => {
-		let head = null;
-		for await (const line of lines(file)) {
-			head = parsed(line)?.payload;
-			break;
-		}
-		const folder = folderOf(typeof head?.cwd === 'string' ? head.cwd : null, null);
-		if (head?.git?.repository_url) folder.logged = head.git.repository_url;
-		return [file, folder];
-	});
-};
-const agyFiles = async () => {
-	const agy = join(home, '.gemini', 'antigravity-cli');
-	const files = filesUnder(join(agy, 'conversations')).filter(f => f.endsWith('.db'));
-	if (!files.length) return [];
-	const {DatabaseSync} = await import('node:sqlite');
-	for (const f of ['conversation_summaries.db-wal', 'conversation_summaries.db']) if (existsSync(join(agy, f))) copyFileSync(join(agy, f), join(temp, f));
-	const db = new DatabaseSync(join(temp, 'conversation_summaries.db'));
-	const workspace = new Map(db.prepare('SELECT conversation_id, workspace_uris FROM conversation_summaries').all().map(r => [r.conversation_id, JSON.parse(r.workspace_uris)[0]]));
-	db.close();
-	return files.map(file => {
-		const uri = workspace.get(basename(file, '.db'));
-		return [file, folderOf(uri?.startsWith('file://') ? fileURLToPath(uri) : null, null)];
-	});
-};
-const linked = async (agent, found, shared) => {
-	const runs = [];
-	for (const [folder, pairs] of Map.groupBy(await found, ([, folder]) => folder)) {
-		const at = join(temp, agent + '-' + folder.index);
-		for (const file of [...pairs.map(([file]) => file), ...shared.filter(f => existsSync(f))]) {
-			const to = at + file.slice(home.length);
-			mkdirSync(dirname(to), {recursive: true});
-			symlinkSync(file, to);
-		}
-		runs.push({folder: folder.index, at});
-	}
-	// Nothing else of this machine's environment, which can name other places to read logs from.
-	const env = {PATH: process.env.PATH, CCUSAGE_TELEMETRY_DISABLED: '1', DO_NOT_TRACK: '1'};
-	// Most folders haven't been used this week. Their history already
-	// answers every later window, without starting ccusage again for each.
-	const read = async ({folder, at}, i) => {
-		const report = await ccusage(['daily', '--by-agent'], CUTS[i], {...env, HOME: at});
-		if (report.daily.length) spend.push({folder, cut: i, report});
-		return report.daily;
-	};
-	const days = await each(runs, r => read(r, 0));
-	const windows = runs.flatMap((r, n) => cutsFor(agent)
-		.filter(([i, cut]) => i > 0 && days[n].some(d => d.period >= cut.firstDay))
-		.map(([i]) => ({r, i})));
-	await each(windows, ({r, i}) => read(r, i));
-};
-
-// ---- git
-// owner/repo of a remote in any form git takes: ssh://host/owner/repo,
-// user@host:owner/repo, https://user:password@host/owner/repo.git. Null for
-// one with no owner, such as a folder on this machine.
 const ownerRepo = url => {
 	const m = /^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i.exec(url) ?? /^[^/:]+:(?!\/)(.+)$/.exec(url);
 	const path = m && !/^file:/i.test(url) ? m[1].replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\.git$/i, '') : '';
 	return path.includes('/') ? path.toLowerCase() : null;
 };
-const git = async folder => {
-	if (folder.logged) folder.remote = ownerRepo(folder.logged);
-	if (folder.path === null || !existsSync(folder.path)) return;
-	const top = await run('git', ['-C', folder.path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {...process.env, LC_ALL: 'C'});
-	if (top.code !== 0) {
-		// In no repo, or in what is left of a worktree whose repo has forgotten it.
-		if (/not a git repository|not point to a valid repository/.test(top.err)) return;
-		throw new Error('git rev-parse in ' + folder.path + ' ended with ' + top.code + ': ' + top.err);
-	}
-	// A worktree is named for the repo it is of, not for its own folder.
-	const [checkout, common] = top.out.trim().split('\n');
-	folder.checkout = basename(basename(common) === '.git' ? dirname(common) : checkout);
-	const origin = await run('git', ['-C', folder.path, 'config', '--get', 'remote.origin.url'], {...process.env, LC_ALL: 'C'});
-	if (origin.code > 1) throw new Error('git config in ' + folder.path + ' ended with ' + origin.code + ': ' + origin.err);
-	if (origin.code === 0) folder.remote = ownerRepo(origin.out.trim());
-};
 
 try {
-	await Promise.all([claude(), linked('codex', codexFiles(), [join(home, '.codex', 'config.toml'), ...PRICES]), linked('antigravity', agyFiles(), PRICES)]);
-	const spent = new Set(spend.map(s => s.folder));
-	const found = [...folders.values()].filter(f => spent.has(f.index));
-	await each(found, git);
-	process.stdout.write(JSON.stringify({home, folders: found.map(({index, path, logName, remote, checkout}) => ({index, path, logName, remote, checkout})), spend}));
+	const bin = await resolveCcusage();
+	const runCcusage = async (args, cut, env, offlineFlag = '--offline') => {
+		const all = [...args, '--json', offlineFlag, '-z', cut.tz, '--since', cut.since];
+		const {code, out, err} = await run(bin.cmd, [...bin.prefix, ...all], env);
+		if (code !== 0) throw new Error('ccusage ' + all.join(' ') + ' ended with ' + code + ': ' + err.slice(-400));
+		try { return JSON.parse(out); }
+		catch { throw new Error('ccusage printed no JSON: ' + (err.split('\n').slice(0, 5).join('\n') || out.slice(0, 200) || 'it printed nothing')); }
+	};
+
+	let priceInfo = priceCacheInfo();
+	if (!priceInfo.newest || Date.now() - priceInfo.newest > 3_600_000) {
+		await runCcusage(['daily', '--by-agent'], {tz: 'Etc/UTC', since: '29991231'}, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir}, '--no-offline');
+		priceInfo = priceCacheInfo();
+	}
+
+	const claudeDir = process.env.CLAUDE_CONFIG_DIR || join(home, '.claude');
+	const codexDir = process.env.CODEX_HOME || join(home, '.codex');
+	const agyDir = join(home, '.gemini', 'antigravity-cli');
+	const codexConfig = join(codexDir, 'config.toml');
+	const codexConfigKey = fileKey(codexConfig);
+
+	const cacheFile = join(home, '.cache', 't3tui', 'ccusage-cache-' + hostname() + '-v1.json');
+	let cache = null;
+	if (existsSync(cacheFile)) {
+		try {
+			const c = JSON.parse(readFileSync(cacheFile, 'utf8'));
+			if (c && c.version === 1 && c.ccusage === CCUSAGE_PKG && c.priceKey === priceInfo.key) cache = c;
+		} catch {}
+	}
+	if (!cache) {
+		cache = {
+			version: 1, ccusage: CCUSAGE_PKG, tz: '', since: '', priceKey: priceInfo.key, codexConfigKey,
+			claude: {}, codexFiles: {}, codexFolders: {}, agySummaryKey: '', agyWorkspaces: {}, agyFolders: {},
+			windows: {}, git: {},
+		};
+	}
+	if (MODE === 'full' && (cache.tz !== CUTS[0].tz || !cache.since || cache.since > CUTS[0].since)) {
+		cache.tz = CUTS[0].tz;
+		cache.since = CUTS[0].since;
+		cache.claude = {};
+		cache.codexFolders = {};
+		cache.agyFolders = {};
+	}
+	if (cache.codexConfigKey !== codexConfigKey) {
+		cache.codexConfigKey = codexConfigKey;
+		cache.codexFolders = {};
+		for (const k of Object.keys(cache.windows)) if (k.startsWith('codex|')) delete cache.windows[k];
+	}
+
+	const totals = CUTS.map(() => ({daily: {}, unpriced: new Set()}));
+	const addTotal = (cutIdx, days, unpriced) => {
+		mergeDaily(totals[cutIdx].daily, days);
+		for (const u of unpriced) totals[cutIdx].unpriced.add(u);
+	};
+	const spend = [];
+	const folderProblems = [];
+	const pushSpend = (folderIndex, cutIdx, days, unpriced) => {
+		if (!Object.keys(days).length) return;
+		spend.push({folder: folderIndex, cut: cutIdx, days, unpriced});
+		addTotal(cutIdx, days, unpriced);
+	};
+
+	const cutsFor = agent => [...CUTS.entries()].filter(([, cut]) => cut.agents.includes(agent));
+	const isHistory = cutIdx => MODE === 'full' && cutIdx === 0;
+	const sinceDayOf = since => since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+	const MARGIN = 86_400_000;
+
+	// ---- Claude Code
+	const runClaude = async () => {
+		const cuts = cutsFor('claude');
+		if (!cuts.length) return;
+		const logs = join(claudeDir, 'projects');
+		if (!existsSync(logs)) { cache.claude = {}; return; }
+		const projDirs = readdirSync(logs, {withFileTypes: true}).filter(e => e.isDirectory()).map(e => e.name).sort();
+		const dirInfos = new Map();
+		for (const name of projDirs) {
+			const dir = join(logs, name);
+			const files = filesUnder(dir).filter(f => f.endsWith('.jsonl')).map(f => ({...statInfo(f), rel: relative(dir, f)}));
+			if (files.length) dirInfos.set(name, files);
+		}
+		for (const k of Object.keys(cache.claude)) if (!dirInfos.has(k)) delete cache.claude[k];
+
+		const nameFor = p => p.replace(/[^a-zA-Z0-9]/g, '-');
+		const cwdOf = async (name, files) => {
+			for (const {file} of files) {
+				for await (const line of lines(file)) {
+					const cwd = line.includes('"cwd"') ? parsed(line)?.cwd : undefined;
+					if (typeof cwd === 'string' && nameFor(cwd) === name) return cwd;
+				}
+			}
+			return null;
+		};
+
+		const parseClaudeInstances = raw => {
+			const unpriced = Array.isArray(raw.totals?.unpricedModels) ? raw.totals.unpricedModels : [];
+			const projects = Array.isArray(raw.daily) && !raw.daily.length ? {} : (raw.projects ?? {});
+			const out = new Map();
+			for (const [name, list] of Object.entries(projects)) {
+				const days = {};
+				const seen = new Set();
+				for (const d of list) {
+					const s = parseBreakdowns('claude', d.modelBreakdowns ?? [], unpriced);
+					if (!s.length) continue;
+					const dst = (days[d.date] ??= []);
+					for (const x of s) { addSpend(dst, x); if (x.usd === null) seen.add(x.model); }
+				}
+				out.set(name, {days, unpriced: [...seen]});
+			}
+			return out;
+		};
+
+		const runSubset = async (tag, cut, subset, whole = false) => {
+			if (!subset.size) return new Map();
+			if (whole) {
+				const raw = await runCcusage(['claude', 'daily', '--instances'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: claudeDir});
+				return parseClaudeInstances(raw);
+			}
+			const at = join(temp, 'claude-' + tag);
+			mkdirSync(join(at, 'projects'), {recursive: true});
+			for (const [name, files] of subset) {
+				for (const {file, rel} of files) linkFile(file, join(at, 'projects', name, rel));
+			}
+			const raw = await runCcusage(['claude', 'daily', '--instances'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: at});
+			return parseClaudeInstances(raw);
+		};
+
+		// History cut (cut 0)
+		if (cuts.some(([i]) => isHistory(i))) {
+			const cut0 = CUTS[0];
+			const dirty = new Map();
+			for (const [name, files] of dirInfos) {
+				const fp = fpOf(files);
+				if (cache.claude[name]?.fp !== fp) dirty.set(name, files);
+			}
+			const fresh = await runSubset('hist', cut0, dirty, dirty.size === dirInfos.size);
+			await each([...dirty.entries()], async ([name, files]) => {
+				const prev = cache.claude[name];
+				const cwd = prev?.cwd ?? await cwdOf(name, files);
+				const res = fresh.get(name) ?? {days: {}, unpriced: []};
+				cache.claude[name] = {fp: fpOf(files), cwd, days: res.days, unpriced: res.unpriced};
+			});
+			const sinceDay = sinceDayOf(cut0.since);
+			for (const name of dirInfos.keys()) {
+				const e = cache.claude[name];
+				if (!e) continue;
+				const days = filterDaysSince(e.days, sinceDay);
+				if (Object.keys(days).length) pushSpend(folderOf(e.cwd, name).index, 0, days, e.unpriced);
+			}
+		}
+
+		// Window cuts
+		await Promise.all(cuts.filter(([i]) => !isHistory(i)).map(async ([cutIdx, cut]) => {
+			const wKey = 'claude|' + cut.tz + '|' + cut.since;
+			const wCache = (cache.windows[wKey] ??= {});
+			const cutoff = cut.startMs - MARGIN;
+			const recent = new Map();
+			const dirty = new Map();
+			for (const [name, files] of dirInfos) {
+				const kept = files.filter(f => f.mtimeMs >= cutoff);
+				if (!kept.length) continue;
+				recent.set(name, kept);
+				const fp = fpOf(kept);
+				if (wCache[name]?.fp !== fp) dirty.set(name, kept);
+			}
+			const fresh = await runSubset('w' + cutIdx, cut, dirty);
+			for (const [name, files] of dirty) {
+				const res = fresh.get(name) ?? {days: {}, unpriced: []};
+				wCache[name] = {fp: fpOf(files), days: res.days, unpriced: res.unpriced};
+			}
+			for (const name of recent.keys()) {
+				const e = wCache[name];
+				if (!e || !Object.keys(e.days).length) continue;
+				const cwd = cache.claude[name]?.cwd ?? await cwdOf(name, dirInfos.get(name));
+				pushSpend(folderOf(cwd, name).index, cutIdx, e.days, e.unpriced);
+			}
+		}));
+	};
+
+	// ---- Codex and Antigravity shared folder runner
+	const runLinked = async (agent, items, shared, folderCache, relBase, subPrefix) => {
+		const cuts = cutsFor(agent);
+		if (!cuts.length) return;
+		const byFolder = new Map();
+		for (const item of items) {
+			const key = JSON.stringify([item.folder.path, item.folder.logName]);
+			let g = byFolder.get(key);
+			if (!g) byFolder.set(key, (g = {key, folder: item.folder, files: []}));
+			g.files.push(item);
+		}
+		for (const k of Object.keys(folderCache)) if (!byFolder.has(k)) delete folderCache[k];
+
+		const runFolder = async (tag, cut, files) => {
+			const at = join(temp, agent + '-' + tag);
+			for (const {file} of files) {
+				const to = join(at, subPrefix, relative(relBase, file));
+				linkFile(file, to);
+			}
+			for (const s of shared) {
+				if (existsSync(s.src)) linkFile(s.src, join(at, s.dst));
+			}
+			linkPrices(at);
+			const raw = await runCcusage(['daily', '--by-agent'], cut, {...cleanEnv, HOME: at});
+			return parseDailyReport(raw, a => a === agent);
+		};
+
+		if (cuts.some(([i]) => isHistory(i))) {
+			const cut0 = CUTS[0];
+			const dirty = [];
+			for (const g of byFolder.values()) {
+				const fp = fpOf(g.files);
+				if (folderCache[g.key]?.fp !== fp) dirty.push({g, fp});
+			}
+			await each(dirty, async ({g, fp}, idx) => {
+				const res = await runFolder('h' + idx, cut0, g.files);
+				folderCache[g.key] = {fp, days: res.days, unpriced: res.unpriced};
+			});
+			const sinceDay = sinceDayOf(cut0.since);
+			for (const g of byFolder.values()) {
+				const e = folderCache[g.key];
+				if (!e) continue;
+				const days = filterDaysSince(e.days, sinceDay);
+				if (Object.keys(days).length) pushSpend(g.folder.index, 0, days, e.unpriced);
+			}
+		}
+
+		for (const [cutIdx, cut] of cuts.filter(([i]) => !isHistory(i))) {
+			const wKey = agent + '|' + cut.tz + '|' + cut.since;
+			const wCache = (cache.windows[wKey] ??= {});
+			const cutoff = cut.startMs - MARGIN;
+			const active = [];
+			const dirty = [];
+			for (const g of byFolder.values()) {
+				const kept = g.files.filter(f => f.mtimeMs >= cutoff);
+				if (!kept.length) continue;
+				const fp = fpOf(kept);
+				active.push(g);
+				if (wCache[g.key]?.fp !== fp) dirty.push({g, kept, fp});
+			}
+			await each(dirty, async ({g, kept, fp}, idx) => {
+				const res = await runFolder('w' + cutIdx + '-' + idx, cut, kept);
+				wCache[g.key] = {fp, days: res.days, unpriced: res.unpriced};
+			});
+			for (const g of active) {
+				const e = wCache[g.key];
+				if (e && Object.keys(e.days).length) pushSpend(g.folder.index, cutIdx, e.days, e.unpriced);
+			}
+		}
+	};
+
+	const runCodex = async () => {
+		if (!cutsFor('codex').length) return;
+		const files = ['sessions', 'archived_sessions'].flatMap(d => filesUnder(join(codexDir, d))).filter(f => /\.jsonl(\.zst)?$/.test(f));
+		const seen = new Set(files);
+		for (const k of Object.keys(cache.codexFiles)) if (!seen.has(k)) delete cache.codexFiles[k];
+		const items = await each(files, async file => {
+			const info = statInfo(file);
+			let meta = cache.codexFiles[file];
+			if (!meta || meta.size !== info.size || meta.mtimeMs !== info.mtimeMs) {
+				let head = null;
+				for await (const line of lines(file)) { head = parsed(line)?.payload; break; }
+				meta = {size: info.size, mtimeMs: info.mtimeMs, cwd: typeof head?.cwd === 'string' ? head.cwd : null, logged: head?.git?.repository_url ?? null};
+				cache.codexFiles[file] = meta;
+			}
+			const folder = folderOf(meta.cwd, null);
+			if (meta.logged) folder.logged = meta.logged;
+			return {...info, rel: relative(codexDir, file), folder};
+		});
+		await runLinked('codex', items, [{src: codexConfig, dst: join('.codex', 'config.toml')}], cache.codexFolders, codexDir, '.codex');
+	};
+
+	let agyFailed = false;
+	const runAgy = async () => {
+		if (!cutsFor('antigravity').length) return;
+		const convDir = join(agyDir, 'conversations');
+		const files = filesUnder(convDir).filter(f => f.endsWith('.db'));
+		if (!files.length) { cache.agyFolders = {}; return; }
+		const sumDb = join(agyDir, 'conversation_summaries.db');
+		const sumWal = join(agyDir, 'conversation_summaries.db-wal');
+		const sumKey = fileKey(sumDb) + '|' + fileKey(sumWal);
+		if (cache.agySummaryKey !== sumKey) {
+			const {DatabaseSync} = await import('node:sqlite');
+			const copyDir = join(temp, 'agy-sum');
+			mkdirSync(copyDir, {recursive: true});
+			for (const f of ['conversation_summaries.db-wal', 'conversation_summaries.db']) if (existsSync(join(agyDir, f))) copyFileSync(join(agyDir, f), join(copyDir, f));
+			const db = new DatabaseSync(join(copyDir, 'conversation_summaries.db'));
+			const ws = {};
+			for (const r of db.prepare('SELECT conversation_id, workspace_uris FROM conversation_summaries').all()) {
+				const uri = JSON.parse(r.workspace_uris)[0];
+				ws[r.conversation_id] = uri?.startsWith('file://') ? fileURLToPath(uri) : null;
+			}
+			db.close();
+			cache.agySummaryKey = sumKey;
+			cache.agyWorkspaces = ws;
+		}
+		const items = files.map(file => {
+			const info = statInfo(file);
+			const path = cache.agyWorkspaces[basename(file, '.db')] ?? null;
+			return {...info, rel: relative(agyDir, file), folder: folderOf(path, null)};
+		});
+		await runLinked('antigravity', items, [], cache.agyFolders, agyDir, join('.gemini', 'antigravity-cli'));
+	};
+
+	const runOtherAgents = async () => {
+		if (MODE !== 'full') return null;
+		const raw0 = await runCcusage(['daily', '--by-agent'], CUTS[0], {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
+		const other0 = parseDailyReport(raw0, a => a !== 'claude' && a !== 'codex' && a !== 'antigravity');
+		addTotal(0, other0.days, other0.unpriced);
+		const hasOther = Object.keys(other0.days).length > 0;
+		const agy0 = parseDailyReport(raw0, a => a === 'antigravity');
+		return {hasOther, agy0};
+	};
+
+	const safe = async (agent, fn) => {
+		try { await fn(); }
+		catch (e) {
+			folderProblems.push({agents: [agent], error: e.message});
+			if (agent === 'antigravity') agyFailed = true;
+			else {
+				// Totals still stand if folder splitting failed for claude or codex.
+				for (const [cutIdx, cut] of cutsFor(agent)) {
+					const env = agent === 'claude' ? {...baseEnv, CODEX_HOME: emptyDir} : {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir};
+					const raw = await runCcusage(['daily', '--by-agent'], cut, env);
+					const res = parseDailyReport(raw, a => a === agent);
+					addTotal(cutIdx, res.days, res.unpriced);
+				}
+			}
+		}
+	};
+
+	const [, , , otherInfo] = await Promise.all([
+		safe('claude', runClaude),
+		safe('codex', runCodex),
+		safe('antigravity', runAgy),
+		runOtherAgents(),
+	]);
+
+	// If Antigravity folder splitting failed, its totals from otherAgents (or direct reads) stand.
+	if (agyFailed) {
+		if (otherInfo) addTotal(0, otherInfo.agy0.days, otherInfo.agy0.unpriced);
+		await Promise.all(cutsFor('antigravity').filter(([i]) => !isHistory(i)).map(async ([cutIdx, cut]) => {
+			const raw = await runCcusage(['daily', '--by-agent'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
+			const res = parseDailyReport(raw, a => a === 'antigravity');
+			addTotal(cutIdx, res.days, res.unpriced);
+		}));
+	}
+	// Non-folder agents (e.g. Hermes) for window cuts, only when cut 0 actually had any.
+	if (otherInfo?.hasOther) {
+		await Promise.all(CUTS.slice(1).map(async (cut, idx) => {
+			if (!cut.agents.includes('claude') && !cut.agents.includes('codex')) return;
+			const raw = await runCcusage(['daily', '--by-agent'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
+			const res = parseDailyReport(raw, a => a !== 'claude' && a !== 'codex' && a !== 'antigravity');
+			addTotal(idx + 1, res.days, res.unpriced);
+		}));
+	}
+
+	// ---- git metadata (cached for 10 min per existing folder path)
+	const spentFolders = new Set(spend.map(s => s.folder));
+	const found = [...folders.values()].filter(f => spentFolders.has(f.index));
+	const now = Date.now();
+	const GIT_TTL = 600_000;
+	try {
+		await each(found, async folder => {
+			if (folder.logged) folder.remote = ownerRepo(folder.logged);
+			if (folder.path === null || !existsSync(folder.path)) return;
+			const cachedGit = cache.git[folder.path];
+			if (cachedGit && now - cachedGit.at < GIT_TTL) {
+				folder.checkout = cachedGit.checkout;
+				if (cachedGit.remote !== null) folder.remote = cachedGit.remote;
+				return;
+			}
+			const top = await run('git', ['-C', folder.path, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'], {...process.env, LC_ALL: 'C'});
+			if (top.code !== 0) {
+				if (/not a git repository|not point to a valid repository/.test(top.err)) {
+					cache.git[folder.path] = {at: now, remote: null, checkout: null};
+					return;
+				}
+				throw new Error('git rev-parse in ' + folder.path + ' ended with ' + top.code + ': ' + top.err);
+			}
+			const [checkout, common] = top.out.trim().split('\n');
+			folder.checkout = basename(basename(common) === '.git' ? dirname(common) : checkout);
+			const origin = await run('git', ['-C', folder.path, 'config', '--get', 'remote.origin.url'], {...process.env, LC_ALL: 'C'});
+			if (origin.code > 1) throw new Error('git config in ' + folder.path + ' ended with ' + origin.code + ': ' + origin.err);
+			const remote = origin.code === 0 ? ownerRepo(origin.out.trim()) : null;
+			if (remote !== null) folder.remote = remote;
+			cache.git[folder.path] = {at: now, remote, checkout: folder.checkout};
+		});
+	} catch (e) {
+		folderProblems.push({agents: ['claude', 'codex', 'antigravity'], error: e.message});
+		spend.length = 0;
+		found.length = 0;
+	}
+
+	// Prune expired window cuts (>14 days old) and save cache atomically.
+	const staleSince = new Date(now - 14 * 86_400_000).toISOString().slice(0, 10).replaceAll('-', '');
+	for (const k of Object.keys(cache.windows)) {
+		const since = k.split('|')[2] ?? '';
+		if (since && since < staleSince) delete cache.windows[k];
+	}
+	try {
+		mkdirSync(dirname(cacheFile), {recursive: true});
+		const tmpCache = cacheFile + '.' + process.pid + '.tmp';
+		writeFileSync(tmpCache, JSON.stringify(cache), {mode: 0o600});
+		renameSync(tmpCache, cacheFile);
+	} catch {}
+
+	process.stdout.write(JSON.stringify({
+		home,
+		totals: totals.map(t => ({daily: t.daily, unpriced: [...t.unpriced]})),
+		folders: found.map(({index, path, logName, remote, checkout}) => ({index, path, logName, remote, checkout})),
+		spend,
+		folderProblems,
+	}));
 } catch (e) {
 	console.error(e.message);
 	process.exit(1);
 }
 `;
 
-// The helper, inside one npx, which takes about a second to start: every
-// ccusage run in it is then quick.
-export const foldersCommand = (cuts: Cut[]): string => {
-	// Compare dates in the history's zone. The day containing the cut
-	// can overlap it even when the two calendars give it different dates.
+export const ccusageSourceCommand = (cuts: Cut[], mode: 'full' | 'agy-cuts' = 'full'): string => {
 	const dated = cuts.map(cut => {
 		const day = cut.since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
-		return {...cut, firstDay: dateIn(startOfDay(day, cut.tz), cuts[0]!.tz)};
+		return {...cut, startMs: startOfDay(day, cut.tz)};
 	});
-	const program = Buffer.from(`const CUTS = ${JSON.stringify(dated)};${HELPER}`).toString('base64');
-	return `${CCUSAGE_ENV} npx -y -p ${CCUSAGE} -c 'node --no-warnings --input-type=module -e "import \\"data:text/javascript;base64,${program}\\""'`;
+	const header = `const CCUSAGE_PKG = ${JSON.stringify(CCUSAGE)};\nconst CCUSAGE_VER = ${JSON.stringify(CCUSAGE_VER)};\nconst MODE = ${JSON.stringify(mode)};\nconst CUTS = ${JSON.stringify(dated)};\n`;
+	const program = Buffer.from(header + HELPER).toString('base64');
+	return `${CCUSAGE_ENV} node --no-warnings --input-type=module -e 'import "data:text/javascript;base64,${program}"'`;
 };
 
 // ---------------------------------------------------------------- its output
 
-// One folder's spend on one source, by the cut it was read with (its index):
-// day -> spend.
 export type FolderRead = {folder: FolderInfo | null; cuts: Map<number, Record<string, ModelSpend[]>>};
+export type CcusageSourceRead = {totals: CcusageDays[]; folders: FolderRead[]; folderProblems: FolderProblem[]};
 
 const orNull = (o: JsonObject, key: string, what: string): string | null => {
 	if (!(key in o)) throw new Error(`${what} has no "${key}"`);
 	return o[key] === null ? null : text(o, key, what);
+};
+
+const parseSpendList = (raw: unknown, what: string): ModelSpend[] => {
+	if (!Array.isArray(raw)) throw new Error(`${what} should be a JSON array`);
+	return raw.map((item, i): ModelSpend => {
+		const m = asObject(item, `${what} entry ${i + 1}`);
+		if (!('usd' in m)) throw new Error(`${what} entry ${i + 1} has no "usd"`);
+		const usd = m['usd'] === null ? null : dollars(m, 'usd', `${what} entry ${i + 1}`);
+		return {agent: text(m, 'agent', `${what} entry ${i + 1}`), model: text(m, 'model', `${what} entry ${i + 1}`), usd, tokens: count(m, 'tokens', `${what} entry ${i + 1}`)};
+	});
+};
+
+const parseDaysMap = (raw: unknown, what: string): Record<string, ModelSpend[]> => {
+	const o = asObject(raw, what);
+	const daily: Record<string, ModelSpend[]> = {};
+	for (const [day, listRaw] of Object.entries(o)) {
+		if (!DATE.test(day)) throw new Error(`${what} has key "${day}", not a date (YYYY-MM-DD)`);
+		daily[day] = parseSpendList(listRaw, `${what} ${day}`);
+	}
+	return daily;
+};
+
+const parseUnpriced = (o: JsonObject, what: string): string[] => {
+	const raw = list(o, 'unpriced', what);
+	if (!raw.every(m => typeof m === 'string' && m)) throw new Error(`${what} unpriced should be model names`);
+	return raw as string[];
 };
 
 // What a path alone says: the scratch folder of a T3 thread, or a T3
@@ -260,13 +700,20 @@ const orNull = (o: JsonObject, key: string, what: string): string | null => {
 const T3_SCRATCH = /^~\/\.t3\/scratch\/([^/]+)/;
 const T3_WORKTREE = /^~\/\.t3\/worktrees\/([^/]+)\/[^/]/;
 
-export const parseFolders = (stdout: string): FolderRead[] => {
-	const output = "the folder helper's output";
+export const parseCcusageSource = (stdout: string, expectedCuts: number): CcusageSourceRead => {
+	const output = "the ccusage helper's output";
 	const root = asObject(parseJson(stdout, output), output);
 	const home = text(root, 'home', output);
+	const rawTotals = list(root, 'totals', output);
+	if (rawTotals.length !== expectedCuts) throw new Error(`${output} returned ${rawTotals.length} cuts, expected ${expectedCuts}`);
+	const totals: CcusageDays[] = rawTotals.map((t, i) => {
+		const what = `${output} cut ${i}`;
+		const o = asObject(t, what);
+		return {daily: parseDaysMap(o['daily'], `${what} daily`), unpriced: parseUnpriced(o, what)};
+	});
 	const reads = new Map<number, FolderRead>();
 	for (const [i, f] of list(root, 'folders', output).entries()) {
-		const what = `the folder helper's folder ${i + 1}`;
+		const what = `${output} folder ${i + 1}`;
 		const o = asObject(f, what);
 		const full = orNull(o, 'path', what);
 		const path = full === home ? '~' : full?.startsWith(`${home}/`) ? `~${full.slice(home.length)}` : full;
@@ -276,16 +723,25 @@ export const parseFolders = (stdout: string): FolderRead[] => {
 		reads.set(count(o, 'index', what), {folder: path === null && logName === null ? null : folder, cuts: new Map()});
 	}
 	for (const [i, s] of list(root, 'spend', output).entries()) {
-		const what = `the folder helper's spend ${i + 1}`;
+		const what = `${output} spend ${i + 1}`;
 		const o = asObject(s, what);
 		const read = reads.get(count(o, 'folder', what));
 		if (!read) throw new Error(`${what} is for a folder it doesn't list`);
 		const cut = count(o, 'cut', what);
 		const days = read.cuts.get(cut) ?? {};
-		for (const [day, spend] of Object.entries(ccusageDays(o['report']).daily)) for (const m of spend) addSpend((days[day] ??= []), m);
+		for (const [day, spendList] of Object.entries(parseDaysMap(o['days'], `${what} days`))) {
+			for (const m of spendList) addSpend((days[day] ??= []), m);
+		}
 		read.cuts.set(cut, days);
 	}
-	return [...reads.values()];
+	const folderProblems: FolderProblem[] = list(root, 'folderProblems', output).map((p, i) => {
+		const what = `${output} folderProblem ${i + 1}`;
+		const o = asObject(p, what);
+		const agents = list(o, 'agents', what);
+		if (!agents.every(a => typeof a === 'string' && a)) throw new Error(`${what} agents should be strings`);
+		return {agents: agents as string[], error: text(o, 'error', what)};
+	});
+	return {totals, folders: [...reads.values()], folderProblems};
 };
 
 // ---------------------------------------------------------------- the check

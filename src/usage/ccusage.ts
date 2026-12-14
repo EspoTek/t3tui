@@ -1,25 +1,12 @@
 // A ccusage source: ccusage reads the agents' own logs on the machine and
 // prices them (https://github.com/ccusage/ccusage). Its version is pinned so
 // that its JSON keeps the shape parsed here, and its telemetry is turned off.
-import {shellQuote} from './shell.ts';
 import {DATE, asObject, count, dollars, list, text} from './json.ts';
 import {addSpend} from './spend.ts';
 import type {ModelSpend} from './types.ts';
 
 export const CCUSAGE = 'ccusage@20.1.3';
 export const CCUSAGE_ENV = 'CCUSAGE_TELEMETRY_DISABLED=1 DO_NOT_TRACK=1 npm_config_prefer_offline=true';
-
-// npm reuses the pinned package, while --no-offline keeps prices current
-// for models released since that version.
-// The unified report scans gigabytes of unrelated logs on each cut.
-// Point excluded agents at empty directories in the batch's scratch
-// folder. The year of history always includes every agent.
-export const ccusageCommand = (tz: string, since: string, agents: string[]): string => {
-	const claude = agents.includes('claude') ? '' : 'CLAUDE_CONFIG_DIR="$d" ';
-	const codex = agents.includes('codex') ? '' : 'CODEX_HOME="$d" ';
-	const dirs = claude || codex ? 'mkdir -p "$d/projects" "$d/sessions" && ' : '';
-	return `${dirs}${claude}${codex}${CCUSAGE_ENV} npx -y ${CCUSAGE} daily --json --by-agent --no-offline -z ${shellQuote(tz)} --since ${since}`;
-};
 
 export type CcusageDays = {
 	daily: Record<string, ModelSpend[]>; // day (YYYY-MM-DD) -> spend

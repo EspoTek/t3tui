@@ -1,18 +1,30 @@
 // A chad_llm source: a server whose apps call models through chad_llm, which
 // keeps per-minute token totals per app, transport and model, and prints them
-// with `python -m chad_llm.usage` (chad_llm/usage.py). Tokens follow
-// ccusage's split (input without the cache, output with reasoning);
-// billed_usd is what OpenRouter charged, and is there for openrouter only.
+// with `chad_llm.usage` (chad_llm/usage.py). Tokens follow ccusage's split
+// (input without the cache, output with reasoning); billed_usd is what
+// OpenRouter charged, and is there for openrouter only.
 import {shellQuote} from './shell.ts';
 import {DATE, asObject, count, dollars, list, parseJson, text} from './json.ts';
 import {tokenCost, type PriceList} from './pricing.ts';
 import type {ModelSpend} from './types.ts';
 
-// Totals since `since` (ISO 8601 with an offset), one row per day in `tz`,
-// app, transport and model. The reader needs only Python's standard library,
-// so it runs with --no-project and -B: nothing is written into the server's
-// chad_llm checkout (no .venv, uv.lock or __pycache__ to get in a git pull's way).
-export const chadLlmCommand = (since: string, tz: string): string => `cd ~/git/chad_llm && ~/.local/bin/uv run --quiet --no-project python -B -m chad_llm.usage --since ${shellQuote(since)} --bucket day --tz ${shellQuote(tz)}`;
+// Reads every requested `since` cut in ONE Python invocation via uv, instead
+// of starting uv/Python once per window. Uses --no-project and -B so nothing
+// is written into the server's chad_llm checkout.
+const BATCH_PY = `
+import datetime, json, sys, chad_llm.usage as u
+tz = sys.argv[1]
+sinces = sys.argv[2:]
+if not u.db_path().exists():
+    out = [{"first_minute": None, "rows": []} for _ in sinces]
+else:
+    first = u.first_minute()
+    out = [{"first_minute": first, "rows": u.read(since=datetime.datetime.fromisoformat(s), bucket="day", tz=tz)} for s in sinces]
+json.dump(out, sys.stdout)
+`.trim();
+
+export const chadLlmBatchCommand = (sinces: string[], tz: string): string =>
+	`cd ~/git/chad_llm && ~/.local/bin/uv run --quiet --no-project python -B -c ${shellQuote(BATCH_PY)} ${[tz, ...sinces].map(shellQuote).join(' ')}`;
 
 const TRANSPORTS = ['codex', 'claude-cli', 'anthropic-api', 'openrouter'];
 
@@ -25,8 +37,8 @@ export type ChadLlmUsage = {
 
 const MINUTE = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})Z$/;
 
-export const parseChadLlm = (stdout: string): ChadLlmUsage => {
-	const root = asObject(parseJson(stdout, "chad_llm.usage's output"), "chad_llm.usage's output");
+const parseChadLlmObj = (raw: unknown): ChadLlmUsage => {
+	const root = asObject(raw, "chad_llm.usage's output");
 	if (!('first_minute' in root)) throw new Error(`chad_llm.usage's output has no "first_minute"`);
 	const first = root['first_minute'];
 	let firstMinute: number | null = null;
@@ -61,6 +73,15 @@ export const parseChadLlm = (stdout: string): ChadLlmUsage => {
 	});
 	if (firstMinute === null && rows.length) throw new Error(`chad_llm.usage printed ${rows.length} rows but no first_minute`);
 	return {firstMinute, rows};
+};
+
+export const parseChadLlm = (stdout: string): ChadLlmUsage => parseChadLlmObj(parseJson(stdout, "chad_llm.usage's output"));
+
+export const parseChadLlmBatch = (stdout: string, countExpected: number): ChadLlmUsage[] => {
+	const raw = parseJson(stdout, "chad_llm.usage's output");
+	if (!Array.isArray(raw)) throw new Error("chad_llm.usage's batch output should be a JSON array");
+	if (raw.length !== countExpected) throw new Error(`chad_llm.usage returned ${raw.length} cuts, expected ${countExpected}`);
+	return raw.map(parseChadLlmObj);
 };
 
 // A row as spend: OpenRouter's at what it charged, the rest at list price

@@ -150,8 +150,20 @@ export const months = (days: string[]): {month: string; days: string[]}[] => {
 
 // ---------------------------------------------------------------- groups
 
-// Groups in the order the sources file lists them, each with its entities in
-// that order too.
+// Usage rank for sorting entities, groups and projects highest-usage-first:
+// 7-day API-equivalent $, then 365-day API-equivalent $, then 7-day billed $,
+// then 365-day billed $.
+const spendKey = (report: UsageReport, es: Entity[], week: string[]) => ({
+	week: sumOf(es, week)?.usd ?? 0,
+	year: sumOf(es, report.days)?.usd ?? 0,
+	billedWeek: sumOf(es, week, isBilled)?.usd ?? 0,
+	billedYear: sumOf(es, report.days, isBilled)?.usd ?? 0,
+});
+const compareSpend = (a: ReturnType<typeof spendKey>, b: ReturnType<typeof spendKey>) =>
+	b.week - a.week || b.year - a.year || b.billedWeek - a.billedWeek || b.billedYear - a.billedYear;
+
+// Groups and their entities sorted by usage highest first (7-day spend, then
+// 365-day spend, then billed spend), with the sources file's order breaking ties.
 export const groupsOf = (report: UsageReport): {group: string; entities: Entity[]}[] => {
 	const order = new Map<string, number>();
 	report.sources.forEach((s, i) => order.set(s.name, i));
@@ -160,15 +172,24 @@ export const groupsOf = (report: UsageReport): {group: string; entities: Entity[
 		if (i === undefined) throw new Error(`usage report: entity ${e.id} comes from source ${e.source}, which the report doesn't list`);
 		return i;
 	};
-	const sorted = report.entities.map((e, i) => ({e, i})).sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i).map(x => x.e);
-	const groups: {group: string; entities: Entity[]}[] = [];
-	for (const s of report.sources) if (!groups.some(g => g.group === s.group)) groups.push({group: s.group, entities: []});
-	for (const e of sorted) {
-		const g = groups.find(x => x.group === e.group);
-		if (!g) throw new Error(`usage report: entity ${e.id} is in group ${e.group}, which no source has`);
-		g.entities.push(e);
+	const week = lastDays(report, 7);
+	const ranked = report.entities.map((e, i) => ({e, i, r: rank(e), k: spendKey(report, [e], week)}));
+	const groups: {group: string; order: number; items: typeof ranked}[] = [];
+	for (const s of report.sources) if (!groups.some(g => g.group === s.group)) groups.push({group: s.group, order: groups.length, items: []});
+	for (const item of ranked) {
+		const g = groups.find(x => x.group === item.e.group);
+		if (!g) throw new Error(`usage report: entity ${item.e.id} is in group ${item.e.group}, which no source has`);
+		g.items.push(item);
 	}
-	return groups.filter(g => g.entities.length);
+	return groups
+		.filter(g => g.items.length)
+		.map(g => {
+			g.items.sort((a, b) => compareSpend(a.k, b.k) || a.r - b.r || a.i - b.i);
+			const entities = g.items.map(x => x.e);
+			return {group: g.group, entities, order: g.order, k: spendKey(report, entities, week)};
+		})
+		.sort((a, b) => compareSpend(a.k, b.k) || a.order - b.order)
+		.map(({group, entities}) => ({group, entities}));
 };
 export const orderedEntities = (report: UsageReport) => groupsOf(report).flatMap(g => g.entities);
 
@@ -423,9 +444,10 @@ export const projectsOf = (report: UsageReport, threads: Thread[]): Projects => 
 		}
 	}
 
+	const week = lastDays(report, 7);
 	const bySpend = (ps: Iterable<Project>) => {
-		const sums = [...ps].map(p => ({p, week: sumOf(p.parts, lastDays(report, 7))?.usd ?? 0, year: sumOf(p.parts, report.days)?.usd ?? 0}));
-		return sums.sort((a, b) => b.week - a.week || b.year - a.year || a.p.name.localeCompare(b.p.name)).map(x => x.p);
+		const sums = [...ps].map(p => ({p, k: spendKey(report, p.parts, week)}));
+		return sums.sort((a, b) => compareSpend(a.k, b.k) || a.p.name.localeCompare(b.p.name)).map(x => x.p);
 	};
 	const scratch = projects.get('scratch');
 	if (scratch) scratch.members = bySpend(members.values());

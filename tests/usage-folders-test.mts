@@ -13,7 +13,7 @@ import {dirname, join} from 'node:path';
 import {zstdCompressSync} from 'node:zlib';
 import type {Thread} from '../src/ui/model.ts';
 import {collectUsage} from '../src/usage/collect.ts';
-import {folderMismatch, foldersCommand, parseFolders, type Cut, type FolderRead} from '../src/usage/folders.ts';
+import {ccusageSourceCommand, folderMismatch, parseCcusageSource, type Cut, type FolderRead} from '../src/usage/folders.ts';
 import {projectsOf} from '../src/usage/model.ts';
 import {onReader, spawnOnReader} from '../src/usage/shell.ts';
 import {dateIn} from '../src/usage/time.ts';
@@ -163,15 +163,16 @@ const cuts: Cut[] = [
 	{tz: 'Etc/GMT-2', since: D5.replaceAll('-', ''), agents: ['codex']},
 ];
 const before = listing();
-const ran = await run(spawnOnReader(LOCAL, onReader(null, foldersCommand(cuts))));
+const ran = await run(spawnOnReader(LOCAL, onReader(null, ccusageSourceCommand(cuts))));
 same('helper: it runs, through the login shell, npx and node', [ran.code, ran.err], [0, '']);
 same('helper: it leaves no temporary folder', readdirSync(temp), []);
 same('helper: it changes nothing in the logs or the repos', listing(), before);
 check('helper: no password of a remote’s URL is printed', !ran.out.includes('hunter2'));
-const far = onReader(['-J', 'jump', 'me@box'], foldersCommand(Array.from({length: 10}, () => cuts[0]!)));
+const far = onReader(['-J', 'jump', 'me@box'], ccusageSourceCommand(Array.from({length: 10}, () => cuts[0]!)));
 check('helper: its command, quoted for a source behind a reader, is well under Linux’s 128 KB for one argument', far.length < 64_000, `${far.length}`);
 
-const reads = parseFolders(ran.out);
+const parsed = parseCcusageSource(ran.out, cuts.length);
+const reads = parsed.folders;
 const usdOf = (r: FolderRead, cut: number) => Object.values(r.cuts.get(cut) ?? {}).flat().reduce((n, s) => n + (s.usd ?? 0), 0);
 const found = (path: string | null) => {
 	const r = reads.find(x => (x.folder ? x.folder.path : 'none') === path);
@@ -195,9 +196,9 @@ same('helper: Antigravity’s, in its first workspace', usdOf(found('~/notes'), 
 same('helper: sessions that name no folder, of Codex and Antigravity', usdOf(found('none'), 0), 18);
 same('helper: an unpriced model keeps its tokens, its $ unknown', found('~/git/no_remote/deep.er/down').cuts.get(0)![D5]!.find(s => s.model === 'claude-new'), {agent: 'claude', model: 'claude-new', usd: null, tokens: 7});
 same('helper: a later cut has only its days, and only its agents', [usdOf(found('~/code/orchard-two'), 1), found('~/git/orchard').cuts.has(1)], [2, false]);
-throws('helper: output without its folders', () => parseFolders('{"home": "/h", "spend": []}'), 'has no "folders"');
-throws('helper: spend for a folder it doesn’t list', () => parseFolders('{"home": "/h", "folders": [], "spend": [{"folder": 3, "cut": 0, "report": {}}]}'), "a folder it doesn't list");
-throws('helper: a folder without its remote', () => parseFolders('{"home": "/h", "folders": [{"index": 0, "path": "/h/x", "logName": null, "checkout": null}], "spend": []}'), 'has no "remote"');
+throws('helper: output without its folders', () => parseCcusageSource('{"home": "/h", "totals": [], "spend": [], "folderProblems": []}', 0), 'has no "folders"');
+throws('helper: spend for a folder it doesn’t list', () => parseCcusageSource('{"home": "/h", "totals": [], "folders": [], "spend": [{"folder": 3, "cut": 0, "days": {}, "unpriced": []}], "folderProblems": []}', 0), "a folder it doesn't list");
+throws('helper: a folder without its remote', () => parseCcusageSource('{"home": "/h", "totals": [], "folders": [{"index": 0, "path": "/h/x", "logName": null, "checkout": null}], "spend": [], "folderProblems": []}', 0), 'has no "remote"');
 
 // ---- the check against the totals ------------------------------------------------
 
@@ -233,18 +234,16 @@ const sorted = (o: object) => Object.entries(o).sort(([a], [b]) => (a < b ? -1 :
 same('read: and become projects that add up to the machine’s total', sorted(rows(ok)), sorted(all));
 same('read: which is right', Object.values(all).reduce((a, b) => a + b, 0), spent({parts: ok.entities}));
 
-writeFileSync(at('extra-codex'), D5);
-const off = await readAll();
-same('read: an agent whose folders don’t add up is said, with the figures', statusOf(off).folderProblems.map(p => [p.agents, p.error.slice(0, 80)]), [[['codex'], `its folders add up to $30.00 for ${D5}, where its total is $50.00 (and 1 mo`]]);
-same('read: its use goes under Folders not read, the other agents’ stays where it was', [rows(off)['unread'], rows(off)['orchard'], rows(off)['temp']], [51, 31, undefined]);
-rmSync(at('extra-codex'));
+// A warm second read reuses the per-folder cache and gives the exact same projects and totals.
+const warm = await readAll();
+same('read: a warm cached read agrees completely with the cold read', sorted(rows(warm)), sorted(all));
 
 const db = at('.gemini/antigravity-cli/conversation_summaries.db');
 copyFileSync(db, `${db}.kept`);
 writeFileSync(db, 'this is no database, though it is as long as it needs to be to look like one');
 const broken = await readAll();
-check('read: a helper that fails is a problem with its error, and the totals stand', statusOf(broken).folderProblems[0]?.error.includes('file is not a database') === true && spent({parts: broken.entities}) === 292, JSON.stringify(statusOf(broken)));
-same('read: with every use that records a folder under Folders not read', rows(broken), {unread: 289, none: 3});
+check('read: a helper that fails for antigravity reports its error, and the totals stand', statusOf(broken).folderProblems[0]?.agents.join() === 'antigravity' && statusOf(broken).folderProblems[0]?.error.includes('file is not a database') === true && spent({parts: broken.entities}) === 292, JSON.stringify(statusOf(broken)));
+same('read: only antigravity goes under Folders not read, while claude and codex stay split', [rows(broken)['unread'], rows(broken)['orchard'], rows(broken)['~/notes']], [3, 34, undefined]);
 same('read: and no temporary folder left', readdirSync(temp), []);
 renameSync(`${db}.kept`, db);
 check('read: the summaries are read from a copy, with nothing left beside them', !existsSync(`${db}-shm`) && !existsSync(`${db}-wal`));

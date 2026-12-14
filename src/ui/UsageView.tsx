@@ -276,7 +276,7 @@ const active = (x: Ctx, who: Who) => x.limits.some(l => who.cell(l).kind === 'pt
 
 // ---------------------------------------------------------------- notes several tabs carry
 const billedSegs = (x: Ctx, W: number): Seg[] => {
-	const all = x.report.entities;
+	const all = x.all;
 	const d30 = U.lastDays(x.report, 30);
 	const b30 = U.sumOf(all, d30, U.isBilled);
 	if (!b30 || b30.usd < 0.005) return [];
@@ -1098,7 +1098,7 @@ export const UsageView = ({
 			},
 			tz,
 			days: 365,
-			onProgress: (p, partial) => !abort.signal.aborted && setBusy(b => (b ? {...b, progress: p, partial} : b)),
+			onProgress: (p, partial) => !abort.signal.aborted && setBusy(b => (b ? {...b, progress: p, partial: partial ?? b.partial} : b)),
 			signal: abort.signal,
 		}).then(
 			report => {

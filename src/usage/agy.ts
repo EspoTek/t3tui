@@ -7,7 +7,7 @@
 import {asObject, list, parseJson, text} from './json.ts';
 import type {RelayLimit, WindowRef} from './types.ts';
 
-export const AGY_USAGE = 'agy -p /usage --print-timeout 60s --output-format json';
+export const AGY_USAGE = 'agy usage --json';
 
 const LABELS: Record<string, RelayLimit['label']> = {weekly: '7d', '5h': '5h'};
 const LENGTH: Record<RelayLimit['label'], number> = {'7d': 7 * 24 * 3_600_000, '5h': 5 * 3_600_000};

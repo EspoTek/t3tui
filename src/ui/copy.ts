@@ -902,6 +902,8 @@ export const copy = {
 		footer: 'Enter to save · r to refresh models · Esc to cancel',
 		switched: (name: string) => `This thread now uses ${name}`,
 		noUsage: 'no usage reported',
+		// The row that shows an agent's older models, which T3 marks legacy.
+		older: (count: number) => `${count} older model${count === 1 ? '' : 's'}, press Enter to show ${count === 1 ? 'it' : 'them'}`,
 		// Under an agent with no models yet, after what T3 says about it.
 		modelless: (message: string | null) => (message === null ? 'No models listed yet, so press r to load them' : `${message} Press r to load its models.`),
 		refreshing: 'Asking each agent for its models again…',

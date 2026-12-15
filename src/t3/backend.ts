@@ -1390,13 +1390,13 @@ export const createT3Backend = (): Backend => {
 	// switched on in T3, whether or not they offer models yet.
 	const agentsOf = (config: ServerConfig): ServerProvider[] => config.providers.filter(p => p.enabled !== false && p.installed && DRIVERS.has(p.driver));
 	// The models a machine's T3 offers, which differ from machine to machine
-	// (an agent installed or signed in on one only).
+	// (an agent installed or signed in on one only). Each agent's older models
+	// come after its current ones, so the dialog can fold them away below.
 	const modelsOf = (config: ServerConfig): ModelOffer[] =>
 		agentsOf(config)
 			.filter(p => (p.models ?? []).length)
 			.flatMap(p =>
-				(p.models ?? [])
-					.filter(m => !m.isLegacy)
+				[...(p.models ?? []).filter(m => !m.isLegacy), ...(p.models ?? []).filter(m => m.isLegacy)]
 					.map(m => ({
 						provider: providerOf(p.driver),
 						providerInstanceId: p.instanceId,
@@ -1406,6 +1406,8 @@ export const createT3Backend = (): Backend => {
 						// T3 sends aliases only for models it has some for (Claude's,
 						// from its model manifest); Codex's come with none.
 						aliases: m.aliases ?? [],
+						// T3 sends isLegacy only for a legacy model.
+						legacy: m.isLegacy === true,
 					})),
 			);
 

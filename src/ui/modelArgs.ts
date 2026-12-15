@@ -6,10 +6,12 @@
 // from T3's model manifest (`opus` is whichever Opus that names). Otherwise a
 // model answers to the words in its name and slug, so `sol` is Codex's Sol and
 // `neon` Antigravity's Neon. More words narrow it down (`fable 5.2`, `6.1-sol`),
-// and a full slug names one model. When several match, one on its maker's own
-// service wins over a copy another offers (Antigravity also offers Claude
-// Opus), then the first in T3's list, which keeps each agent's own order:
-// Codex's puts its newest Sol first.
+// and a full slug names one model. When several match, a current model wins
+// over an older one T3 marks legacy (`opus 5` is Opus 5.5 rather than Opus 5,
+// while `opus 4.8` and `opus-4.8` reach Opus 4.8), then one on its maker's own
+// service over a copy another offers (Antigravity also offers Claude Opus),
+// then the first in T3's list, which keeps each agent's own order: Codex's
+// puts its newest Sol first.
 import {copy} from './copy.ts';
 import type {ModelChoice, ModelOffer, Provider} from './model.ts';
 
@@ -23,7 +25,7 @@ export const findModel = (models: ModelOffer[], query: string): ModelOffer => {
 	const want = wordsOf(name);
 	if (!want.length) throw new Error('Name a model, such as /model opus');
 	const aliased = (m: ModelOffer) => m.aliases.some(a => a.toLowerCase() === name);
-	const rank = (m: ModelOffer) => (aliased(m) ? 0 : 2) + (makerOf(m.id) === m.provider ? 0 : 1);
+	const rank = (m: ModelOffer) => (aliased(m) ? 0 : 4) + (m.legacy ? 2 : 0) + (makerOf(m.id) === m.provider ? 0 : 1);
 	const matches = models.filter(m => {
 		if (aliased(m)) return true;
 		const has = new Set([...wordsOf(m.name), ...wordsOf(m.id)]);

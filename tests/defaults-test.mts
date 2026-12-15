@@ -114,7 +114,7 @@ same('the default is this machine itself', at({...UNSET, defaultMachine: {kind: 
 
 // ---- the model it starts with -----------------------------------------------------
 
-const offer = (providerInstanceId: string, id: string, name: string, efforts: string[]): ModelOffer => ({provider: providerInstanceId === 'codex' ? 'codex' : 'claude', providerInstanceId, id, name, efforts, effortOption: efforts.length ? 'effort' : null, aliases: []});
+const offer = (providerInstanceId: string, id: string, name: string, efforts: string[]): ModelOffer => ({provider: providerInstanceId === 'codex' ? 'codex' : 'claude', providerInstanceId, id, name, efforts, effortOption: efforts.length ? 'effort' : null, aliases: [], legacy: false});
 const MODELS = [offer('claudeAgent', 'claude-fable-5-2', 'Fable 5.2', ['low', 'medium', 'high', 'max']), offer('claudeAgent', 'claude-opus-5-5', 'Opus 5.5', ['low', 'medium', 'high', 'xhigh', 'max']), offer('codex', 'gpt-6.1-sol', 'Sol 6.1', ['low', 'high', 'ultra'])];
 const inSol = {...thread('s', 'local', 't3tui', 1), provider: 'codex', model: 'Sol 6.1', effort: 'ultra'} as Thread;
 const opusHigh: Settings = {...UNSET, defaultModel: {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}};

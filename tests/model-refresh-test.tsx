@@ -25,7 +25,7 @@ const check = (name: string, ok: boolean, detail = '') => {
 	console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : detail);
 };
 
-const model = (provider: ModelOffer['provider'], providerInstanceId: string, id: string, name: string): ModelOffer => ({provider, providerInstanceId, id, name, efforts: [], effortOption: null, aliases: []});
+const model = (provider: ModelOffer['provider'], providerInstanceId: string, id: string, name: string): ModelOffer => ({provider, providerInstanceId, id, name, efforts: [], effortOption: null, aliases: [], legacy: false});
 const FABLE = model('claude', 'claudeAgent', 'claude-fable-5-2', 'Fable 5.2');
 const OPUS = model('claude', 'claudeAgent', 'claude-opus-5-5', 'Opus 5.5');
 const SONNET = model('claude', 'claudeAgent', 'claude-sonnet-5-5', 'Sonnet 5.5');

@@ -208,7 +208,10 @@ export type Usage = {provider: Provider; label: string; windows: UsageWindow[]}[
 export type ModelChoice = {provider: Provider; providerInstanceId: string; id: string; name: string; efforts: string[]; effortOption: string | null};
 // A model as T3 offers it now, with the short names T3 gives it (Claude
 // Opus's `opus`), which /model takes. A draft keeps only the ModelChoice.
-export type ModelOffer = ModelChoice & {aliases: string[]};
+// `legacy`: an older model T3's manifest still offers (Claude Opus 4.8 once
+// Opus 5.5 is out), which the model dialog keeps folded away as T3's own
+// picker does, and which /model picks only when no current model fits as well.
+export type ModelOffer = ModelChoice & {aliases: string[]; legacy: boolean};
 // An agent T3 has installed and switched on that offers no models yet, with
 // what T3 says about it. Antigravity is one until agy has been asked for its
 // models on that machine (a thread on it, or a refresh of the model list).

@@ -48,8 +48,8 @@ const machine = (id: string, name: string, state: Partial<Machine> = {}): Machin
 const project = (id: string, machineId: string, machineName: string, lastUsedAt: number, scratch = false): Project => ({id, machineId, machineName, name: scratch ? 'No project' : id, path: `~/git/${id}`, root: `/git/${id}`, repo: null, lastUsedAt, scratch});
 const MINI = machine('local', 'mini', {local: true});
 const PROJECTS = [project('t3tui', 'local', 'mini', 300), project('notes', 'env-omarchy', 'omarchy', 200), project('scratch-o', 'env-omarchy', 'omarchy', 50, true)];
-const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []};
-const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: []};
+const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false};
+const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: [], legacy: false};
 // The models of each machine whose config has arrived, which a listed machine's has.
 const modelsOf = (omarchy: Partial<Machine>) => ({local: [MODEL, OPUS55], ...(omarchy.listed === false ? {} : {'env-omarchy': [MODEL, OPUS55]})});
 const modellessOf = (omarchy: Partial<Machine>) => ({local: [], ...(omarchy.listed === false ? {} : {'env-omarchy': []})});

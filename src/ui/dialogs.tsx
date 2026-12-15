@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {FoundRepo, Machine, ModelChoice, ModellessAgent, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
+import type {FoundRepo, Machine, ModelChoice, ModelOffer, ModellessAgent, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
 import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {localModels} from './defaults.ts';
@@ -598,7 +598,23 @@ export const effortFor = (levels: string[], picked: PickedEffort): string | null
 // is listed under the others with what T3 says about it. As it opens, the
 // dialog asks T3 to look at its list of models again, as T3's own picker
 // does, and `r` has every agent on the machine list its models again.
+// An agent's older models (Claude Opus 4.8 once Opus 5.5 is out, which T3
+// marks legacy) wait behind one row at the end of its list, as in T3's own
+// picker, so they don't push the other services and their usage out of view.
+// Enter on that row shows them, and they are shown from the start when the
+// current model is one of them.
 const modelKey = (m: ModelChoice) => `${m.providerInstanceId}/${m.id}`;
+// What the dialog lists under the services: a model, or the row that shows an
+// agent's older models.
+type Pickable = {kind: 'model'; m: ModelOffer} | {kind: 'older'; providerInstanceId: string; count: number};
+const pickableKey = (p: Pickable) => (p.kind === 'model' ? modelKey(p.m) : `older/${p.providerInstanceId}`);
+const pickables = (models: ModelOffer[], opened: Set<string>): Pickable[] =>
+	models.flatMap((m, i): Pickable[] => {
+		if (!m.legacy || opened.has(m.providerInstanceId)) return [{kind: 'model', m}];
+		// The first of an agent's folded models stands for all of them.
+		if (models[i - 1]?.legacy && models[i - 1]!.providerInstanceId === m.providerInstanceId) return [];
+		return [{kind: 'older', providerInstanceId: m.providerInstanceId, count: models.filter(x => x.legacy && x.providerInstanceId === m.providerInstanceId).length}];
+	});
 type Refresh = {state: 'idle'} | {state: 'running'; since: number} | {state: 'done'} | {state: 'failed'; message: string};
 export const ModelDialog = ({
 	size,
@@ -618,7 +634,7 @@ export const ModelDialog = ({
 	size: Size;
 	// The machine whose models these are.
 	machineId: string;
-	models: ModelChoice[];
+	models: ModelOffer[];
 	modelless: ModellessAgent[];
 	usage: Usage;
 	// The current model's name, or null for `last`.
@@ -632,15 +648,21 @@ export const ModelDialog = ({
 	footer?: string;
 }) => {
 	const first = last ? -1 : 0;
+	// The agents whose older models are shown.
+	const [opened, setOpened] = useState(() => new Set(models.filter(x => x.legacy && x.name === currentModel).map(x => x.providerInstanceId)));
+	const items = pickables(models, opened);
 	const [sel, setSel] = useState(() => {
-		const i = models.findIndex(m => m.name === currentModel);
+		const i = items.findIndex(p => p.kind === 'model' && p.m.name === currentModel);
 		return i < 0 ? first : i;
 	});
+	const at = items[sel];
+	const m = at?.kind === 'model' ? at.m : undefined;
 	const [picked, setPicked] = useState((): PickedEffort => {
-		const index = models[sel]?.efforts.indexOf(currentEffort ?? '') ?? -1;
+		const index = m?.efforts.indexOf(currentEffort ?? '') ?? -1;
 		return index < 0 ? {level: null, index: 0} : {level: currentEffort, index};
 	});
-	const m = models[sel];
+	// The numbers 1–9 go to the models in the order they are listed.
+	const numbered = items.flatMap((p, i) => (p.kind === 'model' ? [i] : []));
 	const effort = m ? effortFor(m.efforts, picked) : null;
 	const backend = useBackend();
 	const [refresh, setRefresh] = useState<Refresh>({state: 'idle'});
@@ -651,12 +673,14 @@ export const ModelDialog = ({
 	// A refresh can add models above the chosen one, so the choice follows the
 	// model rather than its place in the list: it is noted when the choice
 	// moves, and not when the list under it changes.
-	const chosen = useRef(m ? modelKey(m) : null);
+	// Showing an agent's older models puts the first of them where the row
+	// that showed them was, which is then the choice.
+	const chosen = useRef(at ? pickableKey(at) : null);
 	useEffect(() => {
-		if (m) chosen.current = modelKey(m);
-	}, [sel]);
+		if (at) chosen.current = pickableKey(at);
+	}, [sel, opened]);
 	useEffect(() => {
-		const i = models.findIndex(x => modelKey(x) === chosen.current);
+		const i = items.findIndex(x => pickableKey(x) === chosen.current);
 		if (i >= 0 && i !== sel) setSel(i);
 	}, [models]);
 	useKeys((input, key) => {
@@ -666,31 +690,46 @@ export const ModelDialog = ({
 			return void backend.refreshModels(machineId).then(() => setRefresh({state: 'done'}), failed);
 		}
 		if (key.return && sel === -1 && last) return last.onPick();
+		if (key.return && at?.kind === 'older') return setOpened(new Set([...opened, at.providerInstanceId]));
 		if (key.return && m) return onPick(m, effort);
-		if (/^[1-9]$/.test(input) && models[Number(input) - 1]) return setSel(Number(input) - 1);
+		if (/^[1-9]$/.test(input) && numbered[Number(input) - 1] !== undefined) return setSel(numbered[Number(input) - 1]!);
 		if ((key.leftArrow || key.rightArrow) && m?.efforts.length) {
 			const index = Math.max(0, Math.min(m.efforts.length - 1, m.efforts.indexOf(effort!) + (key.rightArrow ? 1 : -1)));
 			return setPicked({level: m.efforts[index]!, index});
 		}
-		setSel(moveSel(input, key, sel - first, models.length - first, true) + first);
+		setSel(moveSel(input, key, sel - first, items.length - first, true) + first);
 	}, DIALOG);
 
-	type Row = {kind: 'last'; key: string} | {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'model'; key: string; index: number} | {kind: 'note'; key: string; text: string};
+	// A pickable row's `index` is its place in `items`.
+	type Row = {kind: 'last'; key: string} | {kind: 'service'; key: string; label: string; windows: Usage[number]['windows'] | null} | {kind: 'pickable'; key: string; index: number} | {kind: 'note'; key: string; text: string};
 	const rows: Row[] = last ? [{kind: 'last', key: 'last'}] : [];
 	const service = (x: {provider: ModelChoice['provider']; providerInstanceId: string}): Row => {
 		const u = usage.find(u => u.provider === x.provider);
 		return {kind: 'service', key: `svc-${x.providerInstanceId}`, label: u?.label ?? providerName[x.provider] ?? x.provider, windows: u?.windows ?? null};
 	};
-	models.forEach((x, i) => {
-		if (i === 0 || models[i - 1]!.providerInstanceId !== x.providerInstanceId) rows.push(service(x));
-		rows.push({kind: 'model', key: modelKey(x), index: i});
+	const instanceOf = (p: Pickable) => (p.kind === 'model' ? p.m.providerInstanceId : p.providerInstanceId);
+	items.forEach((x, i) => {
+		if (i === 0 || instanceOf(items[i - 1]!) !== instanceOf(x)) rows.push(service(x.kind === 'model' ? x.m : models.find(m => m.providerInstanceId === x.providerInstanceId)!));
+		rows.push({kind: 'pickable', key: pickableKey(x), index: i});
 	});
 	for (const a of modelless) rows.push(service(a), ...wrapText(copy.model.modelless(a.message), size.width - 8).map((text, i): Row => ({kind: 'note', key: `note-${a.providerInstanceId}-${i}`, text})));
-	const selRow = sel === -1 ? 0 : rows.findIndex(r => r.kind === 'model' && r.index === sel);
+	const selRow = sel === -1 ? 0 : rows.findIndex(r => r.kind === 'pickable' && r.index === sel);
 	const status = refresh.state === 'idle' ? [] : refresh.state === 'running' ? [copy.model.refreshing] : wrapText(refresh.state === 'done' ? copy.model.refreshed : refresh.message, size.width - 6);
 	const visible = Math.max(4, Math.min(rows.length, size.height - dialogChrome(subtitle, size.width) - 2 - (status.length ? status.length + 1 : 0)));
 	const view = windowAround(rows, selRow, visible);
 	const labelWidth = Math.min(32, Math.max(0, ...models.map(x => x.name.length)) + 4);
+	// The older-models row lines up with the model names above it.
+	const pickableRow = (key: string, index: number) => {
+		const p = items[index]!;
+		const selected = index === sel;
+		if (p.kind === 'model') return <Choice key={key} selected={selected} number={numbered.indexOf(index) + 1} label={p.m.name} current={p.m.name === currentModel} />;
+		return (
+			<Text key={key} wrap="truncate-end">
+				<Text color={c.accent}>{selected ? `${g.prompt} ` : '  '}</Text>
+				<Text color={selected ? c.accent : c.muted}>{`    ${copy.model.older(p.count)}`}</Text>
+			</Text>
+		);
+	};
 	return (
 		<Dialog width={size.width} title={title} subtitle={subtitle} footer={footer}>
 			{view.items.map(r =>
@@ -706,7 +745,7 @@ export const ModelDialog = ({
 				) : r.kind === 'note' ? (
 					<Text key={r.key} color={c.muted}>{`    ${r.text}`}</Text>
 				) : (
-					<Choice key={r.key} selected={r.index === sel} number={r.index + 1} label={models[r.index]!.name} current={models[r.index]!.name === currentModel} />
+					pickableRow(r.key, r.index)
 				),
 			)}
 			{refresh.state === 'running' ? (

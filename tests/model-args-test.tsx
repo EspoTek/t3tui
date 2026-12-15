@@ -2,7 +2,9 @@
 // models T3 offers, and the real Workspace switching a thread (or a draft)
 // when one is typed, against a fake backend that records what it is asked.
 // The models are the ones T3 offered on 2026-12-09, in its order, with their
-// effort levels as effortsOf reads them (legacy models are already left out).
+// effort levels as effortsOf reads them, and some of the older Claude models
+// T3 0.1.16's manifest marks legacy, with its aliases for them, after the
+// current ones as modelsOf puts them.
 //   npx tsx tests/model-args-test.tsx
 import {PassThrough} from 'node:stream';
 import {render, type Instance, type Key} from 'ink';
@@ -33,10 +35,11 @@ const throws = (fn: () => unknown) => {
 
 const CODEX = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max'];
-const m = (provider: Provider, providerInstanceId: string, id: string, name: string, efforts: string[], effortOption: string | null, aliases: string[]): ModelOffer => ({provider, providerInstanceId, id, name, efforts, effortOption, aliases});
+const m = (provider: Provider, providerInstanceId: string, id: string, name: string, efforts: string[], effortOption: string | null, aliases: string[], legacy = false): ModelOffer => ({provider, providerInstanceId, id, name, efforts, effortOption, aliases, legacy});
 // Codex sends no aliases; T3 gives Claude's models theirs from its manifest.
 const codex = (id: string, name: string, efforts = CODEX) => m('codex', 'codex', id, name, efforts, 'reasoningEffort', []);
 const claude = (id: string, name: string, aliases: string[]) => m('claude', 'claudeAgent', id, name, CLAUDE, 'effort', aliases);
+const claudeLegacy = (id: string, name: string, aliases: string[]) => m('claude', 'claudeAgent', id, name, CLAUDE, 'effort', aliases, true);
 const agy = (id: string, name: string, efforts: string[] = [], aliases: string[] = []) => m('agy', 'antigravity', id, name, efforts, efforts.length ? 'thought_level' : null, aliases);
 const MODELS: ModelOffer[] = [
 	codex('gpt-6.2-sol', 'GPT-6.2-Sol'),
@@ -49,6 +52,10 @@ const MODELS: ModelOffer[] = [
 	claude('claude-sonnet-5-5', 'Claude Sonnet 5.5', ['sonnet', 'sonnet-5.5', 'claude-sonnet-5.5']),
 	claude('claude-fable-5-2', 'Claude Fable 5.2', ['fable', 'fable-5.2', 'claude-fable-5.2']),
 	claude('claude-haiku-5-5', 'Claude Haiku 5.5', ['haiku', 'haiku-5.5', 'claude-haiku-5.5']),
+	claudeLegacy('claude-fable-5-1', 'Claude Fable 5.1', ['fable-5.1', 'claude-fable-5.1']),
+	claudeLegacy('claude-opus-5', 'Claude Opus 5', ['opus-5', 'claude-opus-5.0', 'claude-opus-5-0']),
+	claudeLegacy('claude-opus-4-8', 'Claude Opus 4.8', ['opus-4.8', 'claude-opus-4.8']),
+	claudeLegacy('claude-opus-4-7', 'Claude Opus 4.7', ['opus-4.7', 'claude-opus-4.7']),
 	agy('gemini-4-neon', 'Gemini 4 Neon', ['low', 'medium', 'high', 'xhigh'], ['antigravity-default']),
 	agy('gemini-4-carbon', 'Gemini 4 Carbon'),
 	agy('gemini-4-hydrogen', 'Gemini 4 Hydrogen'),
@@ -76,6 +83,9 @@ same('in any case', pick('OPUS'), 'claudeAgent/claude-opus-5-5');
 same('orchestrator neon is the Neon orchestrator', pick('orchestrator neon'), 'antigravity/gemini-pro-orchestrator-neon');
 check('a word in no model is an error that says so', throws(() => findModel(MODELS, 'gpt-7'))?.includes('No model T3 offers matches “gpt-7”') ?? false);
 check('a version T3 no longer lists is one too', throws(() => findModel(MODELS, 'opus 4.6')) !== null);
+same('an older model T3 marks legacy is reached by its version or its alias', [pick('opus 4.8'), pick('opus-4.8'), pick('Claude Opus 4.8'), pick('fable 5.1')], ['claudeAgent/claude-opus-4-8', 'claudeAgent/claude-opus-4-8', 'claudeAgent/claude-opus-4-8', 'claudeAgent/claude-fable-5-1']);
+same('but a current model fitting as well wins over it', [pick('opus'), pick('opus 5'), pick('fable'), pick('claude')], ['claudeAgent/claude-opus-5-5', 'claudeAgent/claude-opus-5-5', 'claudeAgent/claude-fable-5-2', 'claudeAgent/claude-opus-5-5']);
+same('and its own alias still reaches it', pick('opus-5'), 'claudeAgent/claude-opus-5');
 check('so is a word that is only part of a name', throws(() => findModel(MODELS, 'op')) !== null);
 
 same('T3’s own alias names a model too', [pick('antigravity-default'), pick('opus-5.5')], ['antigravity/gemini-4-neon', 'claudeAgent/claude-opus-5-5']);
@@ -233,6 +243,41 @@ const start = async (backend: Backend) => {
 	same('thread: a name no model has switches nothing', switched.length, before);
 	check('thread: says so', screen.includes('No model T3 offers matches “gpt-7”'));
 	check('thread: and leaves what you typed to fix', screen.includes('> /model gpt-7') || screen.includes('/model gpt-7'));
+	ws.stop();
+}
+{
+	// Dropping to an older model: by name, and from the dialog, where Claude
+	// Code's older models wait behind one row until Enter shows them.
+	const {backend, switched} = fakeBackend([thread]);
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.enter('/model opus 4.8');
+	same('older: /model opus 4.8 switches it to Opus 4.8, keeping max effort', switched, ['t1 claudeAgent/claude-opus-4-8 max']);
+	await ws.press('opt+m');
+	let screen = await ws.screen();
+	check('older: the dialog folds them behind one row under Claude', screen.includes('4 older models, press Enter to show them') && !screen.includes('Claude Opus 4.7'));
+	// Opus 5.5 is chosen; Sonnet, Fable and Haiku, then the folded row.
+	await ws.press('down', 'down', 'down', 'down', 'enter');
+	screen = await ws.screen();
+	check('older: Enter on that row shows them', screen.includes('Claude Fable 5.1') && screen.includes('Claude Opus 4.7') && !screen.includes('older models'));
+	same('older: and showing them switches nothing', switched.length, 1);
+	// Fable 5.1 takes the folded row's place, then Opus 5 and Opus 4.7.
+	await ws.press('down', 'down', 'down', 'enter');
+	same('older: Enter on one of them switches to it', switched.at(-1), 't1 claudeAgent/claude-opus-4-7 max');
+	ws.stop();
+}
+{
+	// A thread already on an older model: the dialog opens with them shown and
+	// the thread's model ticked, and /effort works on it.
+	const {backend, switched} = fakeBackend([{...thread, model: 'Claude Opus 4.8'}]);
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.press('opt+m');
+	const screen = await ws.screen();
+	check('on older: the dialog shows the older models', screen.includes('Claude Opus 4.8 ✔') || screen.includes('Claude Opus 4.8 ✓'), screen.split('\n').find(l => l.includes('Opus 4.8')) ?? '');
+	await ws.press('esc');
+	await ws.enter('/effort high');
+	same('on older: /effort high sets the effort on Opus 4.8', switched, ['t1 claudeAgent/claude-opus-4-8 high']);
 	ws.stop();
 }
 {

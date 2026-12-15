@@ -74,7 +74,7 @@ let snap: Snapshot = {
 	threads: [thread('t1', 2), thread('t2', 1)],
 	details: {t1: detail('asked in one'), t2: detail('asked in two')},
 	usage: [],
-	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []}]},
+	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 	modelless: {m: []},
 	outputs: new Map(),
 	repos: {m: {state: 'done', repos: []}},

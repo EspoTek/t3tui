@@ -70,7 +70,7 @@ const fakeBackend = (threads: Thread[], air: Machine, projects: Project[] = []) 
 		threads,
 		details: {},
 		usage: [],
-		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: []}]},
+		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 		modelless: {local: []},
 		outputs: new Map(),
 		repos: {},

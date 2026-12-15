@@ -99,6 +99,7 @@ const fakeBackend = (request: PendingRequest): Backend => {
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads: [thread],
 		details: {T: {messages, requests: [request], problem: null, queued: [], context: null}},
+		aside: null,
 		usage: [],
 		models: {},
 		modelless: {},

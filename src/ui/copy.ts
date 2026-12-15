@@ -196,6 +196,7 @@ export const copy = {
 		renamed: (title: string) => `Renamed to "${title}"`,
 		forked: 'Forked; this is the new thread, and the original is unchanged',
 		renameHow: 'Type the new title after /rename and press Enter',
+		btwHow: 'Type your question after /btw and press Enter',
 		expanded: 'Showing full tool output',
 		folded: 'Folding tool output',
 		draftKept: 'Kept what you typed as a New Thread draft in Needs attention',
@@ -363,6 +364,7 @@ export const copy = {
 		// t3tui's own commands. Anything else starting with / goes to the agent,
 		// which runs its own commands and skills (listed under these).
 		commands: [
+			{name: '/btw', description: 'Ask a side question while the agent keeps working (/btw your question)'},
 			{name: '/clear', description: 'Start a new thread in this project with the same model'},
 			{name: '/continue', description: 'Carry on a turn that was stopped, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread, or name one: /effort high'},
@@ -482,6 +484,21 @@ export const copy = {
 	},
 	// A request shown in the thread that started the subagent it came from.
 	fromSubagent: (title: string) => `From the subagent "${title}"`,
+	// /btw: a side chat that answers in a box above the input (see Aside.tsx).
+	aside: {
+		title: 'btw',
+		close: 'esc to close',
+		starting: 'Starting a side chat',
+		// More of the answer than the box can show.
+		more: (n: number) => `${n} more line${n === 1 ? '' : 's'} below, scroll to read`,
+		// Said on a request the side chat waits on you for.
+		from: 'From the side chat',
+		stopped: 'Closed the side chat and stopped its answer',
+		inSubagent: "A subagent's thread can't start a side chat, as in T3",
+		inSideChat: "A side chat can't start a side chat of its own",
+		unsupported: (machine: string) => `T3 on ${machine} is too old for side chats; update it to use /btw`,
+		notShown: (machine: string) => `T3 on ${machine} made the side chat but has not reported it yet; try /btw again`,
+	},
 	// How many more requests wait behind the one on screen.
 	moreWaiting: (n: number) => `${n} more waiting`,
 	// T3 asking for a secret on the agent's behalf (see SecretPrompt).

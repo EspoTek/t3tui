@@ -69,6 +69,7 @@ const fakeBackend = (threads: Thread[], air: Machine, projects: Project[] = []) 
 		projects,
 		threads,
 		details: {},
+		aside: null,
 		usage: [],
 		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 		modelless: {local: []},

@@ -69,8 +69,9 @@ export type OutputRef = {threadId: string; itemId: string; revision: string};
 export const outputKey = (r: OutputRef) => `${r.threadId}\u0000${r.itemId}\u0000${r.revision}`;
 export type ToolOutput = {state: 'loading'} | {state: 'ok'; lines: string[]; images: {mimeType: string}[]} | {state: 'error'; message: string};
 
-// Who is asked: the thread itself, or a subagent of it that T3 can't ask
-// anywhere else (`from` is then the subagent's title). Answers go to `threadId`.
+// Who is asked: the thread itself (`from` is null), or something beside it
+// that T3 can't ask anywhere else, which `from` names as the prompt says it:
+// a subagent of the thread, or the side chat /btw asked. Answers go to `threadId`.
 type Asked = {threadId: string; from: string | null};
 
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'acceptAlways' | 'decline' | 'cancel';
@@ -200,6 +201,14 @@ export type ThreadDetail = {
 	context: {used: number; max: number | null} | null;
 };
 
+// A side chat /btw asked, as T3 Code's own /btw (or /side) makes one: a fork
+// of the thread `parentId` that has its whole conversation and answers beside
+// it while it carries on. `messages` are the side chat's own, without the
+// conversation it was forked with, and null until they arrive. `requests` are
+// what it waits on you for, `problem` why it may be out of date, and
+// `working` whether its agent is still at it.
+export type Aside = {threadId: string; parentId: string; messages: Msg[] | null; requests: PendingRequest[]; problem: string | null; working: boolean};
+
 // `model` names the model family a window is for ("Fable"), or is null for a
 // window that counts every model.
 export type UsageWindow = {label: string; usedPct: number; resetsAt: number | null; model: string | null};
@@ -285,6 +294,8 @@ export type Snapshot = {
 	projects: Project[];
 	threads: Thread[];
 	details: Record<string, ThreadDetail>;
+	// The side chat /btw asked that t3tui follows (see followAside), or null.
+	aside: Aside | null;
 	usage: Usage;
 	// The models each machine's T3 offers, by machine id. A machine is missing
 	// until its config has arrived.
@@ -381,6 +392,14 @@ export type Backend = {
 	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.
 	fork: (threadId: string) => Promise<string>;
+	// /btw: a side chat forked from the thread, asked `question` while the
+	// thread carries on. Resolves to the side chat's id once T3 has the
+	// question. Rejects, saying why, when the thread can't have one (its
+	// machine's T3 has no side chats, or it is a subagent's thread).
+	askAside: (threadId: string, question: string) => Promise<string>;
+	// Follows a side chat askAside made, as the snapshot's `aside`, until it
+	// is called again with another or with null.
+	followAside: (aside: {threadId: string; parentId: string} | null) => void;
 	// The machines T3 can move the thread to from its own, as T3 sees them.
 	// Rejects, saying why, when the thread's machine can't move threads at all.
 	moveTargets: (threadId: string) => Promise<MoveTarget[]>;

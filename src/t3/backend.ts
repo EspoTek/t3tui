@@ -26,6 +26,7 @@ import {g} from '../ui/theme.ts';
 import {outputKey} from '../ui/model.ts';
 import type {
 	Approval,
+	Aside,
 	ApprovalDecision,
 	Backend,
 	CloneProgress,
@@ -118,7 +119,8 @@ type ShellThread = {
 	archivedAt: string | null;
 	deletedAt?: string | null;
 	updatedAt: string;
-	lineage?: {parentThreadId: string | null; relationshipToParent: 'fork' | 'subagent' | null};
+	// `sideChat` marks a side chat (T3's /btw and /side), a fork that belongs to its parent.
+	lineage?: {parentThreadId: string | null; relationshipToParent: 'fork' | 'subagent' | null; sideChat?: true};
 	// On a thread that a thread on another machine delegated: that thread, and
 	// the machine it is on. T3 records nothing about it on the parent's side.
 	delegatedFrom?: {environmentId: string; threadId: string} | null;
@@ -1156,14 +1158,19 @@ export const createT3Backend = (): Backend => {
 	const prChecks = new Map<string, {passed: number; total: number; checks: PullRequest['checks']}>();
 	let cached: Snapshot | null = null;
 	let connection: Snapshot['connection'] = {state: 'connecting', detail: null};
-	let openThreadStream: (() => void) | null = null;
+	// The thread on screen, and the side chat /btw asked that t3tui follows
+	// beside it, each with the machine it is on: a moved thread keeps its id on
+	// the machine it moved to.
 	let openThreadId: string | null = null;
-	// The machine the open thread's stream is from: a moved thread keeps its id
-	// on the machine it moved to.
 	let openThreadEnv: Env | null = null;
-	// The open thread's re-read, when it failed for a reason other than its
-	// machine's connection dropping (reread, below).
-	let rereadFailed: {threadId: string; message: string} | null = null;
+	let aside: {threadId: string; parentId: string; env: Env} | null = null;
+	// The threads t3tui follows every change of (those two): each one's stream
+	// from its machine, how many events it has had, and its re-read (reread).
+	type Watch = {env: Env; stop: () => void; events: number; timer: NodeJS.Timeout | null};
+	const watched = new Map<string, Watch>();
+	// A followed thread's re-read that failed for a reason other than its
+	// machine's connection dropping, by thread.
+	const rereadFailed = new Map<string, string>();
 	// The threads each thread delegated to other machines, by the delegating
 	// thread's machine and id. Worked out again after every change.
 	let delegated: Map<string, {env: Env; thread: ShellThread}[]> | null = null;
@@ -1537,9 +1544,10 @@ export const createT3Backend = (): Backend => {
 	// Whether t3tui shows a thread, in the list and as the open thread, with
 	// `open` saying whether it is the one you have open.
 	const shown = (env: Env, t: ShellThread, open: boolean): boolean => {
-		// A sub-agent's thread belongs to its parent, so it shows only while you
-		// have it open (from a link); a fork is a thread of its own.
-		if (t.archivedAt || t.deletedAt || (t.lineage?.relationshipToParent === 'subagent' && !open)) return false;
+		// A sub-agent's thread belongs to its parent, and so does a side chat
+		// (/btw), so each shows only while you have it open (from a link); a fork
+		// is a thread of its own.
+		if (t.archivedAt || t.deletedAt || ((t.lineage?.relationshipToParent === 'subagent' || t.lineage?.sideChat) && !open)) return false;
 		if (!listed(t, waitsOnYou(env, t), open)) return false;
 		const project = env.projects.get(t.projectId);
 		return project !== undefined && !project.archivedAt;
@@ -1610,16 +1618,44 @@ export const createT3Backend = (): Backend => {
 	};
 
 	// What T3 holds for a thread, worked out once for each version of it.
+	// The folder a thread's paths are shown against.
+	const cwdOf = (p: Projection): string => {
+		const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
+		return p.thread.worktreePath ?? project?.workspaceRoot ?? homedir();
+	};
 	const reportedDetails = new WeakMap<Projection, ThreadDetail>();
 	const reportedDetail = (p: Projection): ThreadDetail => {
 		let detail = reportedDetails.get(p);
 		if (!detail) {
-			const project = [...envs.values()].map(e => e.projects.get(p.thread.projectId)).find(x => x !== undefined);
-			const cwd = p.thread.worktreePath ?? project?.workspaceRoot ?? homedir();
-			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), cwd, p.runs, p.runtimeRequests), requests: pendingRequests(p, null), problem: null, queued: queuedMessages(p), context: contextOf(p)};
+			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), cwdOf(p), p.runs, p.runtimeRequests), requests: pendingRequests(p, null), problem: null, queued: queuedMessages(p), context: contextOf(p)};
 			reportedDetails.set(p, detail);
 		}
 		return detail;
+	};
+	// The side chat t3tui follows, as the snapshot has it. Its messages are its
+	// own items only: a fork's projection also has the conversation it was
+	// forked with, which is the parent's to show. Its requests are answered
+	// while it is on screen, so they say where they are from.
+	const asideMessages = new WeakMap<Projection, Msg[]>();
+	const asideView = (): Aside | null => {
+		if (!aside) return null;
+		const {threadId, parentId} = aside;
+		const p = projections.get(threadId);
+		let own = p && asideMessages.get(p);
+		if (p && !own) {
+			own = toMessages(p.visibleTurnItems.filter(v => v.visibility === 'local').map(v => v.item), cwdOf(p), p.runs, p.runtimeRequests);
+			asideMessages.set(p, own);
+		}
+		const mine = pendingSends.filter(s => s.threadId === threadId && !(p && arrived(p, s)));
+		const t = aside.env.threads.get(threadId);
+		return {
+			threadId,
+			parentId,
+			messages: own ? (mine.length ? [...own, ...mine.map(pendingMsg)] : own) : null,
+			requests: p ? pendingRequests(p, copy.aside.from).filter(r => !answered.has(requestKey(r))) : [],
+			problem: staleBecause(threadId),
+			working: mine.length > 0 || (t !== undefined && busy(t)),
+		};
 	};
 
 	// The requests of a thread's subagents that wait on you: approvals, and
@@ -1663,7 +1699,7 @@ export const createT3Backend = (): Backend => {
 		const requests = waiting.flatMap(child => {
 			const read = subagentReads.get(child.id);
 			if (read?.updatedAt !== child.updatedAt) readSubagent(child);
-			return read ? pendingRequests(read.projection, child.title).filter(r => r.kind === 'approval' || r.kind === 'secret' || r.kind === 'link') : [];
+			return read ? pendingRequests(read.projection, copy.fromSubagent(child.title)).filter(r => r.kind === 'approval' || r.kind === 'secret' || r.kind === 'link') : [];
 		});
 		const failed = waiting.find(child => unreadable.has(child.id));
 		return {requests, problem: failed ? `Couldn't read the subagent "${failed.title}" to show what it is asking (${unreadable.get(failed.id)!.message}); trying again` : null};
@@ -1698,7 +1734,8 @@ export const createT3Backend = (): Backend => {
 		const env = envWithThreadOrNone(threadId);
 		if (!env) return null;
 		if (!env.local && env.state.state !== 'ready') return env.state.detail ? copy.connection.failed(env.state.detail) : copy.connection.reconnecting(env.label);
-		return rereadFailed?.threadId === threadId ? copy.connection.rereadFailed(env.label, rereadFailed.message) : null;
+		const failed = rereadFailed.get(threadId);
+		return failed === undefined ? null : copy.connection.rereadFailed(env.label, failed);
 	};
 	const detailOver = (reported: ThreadDetail, mine: PendingSend[]): ThreadDetail => {
 		if (!mine.length && !reported.queued.some(q => withdrawn.has(q.id))) return reported;
@@ -1762,7 +1799,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -1820,23 +1857,27 @@ export const createT3Backend = (): Backend => {
 		const named = `${recognised.owner}/${recognised.name}`;
 		if (named.toLowerCase() !== repository.toLowerCase()) throw new Error(copy.move.otherRepo(repo.path, env.label, named, repository));
 	};
-	// A project made just now reaches t3tui through its machine's project
-	// stream, and a thread can only be started in a project t3tui has heard of.
-	const reportedProject = async (env: Env, projectId: string, what: string): Promise<Project> => {
-		await new Promise<void>((resolve, reject) => {
-			if (env.projects.has(projectId)) return resolve();
+	// Something T3 has just made reaches t3tui through its machine's streams a
+	// moment later. Resolves once `has` says it is here, or rejects with
+	// `late` if it hasn't come within `ms`.
+	const reported = (has: () => boolean, ms: number, late: () => Error): Promise<void> =>
+		new Promise<void>((resolve, reject) => {
+			if (has()) return resolve();
 			const timer = setTimeout(() => {
 				listeners.delete(check);
-				reject(new Error(`T3 on ${env.label} made ${what} but has not reported it yet; try again`));
-			}, 10_000);
+				reject(late());
+			}, ms);
 			const check = () => {
-				if (!env.projects.has(projectId)) return;
+				if (!has()) return;
 				clearTimeout(timer);
 				listeners.delete(check);
 				resolve();
 			};
 			listeners.add(check);
 		});
+	// A thread can only be started in a project t3tui has heard of.
+	const reportedProject = async (env: Env, projectId: string, what: string): Promise<Project> => {
+		await reported(() => env.projects.has(projectId), 10_000, () => new Error(`T3 on ${env.label} made ${what} but has not reported it yet; try again`));
 		return toProject(env, env.projects.get(projectId)!);
 	};
 	const shellThread = (threadId: string): ShellThread => {
@@ -1892,39 +1933,71 @@ export const createT3Backend = (): Backend => {
 		changed();
 	};
 
-	// Events only add or replace records. What they can't say (a queued message
-	// cancelled, a rewind) comes from reading the open thread again once it has
-	// been quiet for a moment; that read has only the newest part of a long
-	// thread, and settled keeps the rest. A read that newer events overtook is
-	// dropped, because those events have already asked for another.
-	// A read lost with its machine's connection is left to the reconnect, which
-	// sends the open thread again, while the thread says its machine is down
-	// (detailOf). Any other failure is said on the thread and tried again.
+	// A followed thread (the open one, or the side chat) arrives whole when its
+	// stream starts, and again whenever the stream is re-requested after a
+	// reconnect. After that, events only add or replace records. What they
+	// can't say (a queued message cancelled, a rewind) comes from reading the
+	// thread again once it has been quiet for a moment; that read has only the
+	// newest part of a long thread, and settled keeps the rest. A read that
+	// newer events overtook is dropped, because those events have already asked
+	// for another. A read lost with its machine's connection is left to the
+	// reconnect, while the thread says its machine is down (detailOf). Any
+	// other failure is said on the thread and tried again. A thread t3tui has
+	// stopped following isn't read.
 	const QUIET_MS = 600;
-	let events = 0;
-	let rereadTimer: NodeJS.Timeout | null = null;
-	const reread = (after = QUIET_MS) => {
-		if (rereadTimer) clearTimeout(rereadTimer);
-		rereadTimer = setTimeout(() => {
-			rereadTimer = null;
-			const id = openThreadId;
-			if (!id) return;
-			const seen = events;
-			readThread(id).then(
+	const reread = (threadId: string, after = QUIET_MS) => {
+		const w = watched.get(threadId);
+		if (!w) return;
+		if (w.timer) clearTimeout(w.timer);
+		w.timer = setTimeout(() => {
+			w.timer = null;
+			const seen = w.events;
+			readThread(threadId).then(
 				p => {
-					const recovered = rereadFailed?.threadId === id;
-					if (recovered) rereadFailed = null;
-					if (events === seen && openThreadId === id) hold(id, settled(projections.get(id), p));
+					if (watched.get(threadId) !== w) return;
+					const recovered = rereadFailed.delete(threadId);
+					if (w.events === seen) hold(threadId, settled(projections.get(threadId), p));
 					else if (recovered) changed();
 				},
 				(e: Error) => {
-					if (e instanceof ConnectionLost || openThreadId !== id) return;
-					rereadFailed = {threadId: id, message: e.message};
+					if (e instanceof ConnectionLost || watched.get(threadId) !== w) return;
+					rereadFailed.set(threadId, e.message);
 					changed();
-					reread(RETRY_MS);
+					reread(threadId, RETRY_MS);
 				},
 			);
 		}, after);
+	};
+	const watch = (env: Env, threadId: string) => {
+		const w: Watch = {env, stop: () => {}, events: 0, timer: null};
+		watched.set(threadId, w);
+		w.stop = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
+			for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
+				if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), v.projection));
+				else if (v.kind === 'event' && v.event) {
+					w.events++;
+					const now = projections.get(threadId);
+					const next = now ? applyEvent(now, v.event) : null;
+					if (next) hold(threadId, next);
+					reread(threadId);
+				}
+			}
+		});
+	};
+	// Follows the open thread and the side chat, each on its machine, and
+	// stops following the threads that are neither any more.
+	const syncWatched = () => {
+		const wanted = new Map<string, Env>();
+		if (openThreadId && openThreadEnv) wanted.set(openThreadId, openThreadEnv);
+		if (aside) wanted.set(aside.threadId, aside.env);
+		for (const [id, w] of watched) {
+			if (wanted.get(id) === w.env) continue;
+			w.stop();
+			if (w.timer) clearTimeout(w.timer);
+			watched.delete(id);
+			rereadFailed.delete(id);
+		}
+		for (const [id, env] of wanted) if (!watched.has(id)) watch(env, id);
 	};
 
 	// PR check summaries for threads that have a PR, refreshed every two minutes.
@@ -2113,24 +2186,11 @@ export const createT3Backend = (): Backend => {
 		openThread: threadId => {
 			const env = envOfThread(threadId);
 			if (openThreadId === threadId && openThreadEnv === env) return;
-			openThreadStream?.();
 			openThreadId = threadId;
 			openThreadEnv = env;
-			rereadFailed = null;
+			syncWatched();
 			// The thread left may have been listed only while it was open.
 			changed();
-			openThreadStream = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
-				for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
-					if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), v.projection));
-					else if (v.kind === 'event' && v.event) {
-						events++;
-						const now = projections.get(threadId);
-						const next = now ? applyEvent(now, v.event) : null;
-						if (next) hold(threadId, next);
-						reread();
-					}
-				}
-			});
 		},
 		// A task delegated from another machine that you haven't written in
 		// isn't listed until it is open (see listed), so a thread is checked
@@ -2183,7 +2243,7 @@ export const createT3Backend = (): Backend => {
 				changed();
 				throw e;
 			}
-			if (openThreadId === threadId) reread(0);
+			reread(threadId, 0);
 		},
 		// Every request is answered as T3's own client answers it (T3 Code
 		// 0.1.12: EnvironmentCommands and the answer RPCs of its cards). The
@@ -2428,6 +2488,37 @@ export const createT3Backend = (): Backend => {
 			});
 			return targetThreadId;
 		},
+		// T3 Code's own /btw (useSideChat in its client, 0.1.16): the thread
+		// forked at its latest stable point as a side chat, then the question
+		// sent there once the side chat has reached t3tui. T3 keeps a side chat
+		// out of its lists and tells its agent to answer beside the thread, not
+		// to carry on the thread's work.
+		askAside: async (threadId, question) => {
+			const env = envOfThread(threadId);
+			const t = shellThread(threadId);
+			// T3's client offers no side chat in either of these.
+			if (t.lineage?.relationshipToParent === 'subagent') throw new Error(copy.aside.inSubagent);
+			if (t.lineage?.sideChat) throw new Error(copy.aside.inSideChat);
+			// An older T3, which doesn't say it has side chats, would make a plain fork.
+			if (!env.origin) throw new Error(`${env.label} is not connected`);
+			const res = await fetch(`${env.origin()}/.well-known/t3/environment`);
+			if (!res.ok) throw new Error(`T3 on ${env.label} didn't say what it can do (HTTP ${res.status})`);
+			const descriptor = (await res.json()) as {capabilities: {sideChats?: boolean}};
+			if (descriptor.capabilities.sideChats !== true) throw new Error(copy.aside.unsupported(env.label));
+			const sideId = randomUUID();
+			await dispatch(env, {type: 'thread.fork', createdBy: 'user', creationSource: 'web', sourceThreadId: threadId, targetThreadId: sideId, sourcePoint: {type: 'latest_stable'}, sideChat: true, title: 'Side chat'});
+			await reported(() => env.threads.has(sideId), 15_000, () => new Error(copy.aside.notShown(env.label)));
+			// A side chat forked in plan mode would answer with a plan. T3's own
+			// client sends the question in its default mode.
+			if (env.threads.get(sideId)!.interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId: sideId, interactionMode: 'default'});
+			await sendMessage(sideId, question, [], {});
+			return sideId;
+		},
+		followAside: next => {
+			aside = next && {...next, env: envOfThread(next.threadId)};
+			syncWatched();
+			changed();
+		},
 		// Every other machine t3tui is connected to, with the project there that
 		// has the thread's repository (matched by its git remote, as T3 matches
 		// projects), or what the move would make one of first.
@@ -2500,20 +2591,7 @@ export const createT3Backend = (): Backend => {
 			const under = (id: string): string[] => [...env.threads.values()].filter(c => c.lineage?.parentThreadId === id).flatMap(c => [...under(c.id), c.id]);
 			for (const id of [...under(threadId), threadId]) await dispatch(env, {type: 'thread.archive', threadId: id});
 			await dispatch(there, {type: 'thread.model-selection.set', threadId, modelSelection: {...t.modelSelection, instanceId: instance}});
-			await new Promise<void>((resolve, reject) => {
-				if (there.threads.has(threadId)) return resolve();
-				const timer = setTimeout(() => {
-					listeners.delete(check);
-					reject(new Error(copy.move.notShown(there.label)));
-				}, 15_000);
-				const check = () => {
-					if (!there.threads.has(threadId)) return;
-					clearTimeout(timer);
-					listeners.delete(check);
-					resolve();
-				};
-				listeners.add(check);
-			});
+			await reported(() => there.threads.has(threadId), 15_000, () => new Error(copy.move.notShown(there.label)));
 			return threadId;
 		},
 		rewind: async (threadId, userItemId) => {
@@ -2525,7 +2603,7 @@ export const createT3Backend = (): Backend => {
 			const {checkpoint, restoreFiles} = rewindPoint(p, item['messageId'], !!shellThread(threadId).worktreePath);
 			await dispatch(envOfThread(threadId), {type: 'checkpoint.rollback', threadId, scopeId: checkpoint.scopeId, checkpointId: checkpoint.id, restoreFiles});
 			// The messages after that point are gone, which only a fresh read shows.
-			if (openThreadId === threadId) reread(0);
+			reread(threadId, 0);
 			return {text: String(item['text'] ?? ''), restoredFiles: restoreFiles};
 		},
 		createThread: async t => {

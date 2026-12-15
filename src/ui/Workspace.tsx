@@ -9,6 +9,7 @@ import {basename} from 'node:path';
 import {homedir} from 'node:os';
 import {Sidebar, keptOnLeaving, navOrder, threadList} from './Sidebar.tsx';
 import {Header, LoadingLine, Transcript, WorkingLine} from './Transcript.tsx';
+import {ASIDE_INSET, AsideBox, asideRows} from './Aside.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
 import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
@@ -52,7 +53,7 @@ type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' 
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside';
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -121,6 +122,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// /move asks afresh, and only the latest ask's answer is kept.
 	const [moveList, setMoveList] = useState<MoveList>({state: 'asking'});
 	const moveAsk = useRef(0);
+	// /btw: the question asked in a side chat of thread `parentId`, and the
+	// side chat once T3 has made it (null until then), shown above the input
+	// while that thread is on screen. `asideScroll` is the row of it at the top
+	// of its box. `asideAsk` counts questions: a side chat that arrives after
+	// its box was closed or another question asked is stopped at once.
+	const [aside, setAside] = useState<{parentId: string; question: string; threadId: string | null; startedAt: number} | null>(null);
+	const [asideScroll, setAsideScroll] = useState(0);
+	const asideAsk = useRef(0);
 	// Settling a thread, a modal run that holds the keyboard until it is over:
 	// checking whether the thread is finished, asking about one that isn't (or
 	// couldn't be checked: `checked` false), settling it, then a celebration.
@@ -178,7 +187,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -831,10 +840,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!activeModel.efforts.length) throw new Error(copy.effort.none(activeModel.name));
 		applyEffort(findEffort(activeModel, query));
 	};
+	// The side chat /btw asked, while its thread is on screen, and what T3
+	// reports of it once t3tui follows it.
+	const asideOn = aside && !draft && current?.id === aside.parentId ? aside : null;
+	const asideNow = asideOn?.threadId && snap.aside?.threadId === asideOn.threadId ? snap.aside : null;
 	// What T3 waits on you for: the first request that can be answered takes
 	// the place of the input. An approval or a question whose agent session
-	// has gone can't be answered by anyone, so it is only mentioned.
-	const requests = (detail?.requests ?? []).filter(r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)));
+	// has gone can't be answered by anyone, so it is only mentioned. The side
+	// chat's own requests come after the thread's.
+	const requests = [...(detail?.requests ?? []), ...(asideNow?.requests ?? [])].filter(r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)));
 	const answerable = requests.filter(r => (r.kind !== 'approval' && r.kind !== 'question') || r.live);
 	const request = current ? (answerable[0] ?? null) : null;
 	// What tells one request from another: its kind, its thread and its own id.
@@ -893,7 +907,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft
-			? ['/new', '/clear', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/btw', '/clear', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
 					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
@@ -929,6 +943,42 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				pr: null,
 			}
 		: null;
+
+	// /btw: a side chat of the thread answers the question in a box above the
+	// input, while the thread carries on. A new question takes the place of
+	// the side chat on screen.
+	const startAside = (t: Thread, question: string) => {
+		closeAside();
+		const ask = ++asideAsk.current;
+		setAside({parentId: t.id, question, threadId: null, startedAt: Date.now()});
+		setAsideScroll(0);
+		act(
+			backend.askAside(t.id, question).then(
+				threadId => {
+					if (ask !== asideAsk.current) return backend.stop(threadId);
+					setAside(a => a && {...a, threadId});
+					backend.followAside({threadId, parentId: t.id});
+				},
+				(e: Error) => {
+					if (ask === asideAsk.current) setAside(null);
+					// The question goes back where it was typed, so it is never lost.
+					if (!composer.value) composer.set(`/btw ${question}`);
+					throw e;
+				},
+			),
+		);
+	};
+	// Esc, or another question: the box goes, and a side chat still answering
+	// stops, as Claude Code's side question does. One T3 hasn't made yet is
+	// stopped as it arrives (startAside).
+	const closeAside = () => {
+		if (!aside) return;
+		asideAsk.current++;
+		setAside(null);
+		if (!aside.threadId) return;
+		backend.followAside(null);
+		if (snap.aside?.threadId === aside.threadId && snap.aside.working) act(backend.stop(aside.threadId).then(() => showToast(copy.aside.stopped)));
+	};
 
 	const runSlash = (item: SlashItem): void => {
 		composer.set('');
@@ -973,6 +1023,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			case '/rename':
 				composer.set('/rename ');
 				return showToast(copy.toasts.renameHow);
+			case '/btw':
+				composer.set('/btw ');
+				return showToast(copy.toasts.btwHow);
 			case '/stop':
 				if (current) act(backend.stop(current.id).then(() => showToast(copy.toasts.stopped)));
 				return;
@@ -1038,6 +1091,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			act(backend.rename(current.id, rest));
 			return;
 		}
+		if (name === '/btw' && rest && current && !draft) return startAside(current, rest);
 		if (name === '/feedback' && rest && current?.provider === 'claude' && !draft) {
 			feedback(current, rest);
 			return;
@@ -1305,6 +1359,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					escClosed.current = now;
 					return composer.clear(false);
 				}
+				if (asideOn) {
+					escClosed.current = now;
+					return closeAside();
+				}
 				if (working && current) {
 					// So does an Esc that interrupts: T3 starts your queued message the
 					// moment the turn stops, and a second Esc in the same reach would
@@ -1391,6 +1449,18 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const dialogSize = {width: mainW, height: Math.max(10, colH - 4)};
 	// The input never takes more than about half the window.
 	const inputRows = Math.max(3, Math.floor(colH / 2) - 4);
+	// The side chat's box (/btw) sits between the conversation and the input,
+	// and shows at most about half of the column; the wheel over it scrolls
+	// the rest of a longer answer into view.
+	const asideShown = asideOn && !searching ? asideOn : null;
+	const asideList = useMemo(
+		() => (asideShown ? asideRows(asideShown.question, asideNow?.messages ?? null, current?.provider === 'claude', mainW - ASIDE_INSET, expanded, new Date().toDateString(), snap.outputs) : []),
+		[asideShown?.question, asideNow?.messages, current?.provider, mainW, expanded, snap.outputs],
+	);
+	useEffect(() => selectionGone('aside'), [asideList]);
+	const asideH = Math.max(3, Math.floor(colH / 2) - 6);
+	const asideEnd = Math.max(0, asideList.length - asideH);
+	const scrollAside = (rows: number) => setAsideScroll(s => Math.max(0, Math.min(Math.min(s, asideEnd) + rows, asideEnd)));
 
 	// The wheel scrolls whatever is under the pointer: the thread list, the
 	// terminal pane, or (anywhere else) the conversation.
@@ -1409,6 +1479,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			if (w.y > colH) wheelTerminal(current.id, termKind, w.delta, w.x - (W - mainW), w.y - colH - 1);
 			return;
 		}
+		const box = panes.aside.current?.rect();
+		if (box && w.x >= box.x && w.x < box.x + box.width && w.y >= box.y && w.y < box.y + box.height) return scrollAside(w.delta * WHEEL_LINES);
 		if (current && !draft && !searching) scrollBy(w.delta * WHEEL_LINES);
 	};
 	// A click on a link in the conversation or in a prompt opens it. T3 has its agents link
@@ -1462,6 +1534,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					? {text: copy.sidebar.focusHint, color: c.accent}
 					: detail?.problem
 						? {text: detail.problem, color: c.err}
+						: asideNow?.problem
+						? {text: asideNow.problem, color: c.err}
 						: stale && !prompting
 							? {text: stale.kind === 'approval' ? copy.approval.ended : copy.question.ended, color: c.warn}
 							: {text: '', color: c.muted};
@@ -1474,7 +1548,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const modeText = style ? style.text : '';
 	// A mode that waits for the agent to finish says so, in place of how to cycle.
 	const waits = view?.modeWaits ? ` ${copy.modeWaits}` : '';
-	const modeHint = working && current ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
+	// With the side chat's box open, Esc closes that first, as the box says.
+	const modeHint = working && current && !asideShown ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.
@@ -1487,7 +1562,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['composer', 'prompt', 'terminal', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['composer', 'prompt', 'aside', 'terminal', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -2156,6 +2231,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		column = (
 			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
 				{body}
+				{asideShown ? (
+					<AsideBox
+						rows={asideList}
+						width={mainW}
+						height={asideH}
+						top={Math.min(asideScroll, asideEnd)}
+						state={!asideNow ? 'starting' : asideNow.working ? 'working' : 'done'}
+						seed={asideShown.threadId ?? asideShown.question}
+						startedAt={asideShown.startedAt}
+						pane={panes.aside}
+						selected={selectedIn('aside')}
+						scrollBy={scrollAside}
+					/>
+				) : null}
 				{prompted ? noticeLine(mainW) : null}
 				{overlay ?? (
 					<>

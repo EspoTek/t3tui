@@ -82,6 +82,7 @@ const fakeBackend = () => {
 		projects: [PROJECT],
 		threads: [SOURCE],
 		details: {[SOURCE.id]: {messages: [{kind: 'assistant', id: 'a', text: 'Working on the tester.'}], requests: [], problem: null, queued: [], context: null}},
+		aside: null,
 		usage: [],
 		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 		modelless: {local: []},

@@ -64,6 +64,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		projects: PROJECTS.filter(p => p.machineId === 'local' || omarchy.listed !== false),
 		threads: [],
 		details: {},
+		aside: null,
 		usage: [],
 		models: modelsOf(omarchy),
 		modelless: modellessOf(omarchy),

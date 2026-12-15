@@ -73,6 +73,7 @@ let snap: Snapshot = {
 	projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: 1, scratch: false}],
 	threads: [thread('t1', 2), thread('t2', 1)],
 	details: {t1: detail('asked in one'), t2: detail('asked in two')},
+	aside: null,
 	usage: [],
 	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 	modelless: {m: []},

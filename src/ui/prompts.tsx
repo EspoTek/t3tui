@@ -141,10 +141,11 @@ const optionRow = ({selected, n, label, width, check, round}: {selected: boolean
 	{text: trunc(label, width - 7 - (check === undefined ? 0 : 4)), color: selected ? c.accent : undefined},
 ];
 
-// The top of every prompt: the rule, the title, and on the right whether it
-// came from a subagent and how many more requests wait behind it.
+// The top of every prompt: the rule, the title, and on the right where it
+// came from, when that isn't the thread itself (a subagent of it, or the side
+// chat /btw asked), and how many more requests wait behind it.
 const headRows = (title: string, from: string | null, more: number, width: number): Row[] => {
-	const right = [from ? copy.fromSubagent(from) : '', more ? copy.moreWaiting(more) : ''].filter(Boolean).join(` ${g.dot} `);
+	const right = [from ?? '', more ? copy.moreWaiting(more) : ''].filter(Boolean).join(` ${g.dot} `);
 	// The title keeps its room; what is said on the right is cut instead.
 	const shown = trunc(title, width - 2);
 	return [

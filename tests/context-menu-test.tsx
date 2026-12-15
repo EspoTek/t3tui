@@ -107,6 +107,7 @@ const fakeBackend = (local: boolean): Backend => {
 		projects: [{id: 'p', machineId, machineName: local ? 'Mac' : 'omarchy', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads: [thread(machineId, local ? 'Mac' : 'omarchy')],
 		details: {T: {messages, requests: [], problem: null, queued: [], context: null}},
+		aside: null,
 		usage: [],
 		models: {},
 		modelless: {},

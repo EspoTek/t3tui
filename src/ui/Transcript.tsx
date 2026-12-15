@@ -354,8 +354,10 @@ const headerRows = (h: HeaderFields, width: number): Row[] => {
 // into one summary line unless tool output is expanded (⌘O); a failed or
 // running call is always shown. `owners` gives the message each row was
 // drawn for, so the view knows which tools are on screen.
-const layout = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): {rows: Row[]; owners: (Msg | null)[]} => {
-	const out = headerRows(thread, width);
+// `head` is the rows above the messages (the header, for a thread), and
+// `keywords` whether your messages' keywords are coloured (for Claude only).
+const layout = (head: Row[], keywords: boolean, messages: Msg[] | null, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): {rows: Row[]; owners: (Msg | null)[]} => {
+	const out = [...head];
 	const owners: (Msg | null)[] = out.map(() => null);
 	const add = (rows: Row[], owner: Msg | null) => {
 		for (const r of rows) {
@@ -365,7 +367,7 @@ const layout = (thread: ThreadFields, messages: Msg[] | null, width: number, exp
 	};
 	// Not arrived yet: the header alone, and the view adds its LoadingLine.
 	if (messages === null) return {rows: out, owners};
-	const key = {width, expanded, day, keywords: thread.provider === 'claude'};
+	const key = {width, expanded, day, keywords};
 	let run: Tool[] = [];
 	const endRun = () => {
 		if (run.length) add(cachedRun(run, key), null);
@@ -386,7 +388,11 @@ const layout = (thread: ThreadFields, messages: Msg[] | null, width: number, exp
 	return {rows: out, owners};
 };
 export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): Row[] =>
-	layout(thread, messages, width, expanded, day, outputs).rows;
+	layout(headerRows(thread, width), thread.provider === 'claude', messages, width, expanded, day, outputs).rows;
+// Messages drawn as the conversation draws them, without a header: the
+// answer in the side chat's box (Aside.tsx).
+export const messagesRows = (messages: Msg[], keywords: boolean, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): Row[] =>
+	layout([], keywords, messages, width, expanded, day, outputs).rows;
 
 // ---------------------------------------------------------------- the views
 
@@ -502,7 +508,7 @@ export const Transcript = ({
 }) => {
 	const day = new Date().toDateString();
 	const {model, effort, machineName, cwd, provider} = thread;
-	const {rows, owners} = useMemo(() => layout({model, effort, machineName, cwd, provider}, messages, width, expanded, day, outputs), [model, effort, machineName, cwd, provider, messages, width, expanded, day, outputs]);
+	const {rows, owners} = useMemo(() => layout(headerRows({model, effort, machineName, cwd}, width), provider === 'claude', messages, width, expanded, day, outputs), [model, effort, machineName, cwd, provider, messages, width, expanded, day, outputs]);
 
 	const view = useRef<DOMElement>(null);
 	const [height, setHeight] = useState<number | null>(null);

@@ -142,6 +142,7 @@ const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads,
 		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
+		aside: null,
 		usage: [],
 		models: {m: MODELS},
 		modelless: {m: []},

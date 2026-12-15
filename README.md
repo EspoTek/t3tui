@@ -92,6 +92,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | Key | Action |
 |---|---|
 | `⌘F` | Open Search (also `/resume`): titles, projects and machines as you type, and message text on every connected machine from two letters on. With `⌥` as the modifier, `⌥F` opens Search only while the input is empty (see below) |
+| `⌘⇧F` | Find text in the thread on screen, with every match marked and the one you are on scrolled into view (see below). `⌥⇧F` with `⌥` as the modifier, which works with text in the input too |
 | `⌘1` to `⌘9` | Open the first to ninth row of the thread list outside Kicked, leaving out a New Thread you haven't typed in, whether or not the list is showing; each of those rows shows its number at its left edge |
 | `⌘N` | Open a new new-thread screen (`/new`); one you had typed in stays in Needs attention as a draft |
 | `⌘E` | Pick the machine for a new thread, then one of its projects |
@@ -201,6 +202,8 @@ Kicking (`⌘K` or `/kick`) moves a thread to **Kicked** until you send somethin
 ## Search
 
 Search is a full screen in place of the conversation, opened with `⌘F` or with `/resume`. Typing filters threads by title, project and machine at once, and from two letters on T3 on every connected machine also searches message text; those matches are listed under **In messages** with the words around the match. With nothing typed it lists every thread by section. It finds the same threads the sidebar lists, so a task delegated from another machine that you haven't written in isn't found (see [Sidebar, kicking and settling](#sidebar-kicking-and-settling)). `↑` and `↓` choose, `Enter` opens, and `Esc` goes back to what you had open.
+
+Finding text in the thread on screen is `⌘⇧F`, a bar that takes the input's place and leaves the input's text where it was. Every match is marked in dark amber, and the one you are on in full amber, scrolled a third of the way down the view when it is off screen. Case is ignored, and a phrase that wrapped onto two rows is still found. It searches the conversation as it is drawn, so folded tool output is searched only as far as it shows; `ctrl+o` shows it in full and searches all of it. Typing starts on the match nearest the bottom of the view, `Enter` or `↑` goes to the one above, `↓` to the one below, round from either end, and `Esc` closes the bar.
 
 ## Links
 

@@ -38,6 +38,8 @@ const tests = [
 	'defaults-test.mts',
 	'settings-test.tsx',
 	'syncing-test.tsx',
+	'find-test.mts',
+	'find-bar-test.tsx',
 	'btw-test.tsx',
 	'move-test.tsx',
 	'nightly-test.mts',

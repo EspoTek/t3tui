@@ -127,6 +127,9 @@ bindings = [
 	# ⌘⇧T opens a terminal on this Mac, where ⌘T opens one on the thread's
 	# machine. It is passed on as super + shift + t, in place of Alacritty's own.
 	{ key = "t", mods = "Command|Shift", action = "ReceiveChar" },
+	# ⌘⇧F finds text in the thread on screen, where ⌘F searches every thread.
+	# It is passed on as super + shift + f.
+	{ key = "f", mods = "Command|Shift", action = "ReceiveChar" },
 	# ⌘↑ / ⌘↓ step through threads, the same as Shift+↑ / Shift+↓.
 	{ key = "ArrowUp", mods = "Command", chars = "\u001b[1;2A" },
 	{ key = "ArrowDown", mods = "Command", chars = "\u001b[1;2B" },

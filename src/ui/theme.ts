@@ -38,6 +38,11 @@ export const c = {
 	repo: 'cyan',
 	branch: 'green',
 	highlight: '#ffc107',
+	// Finding in the conversation (⌘⇧F): every match on a dark amber, and the
+	// one you are on in the full amber with dark text, as a browser marks them.
+	found: '#5c4300',
+	foundHere: '#ffc107',
+	foundHereText: '#000000',
 } as const;
 
 // How an agent's reply is drawn (see markdown.tsx): the "Amber command deck",

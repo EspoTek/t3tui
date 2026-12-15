@@ -266,6 +266,16 @@ export const copy = {
 		none: 'No threads match',
 		inMessages: 'In messages',
 	},
+	// ${M}+shift+f: finding text in the conversation on screen, in place of the input.
+	find: {
+		title: 'Find in this thread',
+		placeholder: 'Type what to find…',
+		footer: 'Enter or ↑ for the one above · ↓ for the one below · Esc to close',
+		count: (at: number, n: number) => `${at} of ${n}`,
+		none: 'No matches',
+		// Folded tool output is searched only as far as it is drawn.
+		noneFolded: 'No matches; ctrl+o shows tool output in full to search that too',
+	},
 	// The screen a new thread starts from: what t3tui opens on, and what
 	// ${M}+n shows. Nothing exists in T3 until the first message is sent.
 	newThread: {
@@ -948,7 +958,7 @@ export const copy = {
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
-		['shift+tab to cycle modes', 'ctrl+o to expand tool output', ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
+		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
 	],
 };

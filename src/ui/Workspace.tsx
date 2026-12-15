@@ -20,7 +20,7 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
+import {useLine, DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -33,6 +33,7 @@ import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
+import {FindBar} from './FindBar.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type Settings} from '../app/settings.ts';
 import {localModels, modelOf, modellessOn, modelsOn, newThreadModel, newThreadStart, whereYouWorked, type Missed} from './defaults.ts';
@@ -46,7 +47,7 @@ type SettleFlow =
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
+type Dialog = null | 'search' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -165,6 +166,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The conversation's scroll position (see Transcript): null follows the newest lines.
 	const [scroll, setScroll] = useState<number | null>(null);
 	const [overflow, setOverflow] = useState(0);
+	// Finding text in the conversation (⌘⇧F): what is typed, the match you are
+	// on (null until the conversation has picked the one nearest the view),
+	// and how many there are, as the conversation last counted them.
+	const findLine = useLine('');
+	const [findAt, setFindAt] = useState<number | null>(null);
+	const [findCount, setFindCount] = useState(0);
 	// The thread list's, when it is taller than the window: null keeps the current thread in view.
 	const [sideScroll, setSideScroll] = useState<number | null>(null);
 	const sideLayout = useRef({offset: 0, max: 0});
@@ -376,7 +383,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		composer.set('');
 		setDrafts(ds => [d, ...ds]);
 		setOpenDraftId(d.id);
-		setDialog(now => (now === 'search' ? null : now));
+		setDialog(now => (now === 'search' || now === 'find' ? null : now));
 		setTerm({open: false, focused: false, command: null, client: false});
 		setSidebarFocused(false);
 		setScroll(null);
@@ -595,7 +602,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	// Opens a stop of the thread list: a New Thread draft or a thread.
 	const select = (id: string) => {
-		setDialog(now => (now === 'search' ? null : now));
+		setDialog(now => (now === 'search' || now === 'find' ? null : now));
 		const toDraft = drafts.some(d => d.id === id);
 		// Already open under the search screen.
 		if (toDraft ? draft?.id === id : !draft && current?.id === id) return;
@@ -646,6 +653,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			const next = Math.min(s ?? overflow, overflow) + rows;
 			return next >= overflow ? null : Math.max(0, next);
 		});
+	// The conversation's count of matches for what is being found, and the
+	// match it picked to start on, which is kept from then on so the view
+	// scrolling to it can't make another one the nearest.
+	const foundIn = ({count, at}: {count: number; at: number | null}) => {
+		setFindCount(count);
+		if (at !== null) setFindAt(now => now ?? at);
+	};
 	const measured = (rows: number) => {
 		setOverflow(rows);
 		// Folding tool output can shrink the conversation below where you were.
@@ -1234,14 +1248,24 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			// sends for ⌥← and ⌥→. While there is text to move through they are
 			// those, and they are the shortcuts (thread list, Search) only on an
 			// empty input. In the t3tui app ⌘B and ⌘F are shortcuts everywhere.
-			if (editing && !key.super && (letter === 'b' || letter === 'f')) return false;
+			// ⌥⇧F (finding in the thread) is not one of those, so it works with
+			// text in the input too.
+			if (editing && !key.super && !key.shift && (letter === 'b' || letter === 'f')) return false;
 			if (/^[1-9]$/.test(letter)) {
 				openNumbered(Number(letter));
 				return true;
 			}
 			switch (letter) {
+				// With Shift (⌘⇧F), finding text in the thread on screen instead
+				// of searching every thread. It opens empty each time.
 				case 'f':
-					toggleDialog('search');
+					if (!key.shift) toggleDialog('search');
+					else if (dialog === 'find') setDialog(null);
+					else if (current && !draft) {
+						findLine.setValue('');
+						setFindAt(null);
+						setDialog('find');
+					}
 					return true;
 				case 'c':
 					if (selection) copySelection(selection);
@@ -1800,7 +1824,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (view) {
 		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} loading={loadingText}>
+			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} loading={loadingText} find={dialog === 'find' ? {query: findLine.value, at: findAt} : null} onFound={foundIn}>
 				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
 			</Transcript>
 		);
@@ -1823,7 +1847,24 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Whether what takes the input's place is a prompt (and not a dialog).
 	let prompted = false;
 	const listFor = snap.machines.find(m => m.id === listMachine);
-	if (dialog === 'machine') {
+	if (dialog === 'find') {
+		overlay = (
+			<FindBar
+				width={mainW}
+				query={findLine.value}
+				count={findCount}
+				at={findAt}
+				folded={!expanded}
+				onType={(input, key) => {
+					// What you type starts again from the match nearest the view.
+					if (findLine.handle(input, key)) setFindAt(null);
+				}}
+				onStep={by => setFindAt(at => (at === null ? null : (at + by + findCount) % findCount))}
+				onClose={close}
+				onOther={globalChord}
+			/>
+		);
+	} else if (dialog === 'machine') {
 		overlay = (
 			<MachineDialog
 				size={dialogSize}

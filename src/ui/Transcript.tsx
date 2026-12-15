@@ -12,6 +12,7 @@ import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {keywordColours} from './keywords.ts';
 import {expandRowTabs, expandTabs, type Row, type Span} from './rows.ts';
+import {findIn, nearest, painted, type Paint} from './find.ts';
 import {shortPath, trunc} from './ui.tsx';
 
 // The conversation, drawn the way Claude Code 2.1 draws it. The whole thread
@@ -484,6 +485,8 @@ export const Transcript = ({
 	selected,
 	scrollBy,
 	loading,
+	find,
+	onFound,
 	children,
 }: {
 	thread: Thread;
@@ -504,11 +507,18 @@ export const Transcript = ({
 	pane: {current: PaneHandle | null};
 	selected: Range | null;
 	scrollBy: (rows: number) => void;
+	// Text being found in the conversation (⌘⇧F, see find.ts): what is typed,
+	// and the match you are on, or null to start on the one nearest the view.
+	// `onFound` hears how many matches there are and which one is shown.
+	find: {query: string; at: number | null} | null;
+	onFound: (found: {count: number; at: number | null}) => void;
 	children?: ReactNode;
 }) => {
 	const day = new Date().toDateString();
 	const {model, effort, machineName, cwd, provider} = thread;
 	const {rows, owners} = useMemo(() => layout(headerRows({model, effort, machineName, cwd}, width), provider === 'claude', messages, width, expanded, day, outputs), [model, effort, machineName, cwd, provider, messages, width, expanded, day, outputs]);
+	const query = find?.query ?? '';
+	const matches = useMemo(() => findIn(rows, query), [rows, query]);
 
 	const view = useRef<DOMElement>(null);
 	const [height, setHeight] = useState<number | null>(null);
@@ -530,6 +540,36 @@ export const Transcript = ({
 
 	const top = overflow === null ? 0 : scroll === null ? overflow : Math.max(0, Math.min(scroll, overflow));
 	const shown = height === null ? [] : rows.slice(top, top + height);
+
+	// The match you are on. Until the view has been measured there is no
+	// telling which one is nearest it.
+	const bottom = top + (height ?? 0);
+	const here = height === null || !matches.length || !find ? null : find.at === null ? nearest(matches, bottom) : Math.min(find.at, matches.length - 1);
+	const found = useRef(onFound);
+	found.current = onFound;
+	// Told again whenever what is typed changes, since typing hands the choice
+	// of match back here even when it lands on the same number.
+	useEffect(() => {
+		if (find) found.current({count: matches.length, at: here});
+	}, [find?.query, find?.at, matches.length, here]);
+	// A match you move to, or that typing lands on, is scrolled into view, a
+	// third of the way down so what leads up to it shows too. One already in
+	// view stays where it is.
+	useEffect(() => {
+		if (here === null || height === null) return;
+		const match = matches[here]!;
+		const first = match[0]!.row;
+		if (first >= top && match.at(-1)!.row < bottom) return;
+		scrollBy(Math.max(0, first - Math.floor(height / 3)) - top);
+	}, [here === null ? null : `${query}\n${here}`]);
+	const paints = new Map<number, Paint[]>();
+	matches.forEach((m, i) => {
+		for (const p of m) {
+			if (p.row < top || p.row >= bottom) continue;
+			const paint: Paint = i === here ? {first: p.first, end: p.end, backgroundColor: c.foundHere, color: c.foundHereText} : {first: p.first, end: p.end, backgroundColor: c.found};
+			paints.set(p.row, [...(paints.get(p.row) ?? []), paint]);
+		}
+	});
 	// In the expanded view, the finished tools on screen whose whole output T3
 	// left out and that hasn't been asked for yet: those are read now.
 	const wanted = new Map<string, OutputRef>();
@@ -552,7 +592,9 @@ export const Transcript = ({
 	return (
 		<Box flexGrow={1} flexShrink={1} flexBasis={0} width={width} flexDirection="column">
 			<Box ref={view} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
-				{shown.map((row, i) => {
+				{shown.map((drawn, i) => {
+					const marks = paints.get(top + i);
+					const row = marks ? painted(drawn, marks) : drawn;
 					const columns = columnsOf(selected, top + i);
 					return <RowView key={top + i} row={columns ? highlighted(row, columns, width) : row} />;
 				})}

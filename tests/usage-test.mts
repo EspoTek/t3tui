@@ -160,11 +160,12 @@ const AGY_LOG = join(home, 'agy.log');
 script(
 	join(bin, 'agy'),
 	`printf '%s %s\\n' "$FAKE_HOST" "$*" >> ${shellQuote(AGY_LOG)}
+if [ "$(cat ~/agy-mode 2>/dev/null)" = slow ]; then sleep 30; fi
 if [ "$(cat ~/agy-mode 2>/dev/null)" = signed-out ]; then echo "Error: authentication required. Run 'antigravity' to log in, then retry." >&2; exit 1; fi
 cat ${shellQuote(AGY_JSON)}
 `,
 );
-const agyMode = (mode: 'signed-in' | 'signed-out') => writeFileSync(join(home, 'agy-mode'), mode);
+const agyMode = (mode: 'signed-in' | 'signed-out' | 'slow') => writeFileSync(join(home, 'agy-mode'), mode);
 // hostname -s: the stand-in ssh's host, or this machine's.
 script(join(bin, 'hostname'), `[ "$1" = -s ] || { echo "hostname: wanted -s, got $1" >&2; exit 2; }\necho "${'$'}{FAKE_HOST:-this-box}"\n`);
 process.env['PATH'] = `${bin}:${process.env['PATH']}`;
@@ -548,6 +549,42 @@ setSources([{name: 'slow', host: 'slow-host', group: 'Other', kind: 'ccusage', s
 	check('cancel: at once, not when ccusage would have finished', performance.now() - started < 20_000, `${performance.now() - started} ms`);
 	same('cancel: the source was reading', latest.find(p => p.name === 'slow')?.state, 'reading');
 }
+
+// Esc while agy is still reading: what collectUsage left running must end
+// without a rejection nobody hears, which Node treats as a crash (it took
+// t3tui down from the Usage view). Once while T3's windows are on their way,
+// once while a source reads.
+setSources([
+	{name: 'slow', host: 'slow-host', group: 'Other', kind: 'ccusage', ssh: ['slow-host']},
+	{name: 'agy', host: 'agy-box', group: 'Limits', kind: 'agy-limits', ssh: ['agy-box']},
+]);
+agyMode('slow');
+for (const during of ['getWindows', 'a source'] as const) {
+	const unheard: unknown[] = [];
+	const hear = (e: unknown) => unheard.push(e);
+	process.on('unhandledRejection', hear);
+	rmSync(AGY_LOG, {force: true});
+	rmSync(NPX_LOG, {force: true});
+	const stop = new AbortController();
+	// T3's windows, held back until after the abort in the first case.
+	let giveWindows = null as ((w: WindowRef[]) => void) | null;
+	const getWindows = during === 'getWindows' ? () => new Promise<WindowRef[]>(r => (giveWindows = r)) : async () => [W_CLAUDE];
+	const read = collectUsage({reader: REMOTE, getWindows, tz: MEL, days: 7, onProgress: () => {}, signal: stop.signal}).then(
+		() => 'finished',
+		(e: Error) => e.name,
+	);
+	await until(() => lines(AGY_LOG).length > 0 && (during === 'getWindows' ? giveWindows !== null : lines(NPX_LOG).some(l => l.startsWith('slow-host '))));
+	// The abort makes spawn give up on agy's ssh at once (its 'error' event),
+	// not when agy's sleep would have ended.
+	stop.abort();
+	giveWindows?.([W_CLAUDE]);
+	same(`cancel during ${during} with agy reading: the read ends as aborted`, await read, 'AbortError');
+	// Node reports a rejection nobody heard once the turn it happened in is over.
+	await new Promise(r => setImmediate(r));
+	process.off('unhandledRejection', hear);
+	same(`cancel during ${during} with agy reading: no rejection goes unheard`, unheard.map(String), []);
+}
+agyMode('signed-in');
 
 rmSync(home, {recursive: true, force: true});
 process.exit(failures ? 1 : 0);

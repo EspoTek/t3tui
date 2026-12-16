@@ -212,6 +212,16 @@ const readChadLlm = async (source: SourceConfig, ctx: Context): Promise<Read> =>
 	return {entities: [...byApp.values()], splits, unpriced: [...unpriced], folders: [], folderProblems: [], note: null, firstMinute: first};
 };
 
+// A promise started now and awaited further down. When the read stops
+// before that await (an abort, which also makes this one reject), nothing
+// would hear it reject, and Node counts that as a crash: Esc while Usage was
+// loading took t3tui down. Marking it heard leaves the rejection for the
+// await below; only an error after the one already thrown goes unseen.
+const awaitedLater = <T>(p: Promise<T>): Promise<T> => {
+	p.catch(() => {});
+	return p;
+};
+
 export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> => {
 	const {reader, signal, tz} = opts;
 	signal.throwIfAborted();
@@ -261,7 +271,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 
 	// Start T3 windows and Antigravity limits in parallel, but don't block spend
 	// sources on `agy usage` (~3.5 s).
-	const agyPromise = readAgy();
+	const agyPromise = awaitedLater(readAgy());
 	const t3 = await opts.getWindows();
 	signal.throwIfAborted();
 	const readAt = Date.now();
@@ -375,7 +385,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		agyDoneFor.add(source.name);
 	};
 
-	const agySettled = agyPromise.then(async () => {
+	const agySettled = awaitedLater(agyPromise.then(async () => {
 		signal.throwIfAborted();
 		const agyWins = agyWindows(relayLimits);
 		allWindows = [...t3, ...agyWins];
@@ -391,7 +401,7 @@ export const collectUsage = async (opts: CollectOptions): Promise<UsageReport> =
 		);
 		signal.throwIfAborted();
 		if (finished.size < sources.length) emitPartial();
-	});
+	}));
 
 	// Phase 2: read every spend source immediately with T3's windows.
 	await Promise.all(

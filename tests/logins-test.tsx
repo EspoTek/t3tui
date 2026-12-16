@@ -1,0 +1,271 @@
+// Logins (⌘L, /login) and the warning for a signed-out agent, end to end in
+// the real Workspace against a fake backend. The sign-in states have the
+// shape a real Claude sign-in on a linked machine sent through
+// provider.auth.subscribe (an old flow's end first, then starting, then
+// waiting on a browser step that takes a code pasted back), with made-up
+// values. Each step waits for what it changed (acted.mts, until.mts).
+//   npx tsx tests/logins-test.tsx
+import {PassThrough} from 'node:stream';
+import {mkdtempSync} from 'node:fs';
+import {join} from 'node:path';
+import {render, type Instance, type Key} from 'ink';
+import xterm from '@xterm/headless';
+import type {Backend, Login, Machine, SignIn, Snapshot} from '../src/ui/model.ts';
+import type {Release} from '../src/app/resume.ts';
+import type {Updater} from '../src/update/updater.ts';
+import {acted} from './acted.mts';
+import {until} from './until.mts';
+
+const dir = mkdtempSync('/tmp/t3tui-logins-');
+process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
+process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+const {Workspace} = await import('../src/ui/Workspace.tsx');
+const {BackendContext} = await import('../src/ui/backend.tsx');
+const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
+const {initialState} = await import('../src/update/policy.ts');
+const {copy} = await import('../src/ui/copy.ts');
+const {loginWarning} = await import('../src/ui/Logins.tsx');
+
+let failures = 0;
+let lastFrame = '';
+const check = (name: string, ok: boolean, detail = '') => {
+	if (!ok && process.env['SHOW']) console.log(lastFrame.trimEnd());
+	if (!ok) failures++;
+	console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : detail);
+};
+const same = (name: string, got: unknown, want: unknown) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+
+const machine = (id: string, name: string, local: boolean, online: boolean): Machine => ({id, environmentId: `env-${id}`, name, local, online, connecting: false, listed: true});
+const MINI = machine('local', 'Mini', true, true);
+const PRO = machine('pro', 'Laptop', false, true);
+const AIR = machine('air', 'Spare', false, false);
+const login = (provider: Login['provider'], providerInstanceId: string, name: string, status: Login['status'], account: string | null): Login => ({
+	provider,
+	providerInstanceId,
+	name,
+	status,
+	account,
+	message: status === 'unauthenticated' ? 'Claude Code is not signed in.' : null,
+	canSignIn: true,
+	canSignOut: status === 'authenticated',
+});
+const signedIn = [login('claude', 'claudeAgent', 'Claude', 'authenticated', 'Claude Max Subscription'), login('codex', 'codex', 'Codex', 'authenticated', 'ChatGPT Plus Subscription')];
+const proLogins = [login('claude', 'claudeAgent', 'Claude', 'unauthenticated', null), login('codex', 'codex', 'Codex', 'authenticated', 'ChatGPT Plus Subscription')];
+
+// The Spare machine isn't connected, so it has no logins, even though its
+// last config (not in the snapshot) may have said it was signed out.
+let snap: Snapshot = {
+	connection: {state: 'ready', detail: null},
+	machines: [MINI, PRO, AIR],
+	machinesListed: true,
+	projects: [],
+	threads: [],
+	details: {},
+	aside: null,
+	usage: [],
+	models: {local: [], pro: []},
+	modelless: {local: [], pro: []},
+	logins: {local: signedIn, pro: proLogins},
+	outputs: new Map(),
+	repos: {},
+};
+const listeners = new Set<() => void>();
+const calls: string[] = [];
+let emit: ((s: SignIn) => void) | null = null;
+const known: Partial<Backend> = {
+	snapshot: () => snap,
+	subscribe: fn => (listeners.add(fn), () => void listeners.delete(fn)),
+	openThread: () => {},
+	readOutputs: () => {},
+	findRepos: () => {},
+	agentCommands: () => [],
+	followSignIn: (machineId, instanceId, onState) => {
+		calls.push(`follow ${machineId} ${instanceId}`);
+		emit = onState;
+		// T3 sends the agent's last sign-in first: here an older one's end.
+		onState({phase: 'cancelled', flowId: 'old-flow', message: 'Sign-in cancelled.', step: null});
+		return () => {
+			calls.push('unfollow');
+			emit = null;
+		};
+	},
+	startSignIn: async (machineId, instanceId) => (calls.push(`start ${machineId} ${instanceId}`), 'flow-1'),
+	finishSignIn: async (machineId, instanceId, flowId, code) => void calls.push(`finish ${machineId} ${instanceId} ${flowId} ${code}`),
+	cancelSignIn: async (machineId, instanceId, flowId) => void calls.push(`cancel ${machineId} ${instanceId} ${flowId}`),
+	checkLogin: async (machineId, instanceId) => {
+		calls.push(`check ${machineId} ${instanceId}`);
+		snap = {...snap, logins: {...snap.logins, pro: [login('claude', 'claudeAgent', 'Claude', 'authenticated', 'Claude Max Subscription'), proLogins[1]!]}};
+		listeners.forEach(fn => fn());
+	},
+	signOut: async (machineId, instanceId) => void calls.push(`signOut ${machineId} ${instanceId}`),
+};
+const backend = new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
+const updater: Updater = {subscribe: () => () => {}, snapshot: () => initialState, start: () => {}, stop: () => {}, update: () => Promise.reject(new Error('unexpected update'))};
+const release: Release = {updater, restart: () => {}, onRestartAsked: () => () => {}, nightly: {offer: false, install: async () => {}, decline: async () => {}}};
+
+const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
+const K = (k: Partial<Key>) => ({...noKey, ...k});
+// Outside the t3tui app, t3tui's shortcuts are ⌥ keys (keys.tsx isChord).
+const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})], 'opt+l': ['l', K({meta: true})]};
+const W = 110;
+const H = 40;
+
+const {bus, dispatch, paste} = createBus();
+const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
+const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
+const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
+out.on('data', (d: Buffer) => term.write(d));
+let app!: Instance;
+await acted(() => {
+	app = render(
+		<KeyBusContext.Provider value={bus}>
+			<BackendContext.Provider value={backend}>
+				<Workspace width={W} height={H} session={{resume: null, release, leftover: null}} />
+			</BackendContext.Provider>
+		</KeyBusContext.Provider>,
+		{stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false},
+	);
+});
+const screen = async () => {
+	await app.waitUntilRenderFlush();
+	await new Promise<void>(done => term.write('', done));
+	const lines: string[] = [];
+	for (let y = 0; y < term.buffer.active.length; y++) lines.push(term.buffer.active.getLine(y)!.translateToString(true));
+	lastFrame = lines.slice(-H).join('\n');
+	return lastFrame;
+};
+const screenWhen = async (shows: (screen: string) => boolean) => {
+	let last = '';
+	await until(async () => shows((last = await screen())));
+	return last;
+};
+const press = async (...keys: string[]) => {
+	for (const k of keys) {
+		const [input, key] = keyOf[k] ?? [k, noKey];
+		await acted(() => dispatch(input, key, () => {}));
+		await app.waitUntilRenderFlush();
+	}
+};
+const send = async (s: SignIn) => {
+	await acted(() => emit!(s));
+	await app.waitUntilRenderFlush();
+};
+
+// The warning on the bottom line.
+same('a signed-out agent on a connected machine is warned of', loginWarning(snap), copy.logins.warning('Claude', 'Laptop'));
+same('a machine that isn’t connected is not', loginWarning({...snap, logins: {local: signedIn}}), '');
+same('two signed out say how many', loginWarning({...snap, logins: {local: signedIn.map(l => ({...l, status: 'unauthenticated' as const})), pro: proLogins}}), copy.logins.warningMany(3));
+{
+	const s = await screenWhen(x => x.includes('Claude is signed out on Laptop'));
+	check('the warning shows on the bottom line', s.split('\n').some(l => l.includes(copy.logins.warning('Claude', 'Laptop'))), s);
+}
+
+// ⌥L (⌘L in the app) opens Logins, on the first signed-out agent.
+await press('opt+l');
+{
+	const s = await screenWhen(x => x.includes(copy.logins.subtitle));
+	check('every machine is listed, this one first', s.indexOf('Mini · this machine') < s.indexOf('Laptop') && s.indexOf('Laptop') < s.indexOf('Spare'), s);
+	check('a signed-in agent shows its account', /Claude\s+✔ signed in · Claude Max Subscription/.test(s), s);
+	check('the signed-out agent is chosen', /❯ Claude\s+✗ signed out/.test(s), s);
+	check('a machine that isn’t connected says so, and no more', s.includes(`Spare · ${copy.logins.notConnected}`), s);
+}
+
+// Enter signs it in.
+await press('enter');
+await until(() => calls.includes('start pro claudeAgent'));
+{
+	const s = await screenWhen(x => x.includes(copy.logins.flowTitle('Claude', 'Laptop')));
+	check('the old sign-in’s end isn’t taken for this one', s.includes(copy.logins.starting) && !s.includes(copy.logins.cancelled), s);
+}
+// In either order: T3 sends the current state first to a new follower.
+same('it follows the agent and starts a sign-in there', [...calls].sort(), ['follow pro claudeAgent', 'start pro claudeAgent']);
+const URL = 'https://claude.example/oauth/authorize?code=true&client_id=made-up';
+await send({phase: 'starting', flowId: 'flow-1', message: 'Starting sign-in.', step: null});
+await send({phase: 'waiting', flowId: 'flow-1', message: 'Complete sign-in to continue.', step: {kind: 'browser', id: 'flow-1', url: URL, consent: false, pasteCode: true}});
+{
+	const s = await screenWhen(x => x.includes(copy.logins.openPage));
+	check('the page’s address is shown in full', s.replace(/\s+/g, '').includes(URL), s);
+	check('it asks for the code', s.includes(copy.logins.pasteCodeHint) && s.includes(copy.logins.flowFooter.paste), s);
+}
+await acted(() => paste('  made-up-code#state  '));
+{
+	const s = await screenWhen(x => !x.includes(copy.logins.pasteCodeHint));
+	check('the pasted code is hidden as T3 hides it', s.includes('•'.repeat('made-up-code#state'.length)) && !s.includes('made-up-code'), s);
+}
+await press('enter');
+await until(() => calls.some(x => x.startsWith('finish')));
+same('Enter hands T3 the code, trimmed', calls.at(-1), 'finish pro claudeAgent flow-1 made-up-code#state');
+await send({phase: 'verifying', flowId: 'flow-1', message: null, step: null});
+await screenWhen(x => x.includes(copy.logins.verifying));
+await send({phase: 'succeeded', flowId: 'flow-1', message: 'Signed in.', step: null});
+await until(() => calls.includes('check pro claudeAgent'));
+{
+	const s = await screenWhen(x => x.includes(copy.logins.succeeded));
+	check('once signed in it says so', s.includes(copy.logins.flowFooter.done), s);
+}
+await press('enter');
+{
+	const s = await screenWhen(x => x.includes(copy.logins.subtitle));
+	check('back in the list, T3’s fresh check shows it signed in', !/Claude\s+✗ signed out/.test(s), s);
+	check('and the warning has gone', !s.includes('signed out on Laptop'), s);
+}
+check('leaving the sign-in stops following it', calls.includes('unfollow'));
+
+// Esc during a sign-in cancels it on the machine.
+calls.length = 0;
+await press('enter');
+await until(() => calls.includes('start local claudeAgent') || calls.some(x => x.startsWith('start')));
+await screenWhen(x => x.includes(copy.logins.starting));
+await send({phase: 'waiting', flowId: 'flow-1', message: null, step: {kind: 'browser', id: 'flow-1', url: URL, consent: false, pasteCode: true}});
+await screenWhen(x => x.includes(copy.logins.openPage));
+await press('esc');
+await until(() => calls.some(x => x.startsWith('cancel')));
+check('Esc cancels the sign-in under way', calls.some(x => /^cancel \S+ \S+ flow-1$/.test(x)), JSON.stringify(calls));
+await screenWhen(x => x.includes(copy.logins.subtitle));
+
+// x signs an agent out, after asking; any other key keeps it.
+calls.length = 0;
+await press('up', 'up', 'up', 'up');
+await press('x');
+{
+	const s = await screenWhen(x => x.includes('Sign out of Claude on Mini?'));
+	check('x asks first', s.includes('Sign out of Claude on Mini?'), s);
+}
+await press('n');
+await screenWhen(x => !x.includes('Sign out of Claude on Mini?'));
+same('any other key keeps it', calls, []);
+await press('x', 'y');
+await until(() => calls.length > 0);
+same('y signs it out on its machine', calls, ['signOut local claudeAgent']);
+
+// Esc closes Logins.
+await press('esc');
+await screenWhen(x => !x.includes(copy.logins.subtitle));
+
+// A machine that reports while Logins is open adds rows above the one
+// chosen, and the choice stays on the same agent: here this machine reports
+// after Laptop, whose Claude is signed out again.
+snap = {...snap, logins: {pro: proLogins}};
+listeners.forEach(fn => fn());
+await press('opt+l');
+{
+	const s = await screenWhen(x => x.includes(`Mini · this machine · ${copy.logins.waiting}`));
+	check('a connected machine that hasn’t reported says so', /❯ Claude\s+✗ signed out/.test(s), s);
+}
+await acted(() => {
+	snap = {...snap, logins: {local: signedIn, pro: proLogins}};
+	listeners.forEach(fn => fn());
+});
+{
+	const s = await screenWhen(x => !x.includes(copy.logins.waiting));
+	const chosen = s.split('\n').find(l => l.includes('❯')) ?? '';
+	check('the signed-out agent stays chosen as rows appear above it', /❯ Claude\s+✗ signed out/.test(chosen), s);
+}
+calls.length = 0;
+await press('enter');
+await until(() => calls.some(x => x.startsWith('start')));
+check('and Enter signs in that one', calls.includes('start pro claudeAgent'), JSON.stringify(calls));
+await press('esc');
+app.unmount();
+console.log(failures ? `${failures} failed` : 'all passed');
+process.exit(failures ? 1 : 0);

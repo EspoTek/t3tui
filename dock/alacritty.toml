@@ -96,6 +96,8 @@ bindings = [
 	{ key = "k", mods = "Command", action = "ReceiveChar" },
 	{ key = "b", mods = "Command", action = "ReceiveChar" },
 	{ key = "u", mods = "Command", action = "ReceiveChar" },
+	# ⌘L opens Logins, each agent's sign-in on every machine.
+	{ key = "l", mods = "Command", action = "ReceiveChar" },
 	{ key = "f", mods = "Command", action = "ReceiveChar" },
 	{ key = "s", mods = "Command", action = "ReceiveChar" },
 	{ key = "o", mods = "Command", action = "ReceiveChar" },

@@ -146,6 +146,7 @@ const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 		usage: [],
 		models: {m: MODELS},
 		modelless: {m: []},
+		logins: {},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
 		...more,

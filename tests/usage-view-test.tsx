@@ -232,7 +232,7 @@ const start = async (read: Read | null, kept: UsageReport | null = null, pickRea
 		return <UsageView width={W} height={H} usage={usage} threads={THREADS} kept={last} onRead={setLast} read={read!} pickReader={pickReader} refreshUsage={refreshUsage} onClose={() => closed++} />;
 	};
 	const MINI: Machine = {id: 'local', environmentId: 'env-mini', name: 'mini', local: true, online: true, connecting: false, listed: true};
-	const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [], threads: [], details: {}, aside: null, usage, models: {local: []}, modelless: {local: []}, outputs: new Map(), repos: {}};
+	const snap: Snapshot = {connection: {state: 'ready', detail: null}, machines: [MINI], machinesListed: true, projects: [], threads: [], details: {}, aside: null, usage, models: {local: []}, modelless: {local: []}, logins: {}, outputs: new Map(), repos: {}};
 	const known: Partial<Backend> = {snapshot: () => snap, subscribe: () => () => {}, openThread: () => {}, readOutputs: () => {}, findRepos: () => {}, agentCommands: () => [], usageReader: () => {
 		throw new Error(copy.usage.noReader);
 	}};

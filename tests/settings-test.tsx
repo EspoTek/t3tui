@@ -68,6 +68,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		usage: [],
 		models: modelsOf(omarchy),
 		modelless: modellessOf(omarchy),
+		logins: {},
 		outputs: new Map(),
 		repos: {},
 	};

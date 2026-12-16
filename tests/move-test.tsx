@@ -86,6 +86,7 @@ const fakeBackend = () => {
 		usage: [],
 		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 		modelless: {local: []},
+		logins: {},
 		outputs: new Map(),
 		repos: {},
 	};

@@ -111,6 +111,7 @@ const fakeBackend = (local: boolean): Backend => {
 		usage: [],
 		models: {},
 		modelless: {},
+		logins: {},
 		outputs: new Map(),
 		repos: {[machineId]: {state: 'done', repos: []}},
 	};

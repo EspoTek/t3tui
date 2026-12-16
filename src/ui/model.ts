@@ -226,6 +226,38 @@ export type ModelOffer = ModelChoice & {aliases: string[]; legacy: boolean};
 // models on that machine (a thread on it, or a refresh of the model list).
 export type ModellessAgent = {provider: Provider; providerInstanceId: string; message: string | null};
 
+// An agent's sign-in on a machine, as that machine's T3 last checked it (the
+// Logins view, ⌘L). `unknown` is T3's own word for not having found out.
+// `account` is T3's name for it ("Claude Max Subscription"), where T3 says
+// (the address signed in is left out, as T3's own page hides it until
+// asked). `message` is what T3 says about
+// an agent that is signed out. `canSignIn`/`canSignOut` follow T3's own
+// settings page: whether it offers to sign in from its window, and to sign out.
+export type Login = {
+	provider: Provider;
+	providerInstanceId: string;
+	name: string;
+	status: 'authenticated' | 'unauthenticated' | 'unknown';
+	account: string | null;
+	message: string | null;
+	canSignIn: boolean;
+	canSignOut: boolean;
+};
+// A sign-in under way for an agent on a machine, as its T3 reports it. `step`
+// is what it waits on you for while `phase` is waiting: a page to open,
+// where `pasteCode` says the page ends with a code (or address) to paste
+// back; a code to enter on a page; or a step only T3's own window can show.
+export type SignInStep =
+	| {kind: 'browser'; id: string; url: string; consent: boolean; pasteCode: boolean}
+	| {kind: 'deviceCode'; id: string; url: string; userCode: string}
+	| {kind: 'elsewhere'; id: string};
+export type SignIn = {
+	phase: 'idle' | 'starting' | 'waiting' | 'verifying' | 'succeeded' | 'failed' | 'cancelled';
+	flowId: string | null;
+	message: string | null;
+	step: SignInStep | null;
+};
+
 // A git repo one folder down in a machine's ~/git that T3 has no project for
 // yet. Choosing it in the project list makes it a T3 project. `path` is for
 // display; `root` is the folder as its own machine names it.
@@ -303,6 +335,10 @@ export type Snapshot = {
 	// The agents each machine's T3 offers no models for yet, by machine id,
 	// missing as `models` is.
 	modelless: Readonly<Record<string, ModellessAgent[]>>;
+	// The sign-ins of the agents t3tui starts threads with, by machine id. A
+	// machine is missing while t3tui isn't connected to it, since what its T3
+	// said before then may no longer be so, and until its config has arrived.
+	logins: Readonly<Record<string, Login[]>>;
 	// Tools' whole outputs read so far, by outputKey.
 	outputs: ReadonlyMap<string, ToolOutput>;
 	// Each machine's ~/git repos that aren't T3 projects, by machine id. A
@@ -380,6 +416,23 @@ export type Backend = {
 	usageReader: () => {label: string; ssh: string | null};
 	// Ask T3 to check just its usage limits. Only an explicit refresh bypasses provider caches.
 	refreshUsage: (fresh: boolean) => Promise<Usage>;
+	// Signing an agent on a machine in or out, through that machine's T3 as
+	// its settings page does. followSignIn hands each state of the agent's
+	// sign-in to onState until stopped; T3 sends the current one first.
+	// signOut resolves once T3 has checked the agent again, so `logins` shows
+	// it signed out; after a sign-in succeeds, checkLogin does the same.
+	followSignIn: (machineId: string, providerInstanceId: string, onState: (s: SignIn) => void) => () => void;
+	// Resolves to the new sign-in's id, which its states carry.
+	startSignIn: (machineId: string, providerInstanceId: string) => Promise<string>;
+	// Agrees to open the page, for a step whose page asks for that first.
+	acceptSignIn: (machineId: string, providerInstanceId: string, flowId: string, stepId: string) => Promise<void>;
+	// The code (or address) the sign-in page ended with.
+	finishSignIn: (machineId: string, providerInstanceId: string, flowId: string, code: string) => Promise<void>;
+	cancelSignIn: (machineId: string, providerInstanceId: string, flowId: string) => Promise<void>;
+	// Has the machine's T3 check the agent's sign-in again now, rather than at
+	// its next look, and reads what it found.
+	checkLogin: (machineId: string, providerInstanceId: string) => Promise<void>;
+	signOut: (machineId: string, providerInstanceId: string) => Promise<void>;
 	// The slash commands the agent on this machine offers in this folder.
 	agentCommands: (machineId: string, providerInstanceId: string, cwd: string) => AgentCommand[];
 	// Stops the running turn and every task the thread delegated.

@@ -29,6 +29,7 @@ import {loadUsageCache, saveUsageCache} from '../usage/cache.ts';
 import * as U from '../usage/model.ts';
 import type {SourceProgress, UsageReport} from '../usage/types.ts';
 import {UsageView, type KeptUsage} from './UsageView.tsx';
+import {LoginsDialog, loginWarning} from './Logins.tsx';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
@@ -47,7 +48,7 @@ type SettleFlow =
 
 // 'search' is the search screen, which takes the whole pane; the others open
 // at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
+type Dialog = null | 'search' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -1014,6 +1015,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				return toggleTerminal(false);
 			case '/usage':
 				return setDialog('usage');
+			case '/login':
+				return setDialog('logins');
 			case '/effort':
 				// A model T3 no longer offers can't have its effort changed.
 				if (!activeModel) return current ? showToast(`${current.model} isn't in T3's model list, so its effort can't be changed here`, c.err) : undefined;
@@ -1313,6 +1316,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				case 'u':
 					toggleDialog('usage');
 					return true;
+				case 'l':
+					toggleDialog('logins');
+					return true;
 				case 'o':
 					toggleExpanded();
 					return true;
@@ -1578,7 +1584,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.
 	const updateNote = update.available ? copy.update.note : '';
-	const bottomRight = (updateNote && badge ? 2 : 0) + updateNote.length + badge.length;
+	// An agent signed out on a machine t3tui is connected to: said there too,
+	// first, until it is signed in again (⌘L, /login).
+	const loginNote = loginWarning(snap);
+	const rightNotes = [loginNote, updateNote, badge].filter(Boolean);
+	const bottomRight = rightNotes.reduce((n, t) => n + t.length, 0) + 2 * Math.max(0, rightNotes.length - 1);
 
 	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
@@ -1912,6 +1922,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				onClose={close}
 			/>
 		);
+	} else if (dialog === 'logins') {
+		overlay = <LoginsDialog size={dialogSize} snapshot={snap} onError={e => showToast(e.message, c.err, 10_000)} onClose={close} />;
 	} else if (dialog === 'github' && listFor) {
 		overlay = (
 			<GitHubDialog
@@ -2368,6 +2380,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, mainW - 2 - modeText.length - bottomRight - 2)} </Text>
 						</>
 					)}
+					<Text color={c.err}>{loginNote}</Text>
+					{loginNote && (updateNote || badge) ? '  ' : null}
 					<Text color={c.accent}>{updateNote}</Text>
 					{updateNote && badge ? '  ' : null}
 					<Text color={c.attention}>{badge}</Text>

@@ -383,6 +383,7 @@ export const copy = {
 			{name: '/force-settle', description: `Settle this thread without checking whether it is finished (${M}+s twice)`},
 			{name: '/fork', description: 'Fork this thread into a new one that carries on from here'},
 			{name: '/help', description: 'Show the shortcuts'},
+			{name: '/login', description: `See each agent’s sign-in on every machine, and sign in or out there (${M}+l)`},
 			{name: '/model', description: `Switch the model or effort for this thread (${M}+m), or name one: /model opus, /model neon, /model sol high`},
 			{name: '/move', description: 'Move this thread to another machine, with its conversation and uncommitted work'},
 			{name: '/new', description: `Start a new thread (${M}+n)`},
@@ -955,10 +956,57 @@ export const copy = {
 		review: {approved: 'approved', changes: 'changes requested', waiting: 'awaiting review'},
 		merged: 'merged',
 	},
+	// The Logins view (⌘L, /login): each agent's sign-in on every machine, and
+	// signing in or out there. The wording of a sign-in follows T3's own
+	// settings page.
+	logins: {
+		title: 'Logins',
+		subtitle: 'Each agent’s sign-in on every machine, as that machine’s T3 last checked it',
+		footer: '↑↓ to choose · Enter to sign in · x to sign out · Esc to close',
+		thisMachine: 'this machine',
+		notConnected: 'not connected, so its sign-ins aren’t known',
+		connecting: 'connecting…',
+		waiting: 'connected, waiting for its T3 to report its agents',
+		noAgents: 'no agents switched on in T3',
+		status: {authenticated: 'signed in', unauthenticated: 'signed out', unknown: 'not checked yet'},
+		// The bottom line, while an agent on a connected machine is signed out.
+		warning: (agent: string, machine: string) => `${agent} is signed out on ${machine} · ${M}+l`,
+		warningMany: (n: number) => `${n} agents are signed out · ${M}+l`,
+		cantSignIn: (agent: string, machine: string) => `T3 can’t sign ${agent} in from its window on ${machine}, so follow ${agent}’s own setup there`,
+		cantSignOut: (agent: string) => `T3 can’t sign ${agent} out`,
+		confirmSignOut: (agent: string, machine: string) => `Sign out of ${agent} on ${machine}? Threads running there that share this sign-in stop, and their history is kept. y signs out, any other key keeps it.`,
+		signedOut: (agent: string, machine: string) => `Signed out of ${agent} on ${machine}`,
+		flowTitle: (agent: string, machine: string) => `Sign in to ${agent} on ${machine}`,
+		starting: 'Starting sign-in…',
+		verifying: 'Checking your account…',
+		waitingPage: 'Waiting for the sign-in to finish…',
+		succeeded: 'Signed in.',
+		failed: 'Sign-in failed.',
+		cancelled: 'Sign-in cancelled.',
+		openPage: 'Open this page and sign in:',
+		consent: 'The page asks for your go-ahead before it opens, which opening it here gives.',
+		// What the page ends with: Claude's shows a code, the others land on a
+		// localhost address that only loads on the machine signing in.
+		pasteCode: 'Code',
+		pasteCodeHint: 'paste the code the page shows',
+		pasteAddress: 'Address',
+		pasteAddressHint: 'if the last page (on localhost) doesn’t load, paste its full address',
+		deviceCode: (code: string) => `then enter the code ${code}`,
+		elsewhere: (machine: string) => `This sign-in needs a step only T3 Code’s own window can show. Finish it in Settings › Providers on ${machine}, or press Esc to cancel it.`,
+		flowFooter: {
+			paste: 'Tab opens the page · ctrl+y copies its address · Enter finishes · Esc cancels',
+			wait: 'Tab opens the page · ctrl+y copies its address · Esc cancels',
+			busy: 'Esc cancels',
+			done: 'Enter or Esc to go back',
+			failed: 'Enter to try again · Esc to go back',
+		},
+		opened: 'Opened the sign-in page in your browser',
+		copied: 'Copied the sign-in page’s address',
+	},
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
 		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
-		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
+		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
 	],
 };

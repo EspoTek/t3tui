@@ -68,6 +68,7 @@ let snap: Snapshot = {
 	usage: [],
 	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
 	modelless: {m: []},
+	logins: {},
 	outputs: new Map(),
 	repos: {m: {state: 'done', repos: []}},
 };

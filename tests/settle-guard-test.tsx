@@ -256,6 +256,7 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		usage: [],
 		models: {},
 		modelless: {},
+		logins: {},
 		outputs: new Map(),
 		repos: {m: {state: 'done', repos: []}},
 	};

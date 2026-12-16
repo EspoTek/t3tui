@@ -33,6 +33,7 @@ import type {
 	FoundRepo,
 	LinkCandidate,
 	LinkRequest,
+	Login,
 	OutputRef,
 	Machine,
 	ModelOffer,
@@ -48,6 +49,7 @@ import type {
 	QueuedMessage,
 	RepoScan,
 	SearchHit,
+	SignIn,
 	Snapshot,
 	TerminalSession,
 	Thread,
@@ -223,12 +225,46 @@ type ServerProvider = {
 	// What T3 says about the agent's state, such as Antigravity's "Google
 	// account access is not checked yet"; absent when it has nothing to say.
 	message?: string;
+	// The agent's sign-in as T3 last checked it. `label` names the account
+	// ("Claude Max Subscription"); `canLogout` is sent only by agents that
+	// say whether they can sign out, the others going by setup.canAuthenticate.
+	auth: {status: 'authenticated' | 'unauthenticated' | 'unknown'; label?: string; canLogout?: boolean};
+	// Whether T3 can sign the agent in from its window. T3's own client reads
+	// a missing field as yes.
+	setup?: {canAuthenticate?: boolean};
 	models?: ServerModel[];
 	usageLimits?: {windows?: {id?: string; label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
 	// The agent's own slash commands (built-ins and skills); a workspace
 	// snapshot holds the ones it offers in a particular folder.
 	slashCommands?: SlashCommandInfo[];
 	workspaceSnapshots?: {cwd: string; slashCommands: SlashCommandInfo[]}[];
+};
+// An agent's sign-in under way, as provider.auth.subscribe sends it.
+// `interaction` is the step it waits on you for: a page to open (whose end
+// has a code or address to paste back when `acceptsCallback`), a code to
+// enter on a page, a terminal or a credentials form.
+type ServerSignIn = {
+	phase: SignIn['phase'];
+	flowId: string | null;
+	message: string | null;
+	interaction:
+		| null
+		| {type: 'browser'; id: string; url: string; requiresConsent: boolean; acceptsCallback?: boolean}
+		| {type: 'deviceCode'; id: string; url: string; userCode: string}
+		| {type: 'terminal' | 'credentials'; id: string};
+};
+// The terminal and the credentials form are left to T3's own window.
+const signInOf = (s: ServerSignIn): SignIn => {
+	const i = s.interaction;
+	const step: SignIn['step'] =
+		i === null
+			? null
+			: i.type === 'browser'
+				? {kind: 'browser', id: i.id, url: i.url, consent: i.requiresConsent, pasteCode: i.acceptsCallback === true}
+				: i.type === 'deviceCode'
+					? {kind: 'deviceCode', id: i.id, url: i.url, userCode: i.userCode}
+					: {kind: 'elsewhere', id: i.id};
+	return {phase: s.phase, flowId: s.flowId, message: s.message, step};
 };
 // A model and the options T3 offers for it (each one a select or an on/off
 // switch). The options are the model's own, as its agent reports them.
@@ -1423,6 +1459,23 @@ export const createT3Backend = (): Backend => {
 			.filter(p => !(p.models ?? []).length)
 			.map(p => ({provider: providerOf(p.driver), providerInstanceId: p.instanceId, message: p.message ?? null}));
 
+	// The sign-ins of the agents t3tui starts threads with. Sign-out is offered
+	// as T3's settings page offers it: when signed in, and the agent can.
+	const loginsOf = (config: ServerConfig): Login[] =>
+		agentsOf(config).map(p => {
+			const canSignIn = p.setup?.canAuthenticate !== false;
+			return {
+				provider: providerOf(p.driver),
+				providerInstanceId: p.instanceId,
+				name: p.displayName ?? p.instanceId,
+				status: p.auth.status,
+				account: p.auth.label ?? null,
+				message: p.auth.status === 'unauthenticated' ? (p.message ?? null) : null,
+				canSignIn,
+				canSignOut: p.auth.status === 'authenticated' && (p.auth.canLogout ?? canSignIn),
+			};
+		});
+
 	const modelName = (env: Env, sel: ModelSelection) => {
 		const p = (env.config ?? local.config)?.providers.find(x => x.instanceId === sel.instanceId);
 		return p?.models?.find(m => m.slug === sel.model)?.name ?? sel.model;
@@ -1799,7 +1852,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), logins: Object.fromEntries([...envs.values()].flatMap(e => (e.config && e.state.state === 'ready' ? [[e.id, loginsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -2434,6 +2487,39 @@ export const createT3Backend = (): Backend => {
 			await conn.call('server.refreshProviders', {limitsOnly: true, fresh});
 			await readConfig(local, conn);
 			return backend.snapshot().usage;
+		},
+		// Sign-ins go through the machine's T3 as its settings page does them,
+		// always with the page's code pasted back here ("client" callbacks):
+		// T3's own window has the machine's T3 catch the page's redirect
+		// itself only when the browser runs on that machine, which t3tui
+		// can't know of the browser you open the page in.
+		followSignIn: (machineId, providerInstanceId, onState) =>
+			readyEnv(machineId).conn.stream('provider.auth.subscribe', {instanceId: providerInstanceId}, values => {
+				for (const v of values as ServerSignIn[]) onState(signInOf(v));
+			}),
+		startSignIn: async (machineId, providerInstanceId) => {
+			const started = await readyEnv(machineId).conn.call<ServerSignIn>('provider.auth.start', {instanceId: providerInstanceId, callbackMode: 'client'});
+			if (!started.flowId) throw new Error(`T3 started no sign-in for ${providerInstanceId}: ${started.message ?? `it answered with phase ${started.phase}`}`);
+			return started.flowId;
+		},
+		acceptSignIn: async (machineId, providerInstanceId, flowId, stepId) => {
+			await readyEnv(machineId).conn.call('provider.auth.respond', {instanceId: providerInstanceId, flowId, interactionId: stepId, response: {type: 'browser', action: 'accept'}});
+		},
+		finishSignIn: async (machineId, providerInstanceId, flowId, code) => {
+			await readyEnv(machineId).conn.call('provider.auth.complete', {instanceId: providerInstanceId, flowId, callbackUrl: code});
+		},
+		cancelSignIn: async (machineId, providerInstanceId, flowId) => {
+			await readyEnv(machineId).conn.call('provider.auth.cancel', {instanceId: providerInstanceId, flowId});
+		},
+		checkLogin: async (machineId, providerInstanceId) => {
+			const env = readyEnv(machineId);
+			await env.conn.call('server.refreshProviders', {instanceId: providerInstanceId});
+			await readConfig(env, env.conn);
+		},
+		signOut: async (machineId, providerInstanceId) => {
+			const env = readyEnv(machineId);
+			await env.conn.call('provider.auth.logout', {instanceId: providerInstanceId});
+			await backend.checkLogin(machineId, providerInstanceId);
 		},
 		agentCommands: (machineId, providerInstanceId, cwd) => {
 			const env = envs.get(machineId);

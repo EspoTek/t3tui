@@ -291,7 +291,7 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	await ws.press('down', 'right', 'right', 'enter');
 	const classifiers = {...priority(['last']), settleModels: [HAIKU, OPUS_HIGH]};
 	same('settle: its fallback and effort do not change the new-thread defaults', await savedWhen(classifiers), classifiers);
-	await ws.screenWhen(s => s.includes('Settle fallback 1'));
+	await ws.screenWhen(s => /Settle fallback 1\s+Opus 5\.5/.test(s));
 	await ws.press('left');
 	const promoted = {...classifiers, settleModels: [OPUS_HIGH, HAIKU]};
 	same('settle: its own order', await savedWhen(promoted), promoted);

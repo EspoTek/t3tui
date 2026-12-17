@@ -494,11 +494,18 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const saveSettings = (next: Settings, row: number) => {
 		if (savingSettings.current) return;
 		savingSettings.current = true;
-		act(writeSettings(next).then(() => {
-			setShownSettings(next);
-			setSettingsRow(row);
-			setDialog('settings');
-		}).finally(() => (savingSettings.current = false)));
+		act(
+			(async () => {
+				try {
+					await writeSettings(next);
+				} finally {
+					savingSettings.current = false;
+				}
+				setShownSettings(next);
+				setSettingsRow(row);
+				setDialog('settings');
+			})(),
+		);
 	};
 	// The machine a new thread would go to: the new-thread screen's, the open
 	// thread's, or with neither, the one you worked on last.

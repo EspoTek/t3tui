@@ -5,8 +5,9 @@
 // registered celebration's frames and timing, then the real Workspace driven by
 // its keys against a fake backend that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
+import {createHash} from 'node:crypto';
 import {PassThrough} from 'node:stream';
-import {chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
@@ -108,14 +109,37 @@ check('Codex uses the saved model and effort with a schema and ephemeral session
 fakeClaude(`echo 'Not logged in · Please run /login' >&2; exit 1`);
 same('sign-in failure after selection also retries', await ask([haiku, codex]), {finished: true, why: ''});
 fake('codex', `echo '{"finished":"false","why":""}'`);
-// Never read real credentials in a CLI fixture.
+// Never read real credentials in a CLI fixture, even when running under T3.
 const realHome = process.env['HOME'];
+const realT3Home = process.env['T3CODE_HOME'];
+const realSsh = process.env['SSH_CONNECTION'];
 process.env['HOME'] = bin;
+delete process.env['T3CODE_HOME'];
+delete process.env['SSH_CONNECTION'];
 try {
+	const missingAuth = await ask([codex, neon]).then(() => 'resolved', (e: Error) => e.message);
+	check('Antigravity without a T3 token fails without running agy', missingAuth.includes('Antigravity is not signed in') && !existsSync(join(bin, 'agy-args')));
+	const t3TokenDir = join(bin, '.t3', 'userdata', 'providers', 'antigravity', createHash('sha256').update('antigravity').digest('hex'), 'antigravity-acp');
+	mkdirSync(t3TokenDir, {recursive: true});
+	const t3Token = join(t3TokenDir, 'antigravity-oauth-token');
+	writeFileSync(t3Token, '{}');
+	fake('agy', `printf '%s\\n%s\\n' "$SSH_CONNECTION" "$(readlink "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" > "${bin}/agy-env"
+echo '{"event":"result","result":{"status":"SUCCESS","structured_output":{"finished":true,"why":""}}}'`);
 	same('missing primary and malformed verdict advance to Antigravity', await ask([codex, neon]), {finished: true, why: ''});
 	check('Antigravity gets only the requested model and effort, with the conversation on stdin', readFileSync(join(bin, 'agy-args'), 'utf8').includes('--model\ngemini-4-neon\n--effort\nlow') && readFileSync(join(bin, 'agy-stdin'), 'utf8').includes('A test conversation'));
+	const [agySsh, agyTokenTarget] = readFileSync(join(bin, 'agy-env'), 'utf8').trim().split('\n');
+	check('Antigravity links T3’s token and sets SSH_CONNECTION so it never opens a browser', Boolean(agySsh) && agyTokenTarget === t3Token);
+	// A rejected token makes agy print an OAuth prompt and wait 60s; abort it at once.
+	fake('agy', `echo 'Authentication required. Please visit the URL to log in:' >&2; exec sleep 30`);
+	const started = Date.now();
+	const rejected = await ask([codex, neon]).then(() => 'resolved', (e: Error) => e.message);
+	check('Antigravity auth prompt aborts immediately instead of waiting for login', rejected.includes('Antigravity is not signed in') && Date.now() - started < 5000);
 } finally {
 	process.env['HOME'] = realHome;
+	if (realT3Home === undefined) delete process.env['T3CODE_HOME'];
+	else process.env['T3CODE_HOME'] = realT3Home;
+	if (realSsh === undefined) delete process.env['SSH_CONNECTION'];
+	else process.env['SSH_CONNECTION'] = realSsh;
 }
 const failed = await ask([haiku, codex]).then(() => 'resolved', (e: Error) => e.message);
 check('all failed: rejects with the reasons for confirmation', failed.includes('Not logged in') && failed.includes('without the verdict') && failed.includes('gemini-4-neon: unavailable'));

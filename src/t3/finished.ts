@@ -2,6 +2,7 @@
 // settle list. A previous report stays open unless a later message closes
 // it. A missing verdict must never cause an automatic settle.
 import {spawn} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {homedir, tmpdir} from 'node:os';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
@@ -74,17 +75,31 @@ export const conversationTail = (said: Said[]): string | null => {
 
 const TIMEOUT_MS = 90_000;
 
-const run = (command: string, args: string[], input: string, cwd: string, signal: AbortSignal, env = process.env): Promise<string> =>
+const run = (
+	command: string,
+	args: string[],
+	input: string,
+	cwd: string,
+	signal: AbortSignal,
+	env = process.env,
+	failOnStderr?: {match: string; message: string},
+): Promise<string> =>
 	new Promise((resolve, reject) => {
 		signal.throwIfAborted();
 		const child = spawn(command, args, {cwd, env, signal, timeout: TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe']});
 		let out = '';
 		let err = '';
+		let failure: Error | undefined;
 		child.stdout.setEncoding('utf8').on('data', chunk => (out += chunk));
-		child.stderr.setEncoding('utf8').on('data', chunk => (err += chunk));
+		child.stderr.setEncoding('utf8').on('data', chunk => {
+			err += chunk;
+			if (!failure && failOnStderr && err.includes(failOnStderr.match)) {
+				failure = new Error(failOnStderr.message);
+				child.kill();
+			}
+		});
 		// Even on cancellation, wait for close before removing the working
 		// directory or letting the next classifier start.
-		let failure: Error | undefined;
 		child.on('error', e => { failure = new Error(`Couldn't run ${command}: ${e.message}`); });
 		child.stdin.on('error', e => { failure ??= e; });
 		child.on('close', (code, killed) => {
@@ -130,19 +145,32 @@ const classify = async (model: ModelOffer, effort: string | null, tail: string, 
 				return verdict(JSON.parse(await run('codex', args, prompt, cwd, signal)));
 			}
 			case 'antigravity': {
-				// agy saves conversations and loads global hooks from its home.
-				// Link only the CLI sign-in into a temporary profile. No token
-				// is copied, and keyring sign-ins don't need a file.
+				// agy saves conversations and loads global hooks from its home,
+				// and its print mode opens a browser to sign in when it finds no
+				// credential. Link local T3's own Antigravity token into a temp
+				// home, with SSH_CONNECTION set so agy bypasses the OS keyring
+				// and never launches a browser even if the token is rejected.
+				const t3Home = process.env['T3CODE_HOME'] || join(homedir(), '.t3');
+				const profile = createHash('sha256').update(model.providerInstanceId).digest('hex');
+				const token = 'antigravity-oauth-token';
+				const source = join(t3Home, 'userdata', 'providers', 'antigravity', profile, 'antigravity-acp', token);
+				if (!existsSync(source)) throw new Error('Antigravity is not signed in');
 				const home = join(dir, 'home');
 				const gemini = join(home, '.gemini');
-				const cli = 'antigravity-cli';
-				const token = 'antigravity-oauth-token';
-				const source = join(homedir(), '.gemini', cli, token);
-				await mkdir(join(gemini, cli), {recursive: true});
-				if (existsSync(source)) await symlink(source, join(gemini, cli, token));
+				const cli = join(gemini, 'antigravity-cli');
+				await mkdir(cli, {recursive: true});
+				await symlink(source, join(cli, token));
 				const args = ['--model', model.id, ...(effort ? ['--effort', effort] : []), '--sandbox', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--json-schema', SCHEMA, '-p='];
 				const message = JSON.stringify({event: 'user', message: {content: [{type: 'text', text: prompt}]}});
-				const out = await run('agy', args, message + '\n', cwd, signal, {...process.env, HOME: home, GEMINI_HOME: gemini, AGY_CLI_DISABLE_AUTO_UPDATE: 'true'});
+				const env = {
+					...process.env,
+					HOME: home,
+					GEMINI_HOME: gemini,
+					SSH_CONNECTION: process.env['SSH_CONNECTION'] || '127.0.0.1 0 127.0.0.1 0',
+					AGY_ACP_FORCE_FILE_STORAGE: '1',
+					AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+				};
+				const out = await run('agy', args, message + '\n', cwd, signal, env, {match: 'Authentication required', message: 'Antigravity is not signed in'});
 				const last = JSON.parse(out.trim().split('\n').at(-1)!);
 				if (last.event !== 'result' || last.result.status !== 'SUCCESS') throw new Error('Antigravity did not return a successful result');
 				return verdict(last.result.structured_output);

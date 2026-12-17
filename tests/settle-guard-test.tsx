@@ -117,20 +117,25 @@ process.env['HOME'] = bin;
 delete process.env['T3CODE_HOME'];
 delete process.env['SSH_CONNECTION'];
 try {
+	fake('agy', `if [ "$1" = "login" ]; then echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1; fi
+echo "print-mode-ran" > "${bin}/agy-ran"`);
 	const missingAuth = await ask([codex, neon]).then(() => 'resolved', (e: Error) => e.message);
-	check('Antigravity without a T3 token fails without running agy', missingAuth.includes('Antigravity is not signed in') && !existsSync(join(bin, 'agy-args')));
+	check('Antigravity when login --status fails never starts print mode', missingAuth.includes('Antigravity is not signed in') && !existsSync(join(bin, 'agy-ran')));
 	const t3TokenDir = join(bin, '.t3', 'userdata', 'providers', 'antigravity', createHash('sha256').update('antigravity').digest('hex'), 'antigravity-acp');
 	mkdirSync(t3TokenDir, {recursive: true});
 	const t3Token = join(t3TokenDir, 'antigravity-oauth-token');
 	writeFileSync(t3Token, '{}');
-	fake('agy', `printf '%s\\n%s\\n' "$SSH_CONNECTION" "$(readlink "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" > "${bin}/agy-env"
+	if (process.platform === 'darwin') mkdirSync(join(bin, 'Library', 'Keychains'), {recursive: true});
+	fake('agy', `if [ "$1" = "login" ]; then echo 'Signed in as test@example.com'; exit 0; fi
+printf '%s\\n%s\\n%s\\n%s\\n' "\${SSH_CONNECTION:-none}" "$(readlink "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")" "$(command -v open)" "$(readlink "$HOME/Library/Keychains" 2>/dev/null || echo none)" > "${bin}/agy-env"
 echo '{"event":"result","result":{"status":"SUCCESS","structured_output":{"finished":true,"why":""}}}'`);
 	same('missing primary and malformed verdict advance to Antigravity', await ask([codex, neon]), {finished: true, why: ''});
 	check('Antigravity gets only the requested model and effort, with the conversation on stdin', readFileSync(join(bin, 'agy-args'), 'utf8').includes('--model\ngemini-4-neon\n--effort\nlow') && readFileSync(join(bin, 'agy-stdin'), 'utf8').includes('A test conversation'));
-	const [agySsh, agyTokenTarget] = readFileSync(join(bin, 'agy-env'), 'utf8').trim().split('\n');
-	check('Antigravity links T3’s token and sets SSH_CONNECTION so it never opens a browser', Boolean(agySsh) && agyTokenTarget === t3Token);
+	const [agySsh, agyTokenTarget, agyOpener, agyKeychains] = readFileSync(join(bin, 'agy-env'), 'utf8').trim().split('\n');
+	check('Antigravity links T3’s token, keeps keyring enabled, and shadows browser openers', agySsh === 'none' && agyTokenTarget === t3Token && agyOpener!.includes('no-open') && (process.platform !== 'darwin' || agyKeychains === join(bin, 'Library', 'Keychains')));
 	// A rejected token makes agy print an OAuth prompt and wait 60s; abort it at once.
-	fake('agy', `echo 'Authentication required. Please visit the URL to log in:' >&2; exec sleep 30`);
+	fake('agy', `if [ "$1" = "login" ]; then echo 'Signed in as test@example.com'; exit 0; fi
+echo 'Authentication required. Please visit the URL to log in:' >&2; exec sleep 30`);
 	const started = Date.now();
 	const rejected = await ask([codex, neon]).then(() => 'resolved', (e: Error) => e.message);
 	check('Antigravity auth prompt aborts immediately instead of waiting for login', rejected.includes('Antigravity is not signed in') && Date.now() - started < 5000);

@@ -6,7 +6,7 @@ import {createHash} from 'node:crypto';
 import {homedir, tmpdir} from 'node:os';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {delimiter, join} from 'node:path';
 import type {DefaultModel} from '../app/settings.ts';
 import {canClassify, defaultModelOf, unavailable} from '../ui/defaults.ts';
 import type {FinishedCheck, ModelOffer} from '../ui/model.ts';
@@ -82,7 +82,7 @@ const run = (
 	cwd: string,
 	signal: AbortSignal,
 	env = process.env,
-	failOnStderr?: {match: string; message: string},
+	failOnStderr?: {match: RegExp; message: string},
 ): Promise<string> =>
 	new Promise((resolve, reject) => {
 		signal.throwIfAborted();
@@ -93,7 +93,7 @@ const run = (
 		child.stdout.setEncoding('utf8').on('data', chunk => (out += chunk));
 		child.stderr.setEncoding('utf8').on('data', chunk => {
 			err += chunk;
-			if (!failure && failOnStderr && err.includes(failOnStderr.match)) {
+			if (!failure && failOnStderr && failOnStderr.match.test(err)) {
 				failure = new Error(failOnStderr.message);
 				child.kill();
 			}
@@ -145,32 +145,55 @@ const classify = async (model: ModelOffer, effort: string | null, tail: string, 
 				return verdict(JSON.parse(await run('codex', args, prompt, cwd, signal)));
 			}
 			case 'antigravity': {
-				// agy saves conversations and loads global hooks from its home,
-				// and its print mode opens a browser to sign in when it finds no
-				// credential. Link local T3's own Antigravity token into a temp
-				// home, with SSH_CONNECTION set so agy bypasses the OS keyring
-				// and never launches a browser even if the token is rejected.
-				const t3Home = process.env['T3CODE_HOME'] || join(homedir(), '.t3');
-				const profile = createHash('sha256').update(model.providerInstanceId).digest('hex');
-				const token = 'antigravity-oauth-token';
-				const source = join(t3Home, 'userdata', 'providers', 'antigravity', profile, 'antigravity-acp', token);
-				if (!existsSync(source)) throw new Error('Antigravity is not signed in');
+				// agy saves conversations and loads global hooks from $HOME, and
+				// its print mode launches a browser to sign in when it finds no
+				// credential. Isolate it in a temporary HOME while preserving its
+				// real credential store: macOS Keychains (under ~/Library/Keychains)
+				// and any file-backed OAuth token (T3's profile or agy's CLI dir).
+				const realHome = homedir();
 				const home = join(dir, 'home');
 				const gemini = join(home, '.gemini');
 				const cli = join(gemini, 'antigravity-cli');
 				await mkdir(cli, {recursive: true});
-				await symlink(source, join(cli, token));
-				const args = ['--model', model.id, ...(effort ? ['--effort', effort] : []), '--sandbox', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--json-schema', SCHEMA, '-p='];
-				const message = JSON.stringify({event: 'user', message: {content: [{type: 'text', text: prompt}]}});
+				if (process.platform === 'darwin') {
+					const keychains = join(realHome, 'Library', 'Keychains');
+					if (existsSync(keychains)) {
+						await mkdir(join(home, 'Library'), {recursive: true});
+						await symlink(keychains, join(home, 'Library', 'Keychains'));
+					}
+				}
+				const t3Home = process.env['T3CODE_HOME'] || join(realHome, '.t3');
+				const profile = createHash('sha256').update(model.providerInstanceId).digest('hex');
+				const token = 'antigravity-oauth-token';
+				const tokenSource = [
+					join(t3Home, 'userdata', 'providers', 'antigravity', profile, 'antigravity-acp', token),
+					join(realHome, '.gemini', 'antigravity-cli', token),
+				].find(existsSync);
+				if (tokenSource) await symlink(tokenSource, join(cli, token));
+				// Shadow open/xdg-open on PATH so agy can never open a browser
+				// tab even if a saved token is rejected at request time.
+				const noOpen = join(dir, 'no-open');
+				await mkdir(noOpen);
+				for (const opener of ['open', 'xdg-open']) await writeFile(join(noOpen, opener), '#!/bin/sh\nexit 1\n', {mode: 0o755});
 				const env = {
 					...process.env,
 					HOME: home,
 					GEMINI_HOME: gemini,
-					SSH_CONNECTION: process.env['SSH_CONNECTION'] || '127.0.0.1 0 127.0.0.1 0',
-					AGY_ACP_FORCE_FILE_STORAGE: '1',
+					PATH: `${noOpen}${delimiter}${process.env['PATH'] ?? ''}`,
 					AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
 				};
-				const out = await run('agy', args, message + '\n', cwd, signal, env, {match: 'Authentication required', message: 'Antigravity is not signed in'});
+				// Check auth before print mode: `agy login --status` never opens
+				// a browser and verifies both keyring and file credentials.
+				try {
+					await run('agy', ['login', '--status'], '', cwd, signal, env);
+				} catch (error) {
+					signal.throwIfAborted();
+					if (error instanceof Error && /not signed in/i.test(error.message)) throw new Error('Antigravity is not signed in');
+					throw error;
+				}
+				const args = ['--model', model.id, ...(effort ? ['--effort', effort] : []), '--sandbox', '--disable-slash-commands', '--input-format', 'stream-json', '--output-format', 'stream-json', '--json-schema', SCHEMA, '-p='];
+				const message = JSON.stringify({event: 'user', message: {content: [{type: 'text', text: prompt}]}});
+				const out = await run('agy', args, message + '\n', cwd, signal, env, {match: /authentication required/i, message: 'Antigravity is not signed in'});
 				const last = JSON.parse(out.trim().split('\n').at(-1)!);
 				if (last.event !== 'result' || last.result.status !== 'SUCCESS') throw new Error('Antigravity did not return a successful result');
 				return verdict(last.result.structured_output);

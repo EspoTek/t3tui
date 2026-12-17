@@ -13,6 +13,7 @@ import {until} from './until.mts';
 process.env['T3TUI_DOCK'] = '1';
 const {KITTY_KEYBOARD, createBus} = await import('../src/ui/keys.tsx');
 const {mouseStdin} = await import('../src/ui/mouse.ts');
+const {createEditor, handleKey} = await import('../src/ui/editor.ts');
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -152,6 +153,17 @@ const want = [
 ];
 await until(() => got.length >= want.length);
 same('each key arrives once per press, a held shortcut once, a held arrow every time it repeats, and no key coming up', got, want);
+
+// Alacritty 0.17.0 with the app's bindings under Xvfb, typing ab, then
+// Super+Z and Super+Shift+Z (the Command modifier in the Mac app).
+let editor = createEditor();
+const values: string[] = [];
+bus.register((input, key) => {
+	editor = handleKey(editor, input, key, 80, values.length * 10).state;
+	values.push(editor.value);
+}, 0, false, null);
+for (const bytes of ['a', '\x1b[97;1:3u', 'b', '\x1b[98;1:3u', '\x1f', '\x1b[122;1:3u', '\x1b[122;10u', '\x1b[122;1:3u']) await acted(() => source.write(bytes));
+same('⌘Z undoes the typing and ⌘⇧Z redoes it', values, ['a', 'ab', '', 'ab']);
 app.unmount();
 
 if (failures) {

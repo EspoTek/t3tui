@@ -101,6 +101,9 @@ class Ed {
 		const [input, key] = keyOf(bytes, extra);
 		return this.raw(input, key);
 	}
+	redo() {
+		return this.key('z', {super: true, shift: true});
+	}
 	raw(input: string, key: Key) {
 		this.now += 10;
 		const o = ed.handleKey(this.s, input, key, this.cols, this.now);
@@ -404,6 +407,8 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	u.s = ed.paste(u.s, 'a\nb\nc');
 	u.key(K.ctrl('z'));
 	eq('undo removes a paste', [u.marked, u.s.pastes.size], ['x‸', 0]);
+	u.redo();
+	eq('redo restores the placeholder and its contents', [u.marked, ed.text(u.s)], ['x[Pasted text #1 +2 lines]‸', 'xa\nb\nc']);
 	const crlf = new Ed('');
 	crlf.s = ed.paste(crlf.s, 'a\r\nb\rc');
 	eq('paste with CR and CRLF counts lines after normalising', crlf.s.value, '[Pasted text #1 +2 lines]');
@@ -422,6 +427,9 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	const w = new Ed('in‸');
 	w.s = ed.attachImage(w.s, one);
 	eq('and a space before it when it would run into a word', w.marked, 'in [Image #1] ‸');
+	w.key(K.ctrlUnderscore);
+	w.redo();
+	eq('redo reattaches the same image', ed.imagesIn(ed.text(w.s)), [one]);
 	eq('the label is drawn as a placeholder', ed.pasteRanges(e.s.value, e.s.pastes), [[5, 15]]);
 	eq('it is sent as written', ed.text(e.s), 'look [Image #1] here');
 	e.key(K.bs);
@@ -442,7 +450,7 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	ed.pastedImages.clear();
 }
 
-// --- Undo --------------------------------------------------------------------
+// --- Undo and redo -----------------------------------------------------------
 {
 	const e = new Ed('');
 	e.type('abc');
@@ -456,6 +464,16 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	eq('a pause of over 1 s starts a new group (ctrl+_)', p.marked, 'ab‸');
 	p.key(K.ctrl('z'));
 	eq('then the first group', p.marked, '‸');
+	p.redo();
+	eq('redo replays the first typing group', p.marked, 'ab‸');
+	p.key(K.left);
+	p.redo();
+	eq('moving the cursor preserves the next redo', p.marked, 'abcd‸');
+	p.key(K.ctrlUnderscore);
+	eq('undo after redo returns to the cursor position before redo', p.marked, 'a‸b');
+	p.type('X');
+	p.redo();
+	eq('a new edit discards redo', [p.marked, p.s.notice], ['aX‸b', copy.composer.nothingToRedo]);
 	const m = new Ed('');
 	m.type('ab');
 	m.key(K.left);
@@ -481,6 +499,19 @@ eq('opt+delete is ctrl+k', after('ab‸cd\nef', K.optDel), 'ab‸\nef');
 	eq('clear(true) notice', cl.s.notice, copy.composer.cleared(5));
 	cl.key(K.ctrl('z'));
 	eq('undo after clear restores', [cl.s.value, cl.s.notice], ['hello', copy.composer.restored(5)]);
+	cl.redo();
+	eq('redo clears the text again', [cl.marked, cl.s.notice], ['‸', null]);
+	for (const action of ['submit', 'replace', 'recall'] as const) {
+		const draft = new Ed('draft', Infinity, ['earlier']);
+		draft.type(' extra');
+		draft.key(K.ctrlUnderscore);
+		if (action === 'submit') draft.key(K.enter);
+		if (action === 'replace') draft.s = ed.setValue(draft.s, 'other thread');
+		if (action === 'recall') draft.key(K.up);
+		const before = draft.marked;
+		draft.redo();
+		eq(`${action} discards pending redo`, [draft.marked, draft.s.notice], [before, copy.composer.nothingToRedo]);
+	}
 	const typed = new Ed('');
 	typed.type('ab');
 	typed.key(K.ctrl('z'));

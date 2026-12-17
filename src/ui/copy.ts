@@ -36,6 +36,7 @@ export const copy = {
 		cleared: (n: number) => `Cleared ${plural(n, 'character')}; press ctrl+z to restore`,
 		restored: (n: number) => `Restored ${plural(n, 'character')}`,
 		nothingToRestore: 'Nothing to restore',
+		nothingToRedo: 'Nothing to redo',
 		// Shown when ↑ swaps what you were typing for an earlier message.
 		draftKept: '↓ returns to what you were typing',
 		// Claude Code's words for both of these.
@@ -1021,7 +1022,7 @@ export const copy = {
 	},
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
-		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', 'ctrl+c twice to quit', 'click a link to open it'],
+		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link to open it'],
 		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
 	],

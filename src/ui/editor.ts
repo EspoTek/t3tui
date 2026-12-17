@@ -24,6 +24,7 @@ export type EditorState = {
 	pastes: Pastes;
 	pasteCount: number;
 	undo: readonly Snapshot[];
+	redo: readonly Snapshot[];
 	typedAt: number | null; // when the last key of the current typing run arrived
 	killRun: boolean; // the previous key was a kill
 	yank: {start: number; end: number; index: number} | null; // the text the previous key yanked
@@ -59,6 +60,7 @@ export const createEditor = (value = '', base: readonly string[] = []): EditorSt
 	pastes: new Map(),
 	pasteCount: 0,
 	undo: [],
+	redo: [],
 	typedAt: null,
 	killRun: false,
 	yank: null,
@@ -269,6 +271,7 @@ const edit = (s: EditorState, value: string, cursor: number, opts: {save?: boole
 		cursor,
 		pastes: opts.pastes ?? s.pastes,
 		undo: opts.save === false ? s.undo : pushUndo(s),
+		redo: [],
 		session: keepDraft(s),
 		historyIndex: null,
 		draft: null,
@@ -320,6 +323,7 @@ const submit = (s: EditorState): Outcome => {
 		cursor: 0,
 		pastes: new Map(),
 		undo: [],
+		redo: [],
 		session: keep(keepDraft(s), t),
 		historyIndex: null,
 		draft: null,
@@ -367,6 +371,7 @@ export const setValue = (s: EditorState, value: string, keepCurrent = false): Ed
 	value,
 	cursor: value.length,
 	pastes: new Map(),
+	redo: [],
 	typedAt: null,
 	killRun: false,
 	yank: null,
@@ -423,21 +428,22 @@ const recall = (s: EditorState, dir: -1 | 1): Outcome => {
 	const draft = entering ? snap(s) : s.draft;
 	const typed = entering && s.value !== '';
 	return {
-		state: {...s, value: entry, cursor: entry.length, pastes: new Map(), historyIndex: i, draft, undo: typed ? pushUndo(s) : s.undo, notice: typed ? copy.composer.draftKept : entering ? null : s.notice},
+		state: {...s, value: entry, cursor: entry.length, pastes: new Map(), historyIndex: i, draft, undo: typed ? pushUndo(s) : s.undo, redo: [], notice: typed ? copy.composer.draftKept : entering ? null : s.notice},
 		result: handled,
 	};
 };
 
-const undo = (s: EditorState): EditorState => {
-	const prev = s.undo.at(-1);
-	if (!prev) return {...s, notice: copy.composer.nothingToRestore};
-	const gained = expand(prev.value, prev.pastes).length - text(s).length;
+// The two stacks share the 50-step limit. Each undo or redo moves one
+// snapshot across, and only a fresh edit can grow the history.
+const restore = (s: EditorState, direction: 'undo' | 'redo'): EditorState => {
+	const target = s[direction].at(-1);
+	if (!target) return {...s, notice: direction === 'undo' ? copy.composer.nothingToRestore : copy.composer.nothingToRedo};
+	const gained = expand(target.value, target.pastes).length - text(s).length;
 	return {
 		...s,
-		value: prev.value,
-		cursor: prev.cursor,
-		pastes: prev.pastes,
-		undo: s.undo.slice(0, -1),
+		...target,
+		undo: direction === 'undo' ? s.undo.slice(0, -1) : pushUndo(s),
+		redo: direction === 'undo' ? [...s.redo, snap(s)] : s.redo.slice(0, -1),
 		historyIndex: null,
 		draft: null,
 		notice: gained > 0 ? copy.composer.restored(gained) : null,
@@ -492,6 +498,7 @@ const act = (s: EditorState, input: string, key: Key, cols: number, now: number)
 		return step({...next, yank: {start: s.yank.start, end: s.yank.start + t.length, index}}, 'yank');
 	};
 
+	if (key.super && key.shift && input === 'z') return step(restore(s, 'redo'));
 	if (key.super || key.escape || key.tab || key.pageUp || key.pageDown) return pass(s);
 	if (key.return) {
 		if (key.meta || key.shift) return newline();
@@ -537,7 +544,7 @@ const act = (s: EditorState, input: string, key: Key, cols: number, now: number)
 				return yank();
 			case 'z':
 			case '_':
-				return step(undo(s));
+				return step(restore(s, 'undo'));
 			default:
 				return pass(s);
 		}

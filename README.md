@@ -115,7 +115,8 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)). An `Esc` pressed within a moment of one that closed a dialog, a prompt, the command menu or the shortcut list does nothing, so pressing it once too many doesn't interrupt the agent. The same goes for an `Esc` right after one that interrupted it, so a quick second press never stops the queued message that T3 starts as the turn ends |
 | `Esc Esc` | Clear what you typed (the first Esc says so), or on an empty input rewind to an earlier message |
 | `↑` on the first line | Take queued messages back into the input, otherwise recall an earlier message from this thread (`↓` returns to what you were typing) |
-| `Ctrl Z` or `Ctrl _` | Undo |
+| `⌘Z` (app), `Ctrl Z` or `Ctrl _` | Undo |
+| `⌘⇧Z` | Redo the last undone edit (the app's own window only) |
 | `Shift Enter` | Insert a new line (`⌥ Enter` in Terminal.app; `\` then `Enter` works everywhere) |
 | Mouse wheel | Scroll whatever is under the pointer: the conversation, the thread list or the terminal |
 | Click a link | Open a file or web link in the conversation (see [Links](#links)) |
@@ -128,7 +129,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 
 Selecting text with the mouse works as it does in Terminal.app; see [Selecting and copying](#selecting-and-copying).
 
-Typing in the input works like Claude Code and a standard macOS text field: `⌥←` and `⌥→` move by a word, `⌥⌫` deletes a word, `Ctrl A` and `Ctrl E` jump to the start and end of the line, `Ctrl K` and `Ctrl U` delete to the end or start of the line, `Ctrl W` deletes the previous word, and `Ctrl Y` puts back whatever was last deleted with those keys. When a message spans several lines, `↑` and `↓` move between lines first and recall earlier messages only after the cursor reaches the top or bottom. In the app's own window, `⌘←` and `⌘→` move to the ends of the line, `⌘⌫` deletes to the start of the line, `⌘Z` undoes, and `Shift Enter` inserts a new line; in Terminal.app and over SSH, press `⌥ Enter` or type a backslash (`\`) before Enter to start a new line.
+Typing in the input works like Claude Code and a standard macOS text field: `⌥←` and `⌥→` move by a word, `⌥⌫` deletes a word, `Ctrl A` and `Ctrl E` jump to the start and end of the line, `Ctrl K` and `Ctrl U` delete to the end or start of the line, `Ctrl W` deletes the previous word, and `Ctrl Y` puts back whatever was last deleted with those keys. When a message spans several lines, `↑` and `↓` move between lines first and recall earlier messages only after the cursor reaches the top or bottom. In the app's own window, `⌘←` and `⌘→` move to the ends of the line, `⌘⌫` deletes to the start of the line, `⌘Z` undoes, `⌘⇧Z` redoes, and `Shift Enter` inserts a new line; in Terminal.app and over SSH, press `⌥ Enter` or type a backslash (`\`) before Enter to start a new line.
 
 Pasting inserts the text as one block and never sends the message on its own. If a paste is longer than 800 characters or spans more than 2 lines, the input collapses it to a placeholder such as `[Pasted text #1 +12 lines]` while still sending the full text when you submit. In the app's own window, `⌘⇧V` pastes the text on the clipboard in full instead, however long, so you can see and edit it. Terminal.app and SSH can't pass `⌘` keys on to t3tui, so there a long paste always becomes a placeholder.
 

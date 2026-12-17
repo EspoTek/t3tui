@@ -140,7 +140,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// comes back after its run was cancelled changes nothing.
 	const [settleFlow, setSettleFlow] = useState<SettleFlow | null>(null);
 	const flowRun = useRef(0);
-	const settleAbort = useRef<AbortController | null>(null);
+	// Tracks an active checking/asking flow synchronously so a fast double ⌘S
+	// before SettleCheckPanel mounts aborts the in-flight check and settles
+	// instead of starting a second check and leaking the first controller.
+	const settleRef = useRef<{threadId: string; abort: AbortController | null} | null>(null);
 	const lastCelebration = useRef<string | null>(null);
 	// The machine the project list, New project and Import from GitHub are for.
 	const [listMachine, setListMachine] = useState<string | null>(null);
@@ -251,7 +254,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => () => {
 		timers.current.forEach(clearTimeout);
 		warmUsage.current?.abort.abort();
-		settleAbort.current?.abort();
+		settleRef.current?.abort?.abort();
 	}, []);
 
 	// Keep the usage report warm in the background while connected so ⌘U is instant.
@@ -702,13 +705,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const endSettle = () => {
 		flowRun.current++;
-		settleAbort.current?.abort();
+		settleRef.current?.abort?.abort();
+		settleRef.current = null;
 		setSettleFlow(null);
 	};
 	// Sends the settle of a thread the check found finished, or that you said
 	// to settle when asked, and on success plays a celebration. A settle T3
 	// refuses ends the run and says why.
 	const settleNow = (t: Thread) => {
+		settleRef.current?.abort?.abort();
+		settleRef.current = null;
 		const run = ++flowRun.current;
 		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
 		setBroughtOut(t.id);
@@ -726,8 +732,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	};
 	// Settles without the check (⌘S again while it checks or asks, and
-	// /force-settle): the panel closes at once, a check still out is let go as
-	// Esc lets it go, and the thread is put away with a note and no
+	// /force-settle): the panel closes at once, any in-flight check is aborted
+	// as Esc aborts it, and the thread is put away with a note and no
 	// celebration, the way unsettling brings one back.
 	const quickSettle = (t: Thread) => {
 		endSettle();
@@ -739,23 +745,31 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// finished.ts), which takes a few seconds behind a modal panel. A finished
 	// thread is settled; any other is asked about, and so is one the check
 	// couldn't tell about, with what went wrong. ⌘S again, while it checks or
-	// asks, settles the thread there and then (quickSettle).
+	// asks, cancels the check and settles the thread there and then (quickSettle).
 	const toggleSettle = (t: Thread) => {
 		if (t.status === 'settled') {
 			showToast(copy.toasts.unsettled);
 			return act(backend.unsettle(t.id));
 		}
+		if (settleRef.current?.threadId === t.id) return quickSettle(t);
+		settleRef.current?.abort?.abort();
 		const run = ++flowRun.current;
+		const abort = new AbortController();
+		settleRef.current = {threadId: t.id, abort};
 		setSettleFlow({phase: 'checking', thread: t, since: Date.now()});
-		settleAbort.current = new AbortController();
-		backend.checkFinished(t.id, settleAbort.current.signal).then(
+		backend.checkFinished(t.id, abort.signal).then(
 			verdict => {
 				if (flowRun.current !== run) return;
 				if (verdict.finished) settleNow(t);
-				else setSettleFlow({phase: 'asking', thread: t, checked: true, why: verdict.why});
+				else {
+					settleRef.current = {threadId: t.id, abort: null};
+					setSettleFlow({phase: 'asking', thread: t, checked: true, why: verdict.why});
+				}
 			},
 			(e: Error) => {
-				if (flowRun.current === run) setSettleFlow({phase: 'asking', thread: t, checked: false, why: copy.settleCheck.failed(e.message)});
+				if (flowRun.current !== run) return;
+				settleRef.current = {threadId: t.id, abort: null};
+				setSettleFlow({phase: 'asking', thread: t, checked: false, why: copy.settleCheck.failed(e.message)});
 			},
 		);
 	};

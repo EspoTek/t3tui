@@ -388,6 +388,16 @@ const start = async (backend: Backend) => {
 				await app.waitUntilRenderFlush();
 			}
 		},
+		// Dispatches keys back-to-back before React commits between them.
+		pressTogether: async (...keys: string[]) => {
+			await acted(() => {
+				for (const k of keys) {
+					const [input, key] = keyOf[k]!;
+					dispatch(input, key, () => {});
+				}
+			});
+			await app.waitUntilRenderFlush();
+		},
 		// Text typed into the input, a character at a time.
 		type: async (text: string) => {
 			for (const ch of text) await acted(() => dispatch(ch, noKey, () => {}));
@@ -455,18 +465,37 @@ const quietly = (screen: string, title: string) =>
 	ws.stop();
 }
 {
-	// ⌘S, then ⌘S again before the check is back: settled there and then.
-	const {backend, settled, checked, answer} = fakeBackend([thread('t6', 'Impatient change', 1)], {t6: {finished: false, why: OPEN}});
+	// ⌘S, then ⌘S again before the check is back: aborts the check and settles there and then.
+	const {backend, settled, checked, signals, answer} = fakeBackend([thread('t6', 'Impatient change', 1)], {t6: {finished: false, why: OPEN}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s', 'opt+s');
 	let screen = await ws.screen();
 	same('again: a second opt+s while it checks settles without waiting', settled, ['t6']);
 	same('again: and starts no second check', checked, ['t6']);
+	check('again: and aborts the in-flight check', signals[0]!.aborted);
 	check('again: at once, with a note and no celebration', quietly(screen, 'Impatient change'));
 	await answer();
 	screen = await ws.screen();
 	check('again: the check coming back afterwards asks nothing', !screen.includes(ASKED) && !screen.includes(CHECKING));
 	same('again: and settles nothing more', settled, ['t6']);
+	ws.stop();
+}
+{
+	// Two ⌘S presses arriving before SettleCheckPanel mounts: still aborts the
+	// in-flight check and settles once instead of starting a second check.
+	const {backend, settled, checked, signals, answer} = fakeBackend([thread('t6', 'Fast double press', 1)], {t6: {finished: false, why: OPEN}});
+	const ws = await start(backend);
+	await ws.press('opt+1');
+	await ws.pressTogether('opt+s', 'opt+s');
+	let screen = await ws.screen();
+	same('fast again: settles without waiting', settled, ['t6']);
+	same('fast again: starts no second check', checked, ['t6']);
+	check('fast again: aborts the in-flight check', signals[0]!.aborted);
+	check('fast again: at once, with a note and no celebration', quietly(screen, 'Fast double press'));
+	await answer();
+	screen = await ws.screen();
+	check('fast again: the check coming back afterwards asks nothing', !screen.includes(ASKED) && !screen.includes(CHECKING));
+	same('fast again: and settles nothing more', settled, ['t6']);
 	ws.stop();
 }
 {
@@ -562,12 +591,13 @@ const quietly = (screen: string, title: string) =>
 	ws.stop();
 }
 {
-	const {backend, settled, checked} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}});
+	const {backend, settled, checked, signals} = fakeBackend([thread('a', 'First thread', 1), thread('b', 'Second thread', 2)], {a: {finished: false, why: 'First is open. It would be lost.'}});
 	const ws = await start(backend);
 	await ws.press('opt+f', 'opt+s', 'opt+s');
 	const screen = await ws.screen();
 	same('search: a second opt+s settles the highlighted thread without waiting', settled, ['a']);
 	same('search: after one check', checked, ['a']);
+	check('search: and aborts the in-flight check', signals[0]!.aborted);
 	// Search covers the line the note is drawn on.
 	check('search: with no celebration, and Search stays open', !screen.includes('✓ Settled') && !sparked(screen) && !screen.includes(CHECKING) && !screen.includes(SETTLING) && screen.includes('Type to search'));
 	ws.stop();

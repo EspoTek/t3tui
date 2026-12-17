@@ -2466,7 +2466,9 @@ export const createT3Backend = (): Backend => {
 		// messages only. A thread whose agent hasn't written anything has
 		// nothing to say it is finished.
 		checkFinished: async (threadId, signal) => {
+			signal.throwIfAborted();
 			const p = await readThread(threadId);
+			signal.throwIfAborted();
 			const said = toMessages(p.visibleTurnItems.map(v => v.item), threadFolder(threadId), p.runs, p.runtimeRequests).flatMap((m): Said[] =>
 				m.kind === 'user' ? [{who: 'person', text: m.text}] : m.kind === 'assistant' ? [{who: 'agent', text: m.text}] : [],
 			);

@@ -10,11 +10,19 @@ import {PassThrough} from 'node:stream';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import {findEffort, findModel, findModelAndEffort} from '../src/ui/modelArgs.ts';
-import {Workspace} from '../src/ui/Workspace.tsx';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
 import type {Backend, ModelOffer, Provider, Snapshot, Thread} from '../src/ui/model.ts';
 import {acted} from './acted.mts';
+
+const dir = mkdtempSync(join(tmpdir(), 't3tui-model-args-'));
+const settings = join(dir, 'settings.json');
+process.env['T3TUI_SETTINGS'] = settings;
+process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+const {Workspace} = await import('../src/ui/Workspace.tsx');
 
 let failures = 0;
 let lastFrame = '';
@@ -377,4 +385,14 @@ const onAir: Thread = {...thread, id: 't3', machineId: 'a', machineName: 'Air', 
 	ws.stop();
 }
 
+{
+	const defaults = [{instanceId: 'antigravity', model: 'gemini-4-neon', effort: 'medium'}, {instanceId: 'claudeAgent', model: 'claude-fable-5-2', effort: 'high'}];
+	writeFileSync(settings, JSON.stringify({defaultMachine: 'last', defaultProject: 'last', defaultModels: defaults}));
+	const ws = await start(fakeBackend([], elsewhere).backend);
+	check('move default: starts with the primary', (await ws.screen()).includes('Gemini 4 Neon · medium effort'));
+	await ws.press('opt+e', 'down', 'enter', 'down', 'down', 'down', 'enter');
+	check('move default: Studio uses the configured second model and effort', (await ws.screen()).includes('Claude Fable 5.2 · high effort'));
+	ws.stop();
+}
+rmSync(dir, {recursive: true});
 process.exit(failures ? 1 : 0);

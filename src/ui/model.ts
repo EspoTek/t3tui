@@ -23,6 +23,8 @@ export type Project = {
 	lastUsedAt: number;
 	// T3's "No project" area for threads that don't belong to a repo.
 	scratch: boolean;
+	// Provider instances switched off for just this project.
+	disabledProviders?: string[];
 };
 
 export type Msg =
@@ -220,7 +222,8 @@ export type ModelChoice = {provider: Provider; providerInstanceId: string; id: s
 // `legacy`: an older model T3's manifest still offers (Claude Opus 4.8 once
 // Opus 5.5 is out), which the model dialog keeps folded away as T3's own
 // picker does, and which /model picks only when no current model fits as well.
-export type ModelOffer = ModelChoice & {aliases: string[]; legacy: boolean};
+// A blocked model stays in the manual picker and can be saved for later.
+export type ModelOffer = ModelChoice & {aliases: string[]; legacy: boolean; blocked?: 'signedOut' | 'unavailable' | 'quota'};
 // An agent T3 has installed and switched on that offers no models yet, with
 // what T3 says about it. Antigravity is one until agy has been asked for its
 // models on that machine (a thread on it, or a refresh of the model list).
@@ -392,10 +395,10 @@ export type Backend = {
 	rewind: (threadId: string, userMessageId: string) => Promise<{text: string; restoredFiles: boolean}>;
 	settle: (threadId: string) => Promise<void>;
 	unsettle: (threadId: string) => Promise<void>;
-	// Whether the thread's work is finished, judged by Claude from the last
-	// message its agent wrote (see finished.ts), read from T3 whether or not
+	// Whether the thread's work is finished, judged locally from the last
+	// messages (see finished.ts), read from T3 whether or not
 	// the thread is open. Rejects, saying why, when it can't be told.
-	checkFinished: (threadId: string) => Promise<FinishedCheck>;
+	checkFinished: (threadId: string, signal: AbortSignal) => Promise<FinishedCheck>;
 	rename: (threadId: string, title: string) => Promise<void>;
 	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
 	// A runtime mode T3 can't take yet waits (see Thread.modeWaits), and the

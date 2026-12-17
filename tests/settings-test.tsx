@@ -10,7 +10,7 @@ import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
-import type {Backend, Machine, ModelOffer, Project, Snapshot} from '../src/ui/model.ts';
+import type {Backend, Machine, ModelOffer, NewThread, Project, Snapshot} from '../src/ui/model.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 
@@ -51,12 +51,13 @@ const PROJECTS = [project('t3tui', 'local', 'mini', 300), project('notes', 'env-
 const MODEL: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false};
 const OPUS55: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-opus-5-5', name: 'Opus 5.5', efforts: ['low', 'medium', 'high', 'max'], effortOption: 'effort', aliases: [], legacy: false};
 // The models of each machine whose config has arrived, which a listed machine's has.
-const modelsOf = (omarchy: Partial<Machine>) => ({local: [MODEL, OPUS55], ...(omarchy.listed === false ? {} : {'env-omarchy': [MODEL, OPUS55]})});
+const modelsOf = (omarchy: Partial<Machine>, remote = [MODEL, OPUS55]) => ({local: [MODEL, OPUS55], ...(omarchy.listed === false ? {} : {'env-omarchy': remote})});
 const modellessOf = (omarchy: Partial<Machine>) => ({local: [], ...(omarchy.listed === false ? {} : {'env-omarchy': []})});
 
 // A backend whose snapshot a test can change, as T3's connections would.
-const fakeBackend = (omarchy: Partial<Machine>) => {
+const fakeBackend = (omarchy: Partial<Machine>, remote?: ModelOffer[]) => {
 	let listener = () => {};
+	const sent: NewThread[] = [];
 	let snap: Snapshot = {
 		connection: {state: 'ready', detail: null},
 		machines: [MINI, machine('env-omarchy', 'omarchy', omarchy)],
@@ -66,7 +67,7 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		details: {},
 		aside: null,
 		usage: [],
-		models: modelsOf(omarchy),
+		models: modelsOf(omarchy, remote),
 		modelless: modellessOf(omarchy),
 		logins: {},
 		outputs: new Map(),
@@ -80,20 +81,24 @@ const fakeBackend = (omarchy: Partial<Machine>) => {
 		findRepos: () => {},
 		agentCommands: () => [],
 		refreshModelCatalog: async () => {},
+		createThread: async t => {
+			sent.push(t);
+			return 'created';
+		},
 	};
 	const backend = new Proxy(known, {get: (target, name: string) => target[name as keyof Backend] ?? (() => Promise.reject(new Error(`unexpected call: ${name}`)))}) as Backend;
 	// omarchy's connection moving on: connected with its projects, or failed.
-	const omarchyNow = (state: Partial<Machine>) =>
+	const omarchyNow = (state: Partial<Machine>, models?: ModelOffer[]) =>
 		acted(() => {
-			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], models: modelsOf(state), modelless: modellessOf(state), projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
+			snap = {...snap, machines: [MINI, machine('env-omarchy', 'omarchy', state)], models: modelsOf(state, models), modelless: modellessOf(state), projects: PROJECTS.filter(p => p.machineId === 'local' || state.listed !== false)};
 			listener();
 		});
-	return {backend, omarchyNow};
+	return {backend, omarchyNow, sent};
 };
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
 const K = (k: Partial<Key>) => ({...noKey, ...k});
-const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})], right: ['', K({rightArrow: true})]};
+const keyOf: Record<string, [string, Key]> = {enter: ['', K({return: true})], esc: ['', K({escape: true})], down: ['', K({downArrow: true})], up: ['', K({upArrow: true})], right: ['', K({rightArrow: true})], left: ['', K({leftArrow: true})]};
 const W = 110;
 const H = 40;
 // Renders the workspace and returns a way to press keys and read the screen.
@@ -146,6 +151,7 @@ const start = async (backend: Backend) => {
 };
 const ON_OMARCHY = 'No project (scratch folder) on omarchy';
 const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
+const HAIKU = {instanceId: 'claudeAgent', model: 'haiku', effort: null};
 const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'};
 
 // ---- the screen t3tui opens on ---------------------------------------------------
@@ -178,7 +184,7 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	ws.stop();
 }
 {
-	setFile({...OURS, defaultModel: OPUS_HIGH});
+	setFile({...OURS, defaultModels: [OPUS_HIGH], settleModels: [HAIKU]});
 	const ws = await start(fakeBackend({}).backend);
 	const screen = await ws.screen();
 	check('start: with Opus 5.5 high as the default, the thread starts with it', screen.includes(ON_OMARCHY) && /Opus 5\.5 · high effort/.test(screen));
@@ -191,6 +197,23 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	check('start: a default model T3 doesn’t offer starts with T3’s first model', screen.includes(ON_OMARCHY) && !screen.includes('Opus 5.5'));
 	check('start: and says why', screen.includes('T3 on omarchy doesn’t offer your default model (claude-opus-9 high)'));
 	ws.stop();
+}
+{
+	const backup = {instanceId: 'codex', model: 'gpt-6.3-astra', effort: 'high'};
+	setFile({...OURS, defaultModels: [OPUS_HIGH, backup]});
+	const astra: ModelOffer = {provider: 'codex', providerInstanceId: 'codex', id: backup.model, name: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh'], effortOption: 'reasoningEffort', aliases: [], legacy: false};
+	const ws = await start(fakeBackend({}, [MODEL, {...OPUS55, blocked: 'quota'}, astra]).backend);
+	const screen = await ws.screen();
+	check('start: the quota on the destination machine skips Opus and takes the saved backup ahead of the first model', screen.includes(ON_OMARCHY) && screen.includes('GPT-6.3-Astra · high effort'));
+	check('start: names the exhausted model and its replacement', screen.includes('Opus 5.5 high is out of quota on omarchy, so this thread uses GPT-6.3-Astra'));
+	ws.stop();
+	const {backend, omarchyNow, sent} = fakeBackend({}, [OPUS55, astra]);
+	const writing = await start(backend);
+	await writing.press('hello');
+	await omarchyNow({}, [{...OPUS55, blocked: 'quota'}, astra]);
+	await writing.press('enter');
+	same('quota reached while typing: send once with the backup', sent.map(t => [t.model.id, t.effort, t.text]), [[backup.model, backup.effort, 'hello']]);
+	writing.stop();
 }
 {
 	setFile(null);
@@ -212,17 +235,17 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	screen = await ws.screen();
 	check('machines: the last used one, then each machine, this one first', /Last used machine[\s\S]*mini[\s\S]*omarchy/.test(screen));
 	await ws.press('up', 'up', 'enter');
-	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none', defaultModel: 'last'}), {defaultMachine: 'last', defaultProject: 'none', defaultModel: 'last'});
+	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last'], settleModels: [HAIKU]});
 	screen = await ws.screenWhen(s => /Default machine\s+Last used machine/.test(s));
 	check('panel: back on it, showing the change', /Default machine\s+Last used machine/.test(screen));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
 	check('projects: with no default machine, only the two that need none', screen.includes('Last opened project') && screen.includes('Choose a default machine to make one of its projects the default') && !screen.includes('notes'));
 	await ws.press('up', 'enter');
-	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'last', defaultProject: 'last', defaultModel: 'last'});
+	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
 	await ws.screenWhen(s => /Default project\s+Last opened project/.test(s));
 	await ws.press('up', 'enter', 'down', 'down', 'enter');
-	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModel: 'last'});
+	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
 	await ws.screenWhen(s => /Default machine\s+omarchy/.test(s));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
@@ -230,10 +253,10 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	const list = screen.slice(screen.indexOf('Choose the project new threads start in on omarchy.'), screen.indexOf('Type to filter'));
 	check('projects: omarchy’s own projects are listed, and no other machine’s', list.includes('notes') && !list.includes('t3tui'), list);
 	await ws.press('notes', 'enter');
-	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModel: 'last'}), {defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModel: 'last'});
+	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last'], settleModels: [HAIKU]});
 	await ws.screenWhen(s => /Default project\s+notes/.test(s));
 	await ws.press('up', 'enter', 'up', 'enter');
-	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'});
+	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
 	screen = await ws.screenWhen(s => /Default machine\s+mini/.test(s));
 	check('panel: the default model is the last used one to begin with', /Default model\s+Last used model/.test(screen));
 	await ws.press('down', 'down', 'enter');
@@ -242,14 +265,37 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	await ws.press('down', 'down', 'right', 'right');
 	check('models: ←/→ sets the effort', (await ws.screen()).includes('High effort'));
 	await ws.press('enter');
-	same('models: Opus 5.5 at high effort is saved by its T3 instance and slug', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: OPUS_HIGH}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: OPUS_HIGH});
+	same('models: Opus 5.5 at high effort is saved by its T3 instance and slug', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH], settleModels: [HAIKU]});
 	screen = await ws.screenWhen(s => /Default model\s+Opus 5\.5 · high effort/.test(s));
 	check('panel: back on it, showing the model and effort', /Default model\s+Opus 5\.5 · high effort/.test(screen));
+	const priority = (defaultModels: unknown[]) => ({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels, settleModels: [HAIKU]});
+	await ws.press('down', 'enter', 'down', 'enter');
+	const second = {instanceId: 'claudeAgent', model: 'opus', effort: null};
+	same('models: append a fallback without losing the first effort', await savedWhen(priority([OPUS_HIGH, second])), priority([OPUS_HIGH, second]));
+	screen = await ws.screenWhen(s => /Fallback 1\s+Opus/.test(s));
+	check('models: priority controls on the selected fallback', screen.includes('reorder') && screen.includes('remove'));
+	await ws.press('left');
+	same('models: promote the second model', await savedWhen(priority([second, OPUS_HIGH])), priority([second, OPUS_HIGH]));
+	await ws.screenWhen(s => /Fallback 1\s+Opus 5\.5/.test(s));
+	await ws.press('d');
+	same('models: remove the promoted model', await savedWhen(priority([OPUS_HIGH])), priority([OPUS_HIGH]));
+	await ws.screenWhen(s => !s.includes('Fallback 1'));
 	await ws.press('enter');
 	check('models: the default is ticked, with its effort', /Opus 5\.5 ✔/.test(await ws.screen()) && lastFrame.includes('High effort'));
 	await ws.press('up', 'up', 'enter');
-	same('models: "Last used model" is saved', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModel: 'last'});
+	same('models: "Last used model" is saved', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
 	await ws.screenWhen(s => /Default model\s+Last used model/.test(s));
+	await ws.press('down', 'down', 'down', 'enter');
+	screen = await ws.screen();
+	check('settle: has its own picker of local models', screen.includes('Choose a local model') && !screen.includes('Last used model'));
+	await ws.press('down', 'right', 'right', 'enter');
+	const classifiers = {...priority(['last']), settleModels: [HAIKU, OPUS_HIGH]};
+	same('settle: its fallback and effort do not change the new-thread defaults', await savedWhen(classifiers), classifiers);
+	await ws.screenWhen(s => s.includes('Settle fallback 1'));
+	await ws.press('left');
+	const promoted = {...classifiers, settleModels: [OPUS_HIGH, HAIKU]};
+	same('settle: its own order', await savedWhen(promoted), promoted);
+	await ws.screenWhen(s => /Settle check\s+Opus 5\.5/.test(s));
 	await ws.press('esc');
 	screen = await ws.screen();
 	check('panel: Esc closes it', !screen.includes('Default machine'));

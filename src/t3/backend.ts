@@ -14,6 +14,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join, posix, relative} from 'node:path';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
+import {readSettings} from '../app/settings.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
@@ -222,6 +223,8 @@ type ServerProvider = {
 	displayName?: string;
 	enabled?: boolean;
 	installed: boolean;
+	status: 'ready' | 'warning' | 'error' | 'disabled';
+	availability?: 'available' | 'unavailable';
 	// What T3 says about the agent's state, such as Antigravity's "Google
 	// account access is not checked yet"; absent when it has nothing to say.
 	message?: string;
@@ -233,7 +236,7 @@ type ServerProvider = {
 	// a missing field as yes.
 	setup?: {canAuthenticate?: boolean};
 	models?: ServerModel[];
-	usageLimits?: {windows?: {id?: string; label: string; kind: string; usedPercent: number; resetsAt?: string}[]};
+	usageLimits?: {windows: {id: string; label: string; kind: string; usedPercent: number; resetsAt?: string; modelIds?: string[]; providerIds?: string[]}[]};
 	// The agent's own slash commands (built-ins and skills); a workspace
 	// snapshot holds the ones it offers in a particular folder.
 	slashCommands?: SlashCommandInfo[];
@@ -277,7 +280,13 @@ export type ServerModel = {slug: string; name: string; isLegacy?: boolean; alias
 type OptionDescriptor = {id: string; type: 'select'; options: {id: string}[]; promptInjectedValues?: string[]; role?: string} | {id: string; type: 'boolean'};
 type SlashCommandInfo = {name: string; description?: string; input?: {hint?: string}};
 // `directEndpoints`: where other machines can reach this one, where it says.
-type ServerConfig = {providers: ServerProvider[]; scratchWorkspaceRoot?: string; newProjectsRoot?: string; directEndpoints?: {httpBaseUrl: string}[] | null};
+type ServerConfig = {
+	providers: ServerProvider[];
+	settings: {projectSettingsOverrides: Record<string, {providerInstances?: Record<string, {enabled?: boolean}>}>};
+	scratchWorkspaceRoot?: string;
+	newProjectsRoot?: string;
+	directEndpoints?: {httpBaseUrl: string}[] | null;
+};
 type PeerLink = {environmentId: string; label: string; urls: string[]; status: string};
 
 // ---- mapping ---------------------------------------------------------------
@@ -293,6 +302,27 @@ const providerOf = (driverOrInstance: string): Provider =>
 	driverOrInstance.startsWith('claude') ? 'claude' : driverOrInstance.startsWith('codex') ? 'codex' : driverOrInstance.startsWith('antigravity') ? 'agy' : 'other';
 // The agents t3tui can start threads on.
 const DRIVERS = new Set(['claudeAgent', 'codex', 'antigravity']);
+
+// Follow T3's exhaustedUsageWindow and Claude's windowLimitsModel. Use the
+// destination instance's raw percentages, before the status line rounds them.
+// Unknown auth and absent usage reports aren't evidence of a block.
+export const modelBlock = (p: Pick<ServerProvider, 'driver' | 'auth' | 'status' | 'availability' | 'usageLimits'>, slug: string, now: number): ModelOffer['blocked'] => {
+	if (p.auth.status === 'unauthenticated') return 'signedOut';
+	if (p.availability === 'unavailable' || p.status === 'error' || p.status === 'disabled') return 'unavailable';
+	const windows = p.usageLimits?.windows;
+	const exhausted = windows?.some(w => {
+		if (w.usedPercent < 100 || (w.resetsAt && Date.parse(w.resetsAt) <= now)) return false;
+		if (w.modelIds && !w.modelIds.includes(slug)) return false;
+		if (w.providerIds && !w.providerIds.includes(slug.split('/')[0]!)) return false;
+		if (p.driver === 'claudeAgent' && w.id.startsWith('seven_day_')) return slug.toLowerCase().replace(/[^a-z0-9]+/g, '_').includes(w.id.slice('seven_day_'.length));
+		if (p.driver === 'antigravity' && /^(gemini|3p)-/.test(w.id) && /^(gemini|claude|gpt)-/.test(slug)) return w.id.startsWith('gemini-') === slug.startsWith('gemini-');
+		// Codex seat plans use individual credits only after their plan windows.
+		if (p.driver === 'codex' && w.id === 'individual') return !windows.some(x => x.id === 'primary' || x.id === 'secondary');
+		return true;
+	});
+	return exhausted ? 'quota' : undefined;
+};
+
 // Each driver names its reasoning option differently.
 const EFFORT_OPTIONS = new Set(['effort', 'reasoningEffort', 'thought_level']);
 // A model's effort levels, lowest first, as T3 lists them for that model, and
@@ -1435,7 +1465,7 @@ export const createT3Backend = (): Backend => {
 	// The models a machine's T3 offers, which differ from machine to machine
 	// (an agent installed or signed in on one only). Each agent's older models
 	// come after its current ones, so the dialog can fold them away below.
-	const modelsOf = (config: ServerConfig): ModelOffer[] =>
+	const modelsOf = (config: ServerConfig, now: number): ModelOffer[] =>
 		agentsOf(config)
 			.filter(p => (p.models ?? []).length)
 			.flatMap(p =>
@@ -1444,6 +1474,7 @@ export const createT3Backend = (): Backend => {
 						provider: providerOf(p.driver),
 						providerInstanceId: p.instanceId,
 						id: m.slug,
+						blocked: modelBlock(p, m.slug, now),
 						name: m.name,
 						...effortsOf(m),
 						// T3 sends aliases only for models it has some for (Claude's,
@@ -1802,7 +1833,9 @@ export const createT3Backend = (): Backend => {
 
 	const toProject = (e: Env, p: ShellProject): Project => {
 		const scratch = p.workspaceRoot === e.config?.scratchWorkspaceRoot;
+		const overrides = e.config?.settings.projectSettingsOverrides[p.id]?.providerInstances;
 		return {
+			...(overrides && {disabledProviders: Object.keys(overrides).filter(id => overrides[id]!.enabled === false)}),
 			id: p.id,
 			machineId: e.id,
 			machineName: e.label,
@@ -1852,7 +1885,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config)]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), logins: Object.fromEntries([...envs.values()].flatMap(e => (e.config && e.state.state === 'ready' ? [[e.id, loginsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config, Date.now())]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), logins: Object.fromEntries([...envs.values()].flatMap(e => (e.config && e.state.state === 'ready' ? [[e.id, loginsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -2432,13 +2465,15 @@ export const createT3Backend = (): Backend => {
 		// The conversation as the transcript shows it, yours and the agent's
 		// messages only. A thread whose agent hasn't written anything has
 		// nothing to say it is finished.
-		checkFinished: async threadId => {
+		checkFinished: async (threadId, signal) => {
 			const p = await readThread(threadId);
 			const said = toMessages(p.visibleTurnItems.map(v => v.item), threadFolder(threadId), p.runs, p.runtimeRequests).flatMap((m): Said[] =>
 				m.kind === 'user' ? [{who: 'person', text: m.text}] : m.kind === 'assistant' ? [{who: 'agent', text: m.text}] : [],
 			);
 			const tail = conversationTail(said);
-			return tail === null ? {finished: false, why: copy.settleCheck.silent} : askIfFinished(tail);
+			if (tail === null) return {finished: false, why: copy.settleCheck.silent};
+			if (!local.config) throw new Error(copy.newThread.noModelsYet(local.label));
+			return askIfFinished(tail, readSettings().settleModels, modelsOf(local.config, Date.now()), signal);
 		},
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
 		// A mode T3 would refuse now (see modeHeld) waits instead, shown as the

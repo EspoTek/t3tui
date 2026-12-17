@@ -5,6 +5,7 @@
 // Terminal.app and over SSH.
 
 import {homedir} from 'node:os';
+import type {ModelList} from '../app/settings.ts';
 import {DOCK} from '../app/launch.ts';
 
 const M = DOCK ? 'cmd' : 'opt';
@@ -306,21 +307,36 @@ export const copy = {
 			unlinked: 'Your default machine isn’t linked to this one, so this thread starts where you worked last',
 			gone: (machine: string) => `Your default project has gone from ${machine}, so this thread starts where you worked last`,
 			failed: (machine: string, why: string) => `T3 couldn’t make No project on ${machine} (${why.replace(/\.$/, '')}), so this thread starts where you worked last`,
-			model: (model: string, machine: string) => `T3 on ${machine} doesn’t offer your default model (${model}), so this thread uses the model of the one you were in`,
+			model: (model: string, machine: string, reason: 'missing' | 'signedOut' | 'quota' | 'unavailable', instead: string) => {
+				const why = {
+					missing: `T3 on ${machine} doesn’t offer your default model (${model})`,
+					signedOut: `You’re signed out of the agent for ${model} on ${machine}`,
+					quota: `${model} is out of quota on ${machine}`,
+					unavailable: `${model} is unavailable on ${machine}`,
+				};
+				return `${why[reason]}, so this thread uses ${instead}`;
+			},
 		},
 		// A machine connected without having said yet which models it offers.
 		waitingModels: (machine: string) => `Waiting for ${machine} to say which models it offers…`,
 		noModelsYet: (machine: string) => `${machine} hasn’t said which models it offers yet, so try again in a moment`,
-		noModels: (machine: string) => `T3 on ${machine} offers no models to start a thread with`,
+		noModels: (machine: string) => `No model is available on ${machine} to start a thread`,
 		modelNotThere: (model: string, machine: string, instead: string) => `T3 on ${machine} doesn’t offer ${model}, so this thread uses ${instead}`,
 	},
 	// /settings: where new threads start, and the model they start with.
 	settings: {
 		title: 'Settings',
-		subtitle: (file: string) => `Where new threads start and the model they use, saved in ${file}.`,
+		subtitle: (file: string) => `Model priorities and defaults are saved in ${file}.`,
 		machine: 'Default machine',
 		project: 'Default project',
-		model: 'Default model',
+		modelRow: (list: ModelList, index: number) => {
+			if (list === 'settleModels') return index === 0 ? 'Settle check' : `Settle fallback ${index}`;
+			return index === 0 ? 'Default model' : `Fallback ${index}`;
+		},
+		settleSubtitle: 'Choose a local model to check whether a thread is finished before settling it.',
+		addModel: '+ Add fallback',
+		orderFooter: '↑↓ choose · ←/→ reorder · Enter edit · d remove · Esc close',
+		duplicate: 'That model and effort are already in the list',
 		lastModel: 'Last used model',
 		lastModelHint: 'the model and effort of the thread you were in',
 		unknownModel: (model: string) => `${model}, which T3 here doesn’t offer`,
@@ -440,7 +456,7 @@ export const copy = {
 	// Settling checks first whether the thread's work is finished (finished.ts).
 	settleCheck: {
 		checkingTitle: 'Checking whether this thread is finished before settling it',
-		reading: 'Claude is reading the end of the conversation',
+		reading: 'Reading the end of the conversation',
 		checkingFooter: `Esc to cancel and leave the thread as it is · ${M}+s to settle it without waiting`,
 		settlingTitle: 'Settling this thread',
 		settling: 'Settling it in T3',

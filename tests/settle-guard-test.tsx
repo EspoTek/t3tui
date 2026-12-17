@@ -6,18 +6,19 @@
 // its keys against a fake backend that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
 import {PassThrough} from 'node:stream';
-import {chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import stringWidth from 'string-width';
 import xterm from '@xterm/headless';
+import {UNSET} from '../src/app/settings.ts';
 import {askIfFinished, conversationTail, type Said} from '../src/t3/finished.ts';
 import {CELEBRATIONS, CELEBRATION_ROWS, celebrationByName, pickCelebration, settledBanner} from '../src/ui/celebrations/index.ts';
 import {Workspace} from '../src/ui/Workspace.tsx';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
-import type {Backend, FinishedCheck, Snapshot, Thread} from '../src/ui/model.ts';
+import type {Backend, FinishedCheck, ModelOffer, Snapshot, Thread} from '../src/ui/model.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 
@@ -51,6 +52,8 @@ check('tail: and what is kept stays within the limit', long.replace(/### The (pe
 // ---- 2. how claude is run --------------------------------------------------------
 
 const bin = mkdtempSync(join(tmpdir(), 't3tui-fake-claude-'));
+const haiku: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], effortOption: 'effort', aliases: ['haiku'], legacy: false};
+const askClaude = (text: string) => askIfFinished(text, UNSET.settleModels, [haiku], new AbortController().signal);
 const fakeClaude = (body: string) => {
 	writeFileSync(join(bin, 'claude'), `#!/bin/sh\nprintf '%s\\n' "$@" > "${bin}/args"\ncat > "${bin}/stdin"\n${body}\n`);
 	chmodSync(join(bin, 'claude'), 0o755);
@@ -65,13 +68,13 @@ const withPath = async <T,>(path: string, fn: () => Promise<T>) => {
 	}
 };
 fakeClaude(`echo '{"type":"result","is_error":false,"result":"","structured_output":{"finished":false,"why":"The change is not deployed. Putting it away would lose it."}}'`);
-same('claude: the verdict comes back', await withPath(`${bin}:/usr/bin:/bin`, () => askIfFinished('### The agent\n\nSay "deploy x".')), {finished: false, why: 'The change is not deployed. Putting it away would lose it.'});
+same('claude: the verdict comes back', await withPath(`${bin}:/usr/bin:/bin`, () => askClaude('### The agent\n\nSay "deploy x".')), {finished: false, why: 'The change is not deployed. Putting it away would lose it.'});
 const args = readFileSync(join(bin, 'args'), 'utf8').split('\n');
-check('claude: run headless on Haiku', args.includes('-p') && args[args.indexOf('--model') + 1] === 'haiku');
+check('claude: run headless on Haiku', args.includes('-p') && args[args.indexOf('--model') + 1] === haiku.id);
 check('claude: with no tools, MCP servers, settings or saved session', args[args.indexOf('--tools') + 1] === '' && args.includes('--strict-mcp-config') && args[args.indexOf('--setting-sources') + 1] === '' && args.includes('--no-session-persistence') && args.includes('--disable-slash-commands'));
 check('claude: our instructions as the whole system prompt, the answer as JSON', args[args.indexOf('--system-prompt') + 1]!.startsWith('You read the end of a thread') && args.includes('--json-schema') && args[args.indexOf('--output-format') + 1] === 'json');
 check('claude: the conversation goes in on stdin', readFileSync(join(bin, 'stdin'), 'utf8') === 'The end of the thread, oldest first:\n\n### The agent\n\nSay "deploy x".');
-const rejection = async (path: string) => withPath(path, () => askIfFinished('x').then(() => 'resolved', (e: Error) => e.message));
+const rejection = async (path: string) => withPath(path, () => askClaude('x').then(() => 'resolved', (e: Error) => e.message));
 fakeClaude(`echo 'Not logged in · Please run /login' >&2; exit 1`);
 check('claude: a failed run rejects with what it said', (await rejection(`${bin}:/usr/bin:/bin`)).includes('Not logged in'));
 fakeClaude(`echo '{"type":"result","is_error":true,"result":"Credit balance is too low"}'`);
@@ -82,6 +85,40 @@ check('claude: an answer without the verdict rejects', (await rejection(`${bin}:
 const nowhere = mkdtempSync(join(tmpdir(), 't3tui-no-claude-'));
 check('claude: no claude on PATH rejects', (await rejection(nowhere)).includes("Couldn't run claude"));
 rmSync(nowhere, {recursive: true});
+
+// The structured replies returned by codex exec and agy stream-json on
+// 17 Dec 2026 for a synthetic answered question, omitting usage and ids.
+const codex: ModelOffer = {provider: 'codex', providerInstanceId: 'codex', id: 'gpt-6-luna', name: 'GPT-6-Luna', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], effortOption: 'reasoningEffort', aliases: [], legacy: false};
+const neon: ModelOffer = {provider: 'agy', providerInstanceId: 'antigravity', id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], effortOption: 'thought_level', aliases: ['antigravity-default'], legacy: false};
+const prefs = [...UNSET.settleModels, ...[codex, neon].map(m => ({kind: 'model' as const, instanceId: m.providerInstanceId, model: m.id, effort: 'low'}))];
+const ask = (models: ModelOffer[]) => withPath(`${bin}:/usr/bin:/bin`, () => askIfFinished('A test conversation', prefs, models, new AbortController().signal));
+const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh
+printf '%s\\n' "$@" > "${bin}/${name}-args"
+cat > "${bin}/${name}-stdin"
+${body}
+`, {mode: 0o755});
+fake('codex', `echo '{"finished":true,"why":""}'`);
+fake('agy', `echo '{"event":"result","result":{"status":"SUCCESS","structured_output":{"finished":true,"why":""}}}'`);
+fakeClaude(`echo '{"is_error":false,"structured_output":{"finished":false,"why":"Waiting for approval."}}'`);
+same('an unfinished verdict never retries', await ask([haiku, codex]), {finished: false, why: 'Waiting for approval.'});
+check('no backup was invoked', !existsSync(join(bin, 'codex-args')));
+same('exhausted Haiku uses the Codex backup', await ask([{...haiku, blocked: 'quota'}, codex]), {finished: true, why: ''});
+const codexArgs = readFileSync(join(bin, 'codex-args'), 'utf8');
+check('Codex uses the saved model and effort with a schema and ephemeral session', codexArgs.includes(codex.id) && codexArgs.includes('model_reasoning_effort="low"') && codexArgs.includes('--ephemeral') && codexArgs.includes('--output-schema'));
+fakeClaude(`echo 'Not logged in · Please run /login' >&2; exit 1`);
+same('sign-in failure after selection also retries', await ask([haiku, codex]), {finished: true, why: ''});
+fake('codex', `echo '{"finished":"false","why":""}'`);
+// Never read real credentials in a CLI fixture.
+const realHome = process.env['HOME'];
+process.env['HOME'] = bin;
+try {
+	same('missing primary and malformed verdict advance to Antigravity', await ask([codex, neon]), {finished: true, why: ''});
+	check('Antigravity gets only the requested model and effort, with the conversation on stdin', readFileSync(join(bin, 'agy-args'), 'utf8').includes('--model\ngemini-4-neon\n--effort\nlow') && readFileSync(join(bin, 'agy-stdin'), 'utf8').includes('A test conversation'));
+} finally {
+	process.env['HOME'] = realHome;
+}
+const failed = await ask([haiku, codex]).then(() => 'resolved', (e: Error) => e.message);
+check('all failed: rejects with the reasons for confirmation', failed.includes('Not logged in') && failed.includes('without the verdict') && failed.includes('gemini-4-neon: unavailable'));
 rmSync(bin, {recursive: true});
 
 // ---- 3. the celebrations ---------------------------------------------------------
@@ -243,6 +280,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck | Error>) => {
 	const settled: string[] = [];
 	const checked: string[] = [];
+	const signals: AbortSignal[] = [];
 	const kicks: string[] = [];
 	const waiting: (() => void)[] = [];
 	const snap: Snapshot = {
@@ -267,7 +305,8 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		readOutputs: () => {},
 		findRepos: () => {},
 		agentCommands: () => [],
-		checkFinished: async id => {
+		checkFinished: async (id, signal) => {
+			signals.push(signal);
 			checked.push(id);
 			await new Promise<void>(done => waiting.push(done));
 			const v = verdicts[id]!;
@@ -289,7 +328,7 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		if (!(await until(() => waiting.length > 0))) throw new Error('no check came to answer');
 		await acted(() => waiting.shift()!());
 	};
-	return {backend, settled, checked, kicks, answer};
+	return {backend, settled, checked, kicks, answer, signals};
 };
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};
@@ -387,7 +426,7 @@ const quietly = (screen: string, title: string) =>
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s');
 	let screen = await ws.screen();
-	check('open: while it checks, a modal panel says so', screen.includes(CHECKING) && screen.includes('Claude is reading the end of the conversation') && screen.includes('Esc to cancel'));
+	check('open: while it checks, a modal panel says so', screen.includes(CHECKING) && screen.includes('Reading the end of the conversation') && screen.includes('Esc to cancel'));
 	check('open: and says a second opt+s settles without waiting', screen.includes('opt+s to settle it without waiting'));
 	await ws.press('opt+k', 'x');
 	screen = await ws.screen();
@@ -484,9 +523,10 @@ const quietly = (screen: string, title: string) =>
 	ws.stop();
 }
 {
-	const {backend, settled, answer} = fakeBackend([thread('t5', 'Slow check', 1)], {t5: {finished: true, why: ''}});
+	const {backend, settled, answer, signals} = fakeBackend([thread('t5', 'Slow check', 1)], {t5: {finished: true, why: ''}});
 	const ws = await start(backend);
 	await ws.press('opt+1', 'opt+s', 'esc');
+	check('cancel: aborts the classifier before it can try the next model', signals[0]!.aborted);
 	await answer();
 	const screen = await ws.screen();
 	same('cancel: Esc while it checks leaves the thread as it is', settled, []);

@@ -1,4 +1,4 @@
-import type {Settings} from '../app/settings.ts';
+import type {DefaultModel, Settings} from '../app/settings.ts';
 import type {Machine, ModelChoice, ModelOffer, ModellessAgent, Project, Snapshot, Thread} from './model.ts';
 
 // Where a new thread starts, from the settings (see settings.ts): on the
@@ -89,19 +89,48 @@ export const localModels = (snap: Snapshot): ModelOffer[] | null => {
 	return modelsOn(snap, local.id);
 };
 
-// The model and effort of the thread you were in, or with none (or a model T3
-// no longer offers), T3's first model. Null when T3 offers no models.
+export const samePreference = (a: DefaultModel, b: DefaultModel) =>
+	a.kind === 'last' ? b.kind === 'last' : b.kind === 'model' && a.instanceId === b.instanceId && a.model === b.model && a.effort === b.effort;
+
+// A local CLI uses its own sign-in, never a custom T3 provider instance.
+export const canClassify = (m: ModelOffer) => ['claudeAgent', 'codex', 'antigravity'].includes(m.providerInstanceId);
+
+export const defaultModelOf = (dm: DefaultModel, models: ModelOffer[]) =>
+	dm.kind === 'model' ? models.find(m => m.providerInstanceId === dm.instanceId && (m.id === dm.model || m.aliases.includes(dm.model))) : undefined;
+
+const previousModel = (models: ModelOffer[], from: Thread | null) =>
+	from && models.find(m => m.name === from.model && m.providerInstanceId === from.providerInstanceId);
+
+// /clear keeps the model of the open thread, outside the priority list.
 export const modelOf = (models: ModelOffer[], from: Thread | null): ModelPick | null => {
-	const model = (from && models.find(m => m.name === from.model && m.provider === from.provider)) ?? models[0];
-	return model ? {model, effort: from?.effort ?? null} : null;
+	const model = previousModel(models, from);
+	if (model) return {model, effort: from!.effort};
+	return models[0] ? {model: models[0], effort: null} : null;
 };
 
-export const newThreadModel = (settings: Settings, models: ModelOffer[], from: Thread | null): {pick: ModelPick | null; missed: {model: string} | null} => {
-	const dm = settings.defaultModel;
-	if (dm.kind === 'last') return {pick: modelOf(models, from), missed: null};
-	const model = models.find(m => m.providerInstanceId === dm.instanceId && m.id === dm.model);
-	// A default effort the model no longer has is missed as the model is,
-	// rather than swapped for another level without a word.
-	if (model && (dm.effort === null || model.efforts.includes(dm.effort))) return {pick: {model, effort: dm.effort}, missed: null};
-	return {pick: modelOf(models, from), missed: {model: [model?.name ?? dm.model, dm.effort].filter(Boolean).join(' ')}};
+type ModelMiss = {model: string; reason: NonNullable<ModelOffer['blocked']> | 'missing'};
+export const unavailable = (model: ModelOffer | null | undefined, effort: string | null, project?: Project): ModelMiss['reason'] | undefined => {
+	if (!model || (effort !== null && !model.efforts.includes(effort))) return 'missing';
+	if (project?.disabledProviders?.includes(model.providerInstanceId)) return 'unavailable';
+	return model.blocked;
+};
+
+// Try every preference before falling back to the previous thread or T3's
+// first usable model. A missing "last" mustn't preempt an explicit backup.
+export const newThreadModel = (settings: Settings, models: ModelOffer[], from: Thread | null, project: Project): {pick: ModelPick | null; missed: ModelMiss | null} => {
+	const previous = previousModel(models, from);
+	let missed: ModelMiss | null = null;
+	for (const dm of settings.defaultModels) {
+		if (dm.kind === 'last' && !from) continue;
+		const model = dm.kind === 'last' ? previous : defaultModelOf(dm, models);
+		const effort = dm.kind === 'last' ? from!.effort : dm.effort;
+		const reason = unavailable(model, effort, project);
+		if (model && !reason) return {pick: {model, effort}, missed};
+		const name = model?.name ?? (dm.kind === 'last' ? from!.model : dm.model);
+		missed ??= {model: [name, effort].filter(Boolean).join(' '), reason: reason ?? 'missing'};
+	}
+	const usable = models.filter(m => !unavailable(m, null, project));
+	const pick = modelOf(usable, from);
+	if (pick?.effort && !pick.model.efforts.includes(pick.effort)) pick.effort = null;
+	return {pick, missed};
 };

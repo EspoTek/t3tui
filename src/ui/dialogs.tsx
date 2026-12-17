@@ -3,9 +3,9 @@ import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {FoundRepo, Machine, ModelChoice, ModelOffer, ModellessAgent, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
-import type {DefaultMachine, DefaultProject, Settings} from '../app/settings.ts';
+import type {DefaultMachine, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
-import {localModels} from './defaults.ts';
+import {defaultModelOf, localModels} from './defaults.ts';
 import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
 import {CelebrationPlayer} from './celebrations/Player.tsx';
@@ -313,45 +313,72 @@ const projectShown = (s: Settings, snapshot: Snapshot): {text: string; note: str
 	return {text: m ? copy.settings.unknownProject(m.name, m.online && m.listed) : copy.settings.unlinkedProject, note: null};
 };
 
-// The default model among those T3 offers, when the setting names one.
-export const defaultModelOf = (s: Settings, models: ModelChoice[]): ModelChoice | null => {
-	const dm = s.defaultModel;
-	return dm.kind === 'model' ? (models.find(m => m.providerInstanceId === dm.instanceId && m.id === dm.model) ?? null) : null;
-};
-const modelShown = (s: Settings, snapshot: Snapshot): {text: string; note: string | null} => {
-	const dm = s.defaultModel;
+const modelShown = (dm: DefaultModel, snapshot: Snapshot): {text: string; note: string | null} => {
 	if (dm.kind === 'last') return {text: copy.settings.lastModel, note: null};
-	const note = dm.effort && copy.newThread.effort(dm.effort);
-	// Until this machine has said which models it offers, the model is shown by its id, with no word on whether T3 offers it.
 	const models = localModels(snapshot);
-	if (!models) return {text: dm.model, note};
-	const m = defaultModelOf(s, models);
-	return {text: m ? m.name : copy.settings.unknownModel(dm.model), note};
+	const m = models && defaultModelOf(dm, models);
+	const note = [dm.effort && copy.newThread.effort(dm.effort), dm.instanceId].filter(Boolean).join(' · ');
+	return {text: m ? m.name : models ? copy.settings.unknownModel(dm.model) : dm.model, note};
 };
 
-export type SettingsRow = 'machine' | 'project' | 'model';
-export const SETTINGS_ROWS: SettingsRow[] = ['machine', 'project', 'model'];
-
-export const SettingsDialog = ({size, snapshot, settings, file, row, onEdit, onClose}: {size: Size; snapshot: Snapshot; settings: Settings; file: string; row: number; onEdit: (which: SettingsRow) => void; onClose: () => void}) => {
-	const [sel, setSel] = useState(row);
-	useKeys((input, key) => {
-		if (key.escape) return onClose();
-		if (key.return) return onEdit(SETTINGS_ROWS[sel]!);
-		setSel(moveSel(input, key, sel, SETTINGS_ROWS.length, true));
-	}, DIALOG);
+// The machine and project come first, then one row per preference and an
+// extra row for appending a model. The cursor follows a model when moved.
+export const MODEL_ROW = 2;
+export const preferenceAt = (s: Settings, row: number) => {
+	const settleRow = MODEL_ROW + s.defaultModels.length + 1;
+	const list: ModelList = row >= settleRow ? 'settleModels' : 'defaultModels';
+	const index = row - (list === 'settleModels' ? settleRow : MODEL_ROW);
+	return {list, index, models: s[list]};
+};
+export const SettingsDialog = ({size, snapshot, settings, file, row, onRow, onEdit, onSave, onClose}: {
+	size: Size;
+	snapshot: Snapshot;
+	settings: Settings;
+	file: string;
+	row: number;
+	onRow: (row: number) => void;
+	onEdit: () => void;
+	onSave: (settings: Settings, row: number) => void;
+	onClose: () => void;
+}) => {
+	const {list, index, models} = preferenceAt(settings, row);
+	const canMove = models.length > 1 && !!models[index];
+	const modelRows = (key: ModelList) => [
+		...settings[key].map((m, i) => ({label: copy.settings.modelRow(key, i), ...modelShown(m, snapshot)})),
+		{label: '', text: copy.settings.addModel, note: null},
+	];
 	const rows = [
 		{label: copy.settings.machine, ...machineShown(settings, snapshot)},
 		{label: copy.settings.project, ...projectShown(settings, snapshot)},
-		{label: copy.settings.model, ...modelShown(settings, snapshot)},
+		...modelRows('defaultModels'),
+		...modelRows('settleModels'),
 	];
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return onEdit();
+		if (canMove && (key.leftArrow || key.rightArrow)) {
+			const to = index + (key.leftArrow ? -1 : 1);
+			if (!models[to]) return;
+			const next = [...models];
+			[next[index], next[to]] = [models[to]!, models[index]!];
+			return onSave({...settings, [list]: next}, row - index + to);
+		}
+		if (canMove && (key.delete || key.backspace || input === 'd')) {
+			const next = models.toSpliced(index, 1);
+			return onSave({...settings, [list]: next}, row - index + Math.min(index, next.length - 1));
+		}
+		onRow(moveSel(input, key, row, rows.length, true));
+	}, DIALOG);
 	const labelWidth = Math.max(...rows.map(r => r.label.length)) + 3;
+	const subtitle = copy.settings.subtitle(file);
+	const view = windowAround(rows, row, Math.max(1, size.height - dialogChrome(subtitle, size.width)));
 	return (
-		<Dialog width={size.width} title={copy.settings.title} subtitle={copy.settings.subtitle(file)} footer={copy.settings.footer}>
-			{rows.map((r, i) => (
-				<Text key={r.label} wrap="truncate-end">
-					<Text color={c.accent}>{i === sel ? `${g.prompt} ` : '  '}</Text>
+		<Dialog width={size.width} title={copy.settings.title} subtitle={subtitle} footer={canMove ? copy.settings.orderFooter : copy.settings.footer}>
+			{view.items.map((r, i) => (
+				<Text key={i + view.start} wrap="truncate-end">
+					<Text color={c.accent}>{i + view.start === row ? `${g.prompt} ` : '  '}</Text>
 					<Text color={c.muted}>{pad(r.label, labelWidth)}</Text>
-					<Text color={i === sel ? c.accent : undefined}>{r.text}</Text>
+					<Text color={i + view.start === row ? c.accent : undefined}>{r.text}</Text>
 					{r.note ? <Text color={c.muted}>{` ${g.dot} ${r.note}`}</Text> : null}
 				</Text>
 			))}
@@ -467,7 +494,7 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 // keyboard until it is done, in place of the input or under the search screen.
 
 const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
-// While Claude reads the thread, or while T3 settles it. Esc cancels a check
+// While the model reads the thread, or while T3 settles it. Esc cancels a check
 // and leaves the thread as it is; ⌘S again settles the thread without waiting
 // for it, and without a celebration. A settle that has been sent can't be
 // cancelled.
@@ -637,22 +664,22 @@ export const ModelDialog = ({
 	models: ModelOffer[];
 	modelless: ModellessAgent[];
 	usage: Usage;
-	// The current model's name, or null for `last`.
-	currentModel: string | null;
+	currentModel: ModelChoice | null;
 	currentEffort: string | null;
 	onPick: (m: ModelChoice, effort: string | null) => void;
 	onClose: () => void;
-	last?: {label: string; hint: string; onPick: () => void} | null;
+	last?: {current: boolean; label: string; hint: string; onPick: () => void} | null;
 	title?: string;
 	subtitle?: string;
 	footer?: string;
 }) => {
 	const first = last ? -1 : 0;
+	const isCurrent = (m: ModelChoice) => currentModel !== null && modelKey(m) === modelKey(currentModel);
 	// The agents whose older models are shown.
-	const [opened, setOpened] = useState(() => new Set(models.filter(x => x.legacy && x.name === currentModel).map(x => x.providerInstanceId)));
+	const [opened, setOpened] = useState(() => new Set(models.filter(x => x.legacy && isCurrent(x)).map(x => x.providerInstanceId)));
 	const items = pickables(models, opened);
 	const [sel, setSel] = useState(() => {
-		const i = items.findIndex(p => p.kind === 'model' && p.m.name === currentModel);
+		const i = items.findIndex(p => p.kind === 'model' && isCurrent(p.m));
 		return i < 0 ? first : i;
 	});
 	const at = items[sel];
@@ -722,7 +749,7 @@ export const ModelDialog = ({
 	const pickableRow = (key: string, index: number) => {
 		const p = items[index]!;
 		const selected = index === sel;
-		if (p.kind === 'model') return <Choice key={key} selected={selected} number={numbered.indexOf(index) + 1} label={p.m.name} current={p.m.name === currentModel} />;
+		if (p.kind === 'model') return <Choice key={key} selected={selected} number={numbered.indexOf(index) + 1} label={p.m.name} current={isCurrent(p.m)} />;
 		return (
 			<Text key={key} wrap="truncate-end">
 				<Text color={c.accent}>{selected ? `${g.prompt} ` : '  '}</Text>
@@ -734,7 +761,7 @@ export const ModelDialog = ({
 		<Dialog width={size.width} title={title} subtitle={subtitle} footer={footer}>
 			{view.items.map(r =>
 				r.kind === 'last' ? (
-					<Choice key={r.key} selected={sel === -1} label={last!.label} current={currentModel === null} detail={last!.hint} />
+					<Choice key={r.key} selected={sel === -1} label={last!.label} current={last!.current} detail={last!.hint} />
 				) : r.kind === 'service' ? (
 					<Box key={r.key} marginTop={r.key === view.items[0]?.key ? 0 : 1}>
 					<Text wrap="truncate-end">

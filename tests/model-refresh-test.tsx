@@ -53,7 +53,7 @@ const picked: ModelChoice[] = [];
 const Picker = () => {
 	const [lists, set] = useState({models: [FABLE, OPUS], modelless: [AGY]});
 	setLists = set;
-	return <ModelDialog size={{width: 100, height: 30}} machineId="m" models={lists.models} modelless={lists.modelless} usage={[]} currentModel="Fable 5.2" currentEffort={null} onPick={m => void picked.push(m)} onClose={() => {}} />;
+	return <ModelDialog size={{width: 100, height: 30}} machineId="m" models={lists.models} modelless={lists.modelless} usage={[]} currentModel={FABLE} currentEffort={null} onPick={m => void picked.push(m)} onClose={() => {}} />;
 };
 
 const noKey: Key = {upArrow: false, downArrow: false, leftArrow: false, rightArrow: false, pageDown: false, pageUp: false, home: false, end: false, return: false, escape: false, ctrl: false, shift: false, tab: false, backspace: false, delete: false, meta: false, super: false, hyper: false, capsLock: false, numLock: false};

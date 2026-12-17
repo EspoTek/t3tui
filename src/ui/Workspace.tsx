@@ -20,7 +20,7 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {useLine, DefaultMachineDialog, DefaultProjectDialog, EffortDialog, SETTINGS_ROWS, defaultModelOf, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
+import {useLine, DefaultMachineDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, preferenceAt, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -36,8 +36,8 @@ import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
-import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type Settings} from '../app/settings.ts';
-import {localModels, modelOf, modellessOn, modelsOn, newThreadModel, newThreadStart, whereYouWorked, type Missed} from './defaults.ts';
+import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
+import {canClassify, defaultModelOf, localModels, modelOf, modellessOn, modelsOn, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
 import {initialState as noUpdate} from '../update/policy.ts';
 
 // Where settling a thread is up to (see settleFlow in Workspace).
@@ -140,12 +140,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// comes back after its run was cancelled changes nothing.
 	const [settleFlow, setSettleFlow] = useState<SettleFlow | null>(null);
 	const flowRun = useRef(0);
+	const settleAbort = useRef<AbortController | null>(null);
 	const lastCelebration = useRef<string | null>(null);
 	// The machine the project list, New project and Import from GitHub are for.
 	const [listMachine, setListMachine] = useState<string | null>(null);
 	// /settings: what the panel shows, read from the file when it opens, and the row it is on.
 	const [shownSettings, setShownSettings] = useState<Settings | null>(null);
 	const [settingsRow, setSettingsRow] = useState(0);
+	const savingSettings = useRef(false);
 	// At start-up, while the default machine connects: what the screen says meanwhile.
 	const [waiting, setWaiting] = useState<string | null>(null);
 	// T3 is making a machine's No project for a new thread.
@@ -249,6 +251,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => () => {
 		timers.current.forEach(clearTimeout);
 		warmUsage.current?.abort.abort();
+		settleAbort.current?.abort();
 	}, []);
 
 	// Keep the usage report warm in the background while connected so ⌘U is instant.
@@ -394,19 +397,27 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!machine) throw new Error(`No machine ${machineId} among T3's machines`);
 		return machine.name;
 	};
-	// A new thread takes its mode from the thread it is started from, and its
-	// model and effort too unless `settings` names a default model, from the
-	// models T3 offers on the project's machine. `notes` are said along with
-	// a default model that can't be used.
-	const startDraft = (project: Project, worktree: boolean, from: Thread | null, settings: Settings | null = null, notes: string[] = []) => {
+	const lastThread = () => current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+	// /clear passes no settings and keeps the open thread's model.
+	const draftModel = (project: Project, from: Thread | null, settings: Settings | null, notes: string[] = []) => {
 		const machine = machineName(project.machineId);
 		const models = modelsOn(snap, project.machineId);
-		if (!models) return showToast(copy.newThread.noModelsYet(machine), c.err);
-		const {pick, missed} = settings ? newThreadModel(settings, models, from) : {pick: modelOf(models, from), missed: null};
-		const said = [...notes, ...(missed ? [copy.newThread.missed.model(missed.model, machine)] : [])];
+		if (!models) {
+			showToast(copy.newThread.noModelsYet(machine), c.err);
+			return null;
+		}
+		const {pick, missed} = settings ? newThreadModel(settings, models, from, project) : {pick: modelOf(models, from), missed: null};
+		if (!pick) {
+			showToast(copy.newThread.noModels(machine), c.err);
+			return null;
+		}
+		const said = [...notes, ...(missed ? [copy.newThread.missed.model(missed.model, machine, missed.reason, pick.model.name)] : [])];
 		if (said.length) showToast(said.join('; '), c.attention, 10_000);
-		if (!pick) return showToast(copy.newThread.noModels(machine), c.err);
-		addDraft({project, model: pick.model, effort: pick.effort, worktree: worktree && !project.scratch, mode: from?.mode ?? 'auto'});
+		return pick;
+	};
+	const startDraft = (project: Project, worktree: boolean, from: Thread | null, settings: Settings | null = null, notes: string[] = []) => {
+		const pick = draftModel(project, from, settings, notes);
+		if (pick) addDraft({project, ...pick, autoModel: settings ? true : undefined, worktree: worktree && !project.scratch, mode: from?.mode ?? 'auto'});
 	};
 	const startDraftNow = useRef(startDraft);
 	startDraftNow.current = startDraft;
@@ -429,11 +440,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// in. `quiet` is for when it opens by itself; at start-up that also waits
 	// for a default machine that is still connecting.
 	const openNew = (quiet = false) => {
-		if (draft) return keptOnLeaving(composer.text) ? addDraft(draft) : undefined;
+		if (draft && !keptOnLeaving(composer.text)) return;
+		if (draft && !draft.autoModel) return addDraft(draft);
 		if (makingScratch.current) return;
 		const settings = settingsOrNull();
 		if (!settings) return;
-		const from = current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+		const from = lastThread();
+		if (draft) {
+			const pick = draftModel(draft.project, from, settings);
+			if (pick) addDraft({...draft, ...pick});
+			return;
+		}
 		const {start, missed} = newThreadStart(settings, snap, from, quiet);
 		// At start-up, the machine the thread starts on is waited for until it
 		// has said which models it offers, as one that is connecting is.
@@ -475,31 +492,33 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	// A change is saved at once, and the panel shows it once it has been.
 	const saveSettings = (next: Settings, row: number) => {
-		setSettingsRow(row);
-		setDialog('settings');
-		act(writeSettings(next).then(() => setShownSettings(next)));
+		if (savingSettings.current) return;
+		savingSettings.current = true;
+		act(writeSettings(next).then(() => {
+			setShownSettings(next);
+			setSettingsRow(row);
+			setDialog('settings');
+		}).finally(() => (savingSettings.current = false)));
 	};
 	// The machine a new thread would go to: the new-thread screen's, the open
 	// thread's, or with neither, the one you worked on last.
 	const machineInUse = (): string =>
 		draft?.project.machineId ?? current?.machineId ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0]?.machineId ?? snap.machines.find(m => m.local)!.id;
-	// A project chosen with the picker: the screen keeps the model and mode it
-	// had, and a thread in a git repo gets a worktree unless you had turned that
-	// off. A model T3 doesn't offer on the project's machine gives way to the
-	// first one it does, and says so.
+	// Re-evaluate the defaults on the destination machine. A manual choice
+	// stays put while the destination offers it at the selected effort.
 	const pickProject = (project: Project) => {
-		if (!draft) return startDraft(project, true, current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null);
-		const worktree = !project.scratch && (draft.project.scratch || draft.worktree);
-		const models = modelsOn(snap, project.machineId);
-		if (!models || models.some(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id)) return updateDraft({project, worktree});
-		const machine = machineName(project.machineId);
-		const pick = modelOf(models, null);
-		if (!pick) {
-			showToast(copy.newThread.noModels(machine), c.err);
-			return updateDraft({project, worktree});
+		const worktree = !project.scratch && (!draft || draft.project.scratch || draft.worktree);
+		if (draft && !draft.autoModel) {
+			const match = modelsOn(snap, project.machineId)?.find(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id);
+			if (match && (!draft.effort || match.efforts.includes(draft.effort))) return updateDraft({project, worktree, model: match});
 		}
-		showToast(copy.newThread.modelNotThere(draft.model.name, machine, pick.model.name), c.attention, 10_000);
-		updateDraft({project, worktree, model: pick.model, effort: pick.effort});
+		const settings = settingsOrNull();
+		if (!settings) return;
+		if (!draft) return startDraft(project, worktree, lastThread(), settings);
+		const pick = draftModel(project, lastThread(), settings);
+		if (!pick) return;
+		if (!draft.autoModel) showToast(copy.newThread.modelNotThere(draft.model.name, project.machineName, pick.model.name), c.attention, 10_000);
+		updateDraft({project, worktree, ...pick, autoModel: true});
 	};
 	// Esc Esc on an empty new-thread screen: back to the thread you came from.
 	const leaveNew = () => {
@@ -676,6 +695,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const endSettle = () => {
 		flowRun.current++;
+		settleAbort.current?.abort();
 		setSettleFlow(null);
 	};
 	// Sends the settle of a thread the check found finished, or that you said
@@ -720,7 +740,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		const run = ++flowRun.current;
 		setSettleFlow({phase: 'checking', thread: t, since: Date.now()});
-		backend.checkFinished(t.id).then(
+		settleAbort.current = new AbortController();
+		backend.checkFinished(t.id, settleAbort.current.signal).then(
 			verdict => {
 				if (flowRun.current !== run) return;
 				if (verdict.finished) settleNow(t);
@@ -816,10 +837,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const modelMachine = draft ? draft.project.machineId : (current?.machineId ?? null);
 	const machineModels = modelMachine === null ? null : modelsOn(snap, modelMachine);
 	// The model as T3's list has it: the draft's, or the current thread's.
-	const threadModel = current ? (machineModels?.find(m => m.name === current.model && m.provider === current.provider) ?? null) : null;
+	const threadModel = current ? (machineModels?.find(m => m.name === current.model && m.providerInstanceId === current.providerInstanceId) ?? null) : null;
 	// A draft keeps the model it was given, and a restart brings it back as it
 	// was then; T3's list has that model's effort levels as they are now.
-	const activeModel = draft ? (machineModels?.find(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id) ?? draft.model) : threadModel;
+	const draftOffer = draft && machineModels?.find(m => m.providerInstanceId === draft.model.providerInstanceId && m.id === draft.model.id);
+	const activeModel = draft ? (draftOffer ?? draft.model) : threadModel;
 	// The models to choose from, for the model dialog and `/model <name>`.
 	const modelsToPick = (): ModelOffer[] => {
 		if (modelMachine === null) throw new Error('No thread to set the model of');
@@ -829,13 +851,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// What the model and effort dialogs, and /model and /effort typed with a
 	// name, change: the draft, or the thread on screen.
 	const applyModel = (m: ModelChoice, e: string | null) => {
-		if (draft) return updateDraft({model: m, effort: e});
+		if (draft) return updateDraft({model: m, effort: e, autoModel: undefined});
 		if (!current) return;
 		showToast(copy.model.switched(m.name));
 		act(backend.setModel(current.id, m, e));
 	};
 	const applyEffort = (e: string) => {
-		if (draft) return updateDraft({effort: e});
+		if (draft) return updateDraft({effort: e, autoModel: undefined});
 		if (!current || !activeModel) return;
 		showToast(copy.effort.set(e));
 		act(backend.setModel(current.id, activeModel, e));
@@ -1125,14 +1147,25 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const own = copy.slash.commands.find(cmd => cmd.name === name);
 		if (own && !rest) return runSlash({...own, agent: false});
 		if (draft && pseudo) {
-			const d = draft;
+			let d = draft;
+			// A draft can outlive a sign-in or a quota window. Check the latest
+			// snapshot before the first send, without retrying a submitted turn.
+			if (draft.autoModel) {
+				const project = snap.projects.find(p => p.id === draft.project.id && p.machineId === draft.project.machineId) ?? draft.project;
+				if (unavailable(draftOffer, draft.effort, project)) {
+					const settings = settingsOrNull();
+					const pick = settings && draftModel(project, lastThread(), settings);
+					if (!pick) return composer.set(text);
+					d = {...draft, project, ...pick};
+				}
+			}
 			const now = Date.now();
 			// Sent, so it is a draft no longer.
 			typed.current.delete(d.id);
 			setDrafts(ds => ds.filter(x => x.id !== d.id));
 			setOpenDraftId(null);
 			// The message and the spinner show now; T3's thread takes their place when it arrives.
-			setStarting({draftId: d.id, thread: {...pseudo, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
+			setStarting({draftId: d.id, thread: {...pseudo, provider: d.model.provider, providerInstanceId: d.model.providerInstanceId, model: d.model.name, effort: d.effort, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
 			awaiting.current = 'starting';
 			setCurrentId(null);
 			act(
@@ -1964,7 +1997,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				settings={shownSettings}
 				file={SETTINGS_FILE.replace(homedir(), '~')}
 				row={settingsRow}
-				onEdit={which => (which === 'model' && !localModels(snap) ? showToast(copy.newThread.noModelsYet(snap.machines.find(m => m.local)!.name), c.err) : setDialog(which === 'machine' ? 'defaultMachine' : which === 'project' ? 'defaultProject' : 'defaultModel'))}
+				onRow={setSettingsRow}
+				onSave={saveSettings}
+				onEdit={() => {
+					if (settingsRow >= MODEL_ROW && !localModels(snap)) return showToast(copy.newThread.noModelsYet(snap.machines.find(m => m.local)!.name), c.err);
+					setDialog(settingsRow === 0 ? 'defaultMachine' : settingsRow === 1 ? 'defaultProject' : 'defaultModel');
+				}}
 				onClose={close}
 			/>
 		);
@@ -1998,8 +2036,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		);
 	} else if (dialog === 'defaultModel' && shownSettings && localModels(snap)) {
 		const s = shownSettings;
-		const row = SETTINGS_ROWS.indexOf('model');
-		const models = localModels(snap)!;
+		const {list, index, models: entries} = preferenceAt(s, settingsRow);
+		const settle = list === 'settleModels';
+		const dm = entries[index];
+		const choose = (entry: DefaultModel) => {
+			if (entries.some((other, i) => i !== index && samePreference(other, entry))) return showToast(copy.settings.duplicate, c.err);
+			saveSettings({...s, [list]: entries.toSpliced(index, 1, entry)}, settingsRow);
+		};
+		const local = localModels(snap)!;
+		const models = settle ? local.filter(canClassify) : local;
 		const here = snap.machines.find(m => m.local)!.id;
 		overlay = (
 			<ModelDialog
@@ -2008,14 +2053,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				models={models}
 				modelless={modellessOn(snap, here)}
 				usage={snap.usage}
-				currentModel={s.defaultModel.kind === 'last' ? null : (defaultModelOf(s, models)?.name ?? null)}
-				currentEffort={s.defaultModel.kind === 'last' ? null : s.defaultModel.effort}
-				title={copy.settings.model}
-				subtitle={copy.settings.modelSubtitle}
+				currentModel={dm ? defaultModelOf(dm, models) ?? null : null}
+				currentEffort={dm?.kind === 'model' ? dm.effort : null}
+				title={copy.settings.modelRow(list, index)}
+				subtitle={settle ? copy.settings.settleSubtitle : copy.settings.modelSubtitle}
 				footer={copy.settings.modelFooter}
-				last={{label: copy.settings.lastModel, hint: copy.settings.lastModelHint, onPick: () => saveSettings({...s, defaultModel: {kind: 'last'}}, row)}}
-				onPick={(m, e) => saveSettings({...s, defaultModel: {kind: 'model', instanceId: m.providerInstanceId, model: m.id, effort: e}}, row)}
-				onClose={() => (setSettingsRow(row), setDialog('settings'))}
+				last={settle ? null : {current: dm?.kind === 'last', label: copy.settings.lastModel, hint: copy.settings.lastModelHint, onPick: () => choose({kind: 'last'})}}
+				onPick={(m, e) => choose({kind: 'model', instanceId: m.providerInstanceId, model: m.id, effort: e})}
+				onClose={() => setDialog('settings')}
 			/>
 		);
 	} else if (dialog === 'rewind' && current && !draft) {
@@ -2062,7 +2107,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				models={machineModels}
 				modelless={modellessOn(snap, modelMachine!)}
 				usage={snap.usage}
-				currentModel={draft ? draft.model.name : current!.model}
+				currentModel={activeModel}
 				currentEffort={draft ? draft.effort : current!.effort}
 				onPick={(m, e) => {
 					close();

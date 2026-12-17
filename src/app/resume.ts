@@ -23,7 +23,9 @@ const RESUME_NAME = /^([0-9]+)\.json$/;
 export const RESUME_KEPT_MS = 15 * 60_000;
 
 // A thread that exists only in t3tui until its first message creates it in T3.
-export type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string};
+// Only drafts started with defaults follow the priority list when moved.
+// Explicit picks, /clear and drafts from earlier builds keep their choice.
+export type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; autoModel?: true};
 
 export type Resume = {
 	version: 1;
@@ -68,9 +70,9 @@ const firstWrong = (value: unknown, fields: Record<string, Check | Record<string
 	return null;
 };
 
-const PROJECT: Record<keyof Project, Check> = {id: string, machineId: string, machineName: string, name: string, path: string, root: string, repo: nullOr(string), lastUsedAt: number, scratch: boolean};
+const PROJECT: Record<keyof Project, Check> = {id: string, machineId: string, machineName: string, name: string, path: string, root: string, repo: nullOr(string), lastUsedAt: number, scratch: boolean, disabledProviders: v => v === undefined || listOf(string)(v)};
 const MODEL: Record<keyof ModelChoice, Check> = {provider: oneOf('claude', 'codex', 'agy', 'other'), providerInstanceId: string, id: string, name: string, efforts: listOf(string), effortOption: nullOr(string)};
-const DRAFT: Record<keyof Draft, Check | Record<string, Check>> = {id: string, project: PROJECT, model: MODEL, effort: nullOr(string), worktree: boolean, mode: string};
+const DRAFT: Record<keyof Draft, Check | Record<string, Check>> = {id: string, project: PROJECT, model: MODEL, effort: nullOr(string), worktree: boolean, mode: string, autoModel: v => v === undefined || v === true};
 const RESUME: Record<keyof Resume, Check> = {
 	version: v => v === 1,
 	currentId: nullOr(string),

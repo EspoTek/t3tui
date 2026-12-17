@@ -14,7 +14,8 @@ import {dirname, join} from 'node:path';
 //   {
 //     "defaultMachine": "last" | "<environment id>",
 //     "defaultProject": "last" | "none" | "<project id>",
-//     "defaultModel": "last" | {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high" | null}
+//     "defaultModels": [{"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}, "last"],
+//     "settleModels": [{"instanceId": "claudeAgent", "model": "haiku", "effort": null}]
 //   }
 //
 // "last" is the machine you used last, the project you opened last and the
@@ -23,7 +24,8 @@ import {dirname, join} from 'node:path';
 // default model may leave defaultModel out, which is "last" too. "none" is
 // T3's No project. A project is one of the default machine's, so naming a
 // project needs a machine named too. `effort` is null for a model T3 offers
-// no effort levels for.
+// no effort levels for, or to leave effort up to the agent. Settle checks
+// use local agents only, historically Claude Code on its Haiku alias.
 //
 // T3TUI_SETTINGS names a different file (the tests use a scratch one).
 export const SETTINGS_FILE = process.env['T3TUI_SETTINGS'] ?? join(homedir(), '.config', 't3tui', 'settings.json');
@@ -31,10 +33,11 @@ export const SETTINGS_FILE = process.env['T3TUI_SETTINGS'] ?? join(homedir(), '.
 export type DefaultMachine = {kind: 'last'} | {kind: 'machine'; environmentId: string};
 export type DefaultProject = {kind: 'last'} | {kind: 'none'} | {kind: 'project'; projectId: string};
 export type DefaultModel = {kind: 'last'} | {kind: 'model'; instanceId: string; model: string; effort: string | null};
-export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModel: DefaultModel};
+export type ModelList = 'defaultModels' | 'settleModels';
+export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModels: DefaultModel[]; settleModels: DefaultModel[]};
 
 // With no settings file, as before there were settings.
-export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModel: {kind: 'last'}};
+export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: [{kind: 'model', instanceId: 'claudeAgent', model: 'haiku', effort: null}]};
 
 // A settings file t3tui can't use, with what is wrong with it.
 export class SettingsError extends Error {}
@@ -42,16 +45,33 @@ export class SettingsError extends Error {}
 const KEYS = ['defaultMachine', 'defaultProject'];
 const MODEL_KEYS = ['instanceId', 'model', 'effort'];
 
-const parseModel = (v: unknown, file: string): DefaultModel => {
+const parseModel = (v: unknown, file: string, field: string): DefaultModel => {
 	if (v === 'last') return {kind: 'last'};
-	const shape = `defaultModel as "last" or {${MODEL_KEYS.map(k => `"${k}"`).join(', ')}}`;
+	const shape = `${field} as "last" or {${MODEL_KEYS.map(k => `"${k}"`).join(', ')}}`;
 	if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SettingsError(`${file} needs ${shape}`);
 	const o = v as Record<string, unknown>;
 	const keys = Object.keys(o);
 	if (keys.length !== MODEL_KEYS.length || !MODEL_KEYS.every(k => keys.includes(k))) throw new SettingsError(`${file} needs ${shape}`);
-	for (const k of ['instanceId', 'model']) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs defaultModel.${k} as a non-empty string`);
-	if (o['effort'] !== null && (typeof o['effort'] !== 'string' || !o['effort'])) throw new SettingsError(`${file} needs defaultModel.effort as a non-empty string, or null for a model with no effort levels`);
+	for (const k of ['instanceId', 'model']) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs ${field}.${k} as a non-empty string`);
+	if (o['effort'] !== null && (typeof o['effort'] !== 'string' || !o['effort'])) throw new SettingsError(`${file} needs ${field}.effort as a non-empty string, or null for a model with no effort levels`);
 	return {kind: 'model', instanceId: o['instanceId'] as string, model: o['model'] as string, effort: o['effort'] as string | null};
+};
+
+// Older synced files have one defaultModel, or predate model preferences.
+// Normalize them on input. Every save writes the ordered list.
+const parseModels = (o: Record<string, unknown>, file: string, key: ModelList): DefaultModel[] => {
+	if (key === 'defaultModels' && 'defaultModel' in o) {
+		if (key in o) throw new SettingsError(`${file} has both defaultModels and defaultModel`);
+		return [parseModel(o['defaultModel'], file, 'defaultModel')];
+	}
+	if (!(key in o)) return UNSET[key];
+	const entries = o[key];
+	if (!Array.isArray(entries) || !entries.length) throw new SettingsError(`${file} needs ${key} as a non-empty list`);
+	return entries.map((entry, i) => {
+		const field = `${key}[${i}]`;
+		if (key === 'settleModels' && entry === 'last') throw new SettingsError(`${file} needs a specific model for ${field}`);
+		return parseModel(entry, file, field);
+	});
 };
 
 export const parseSettings = (text: string, file: string): Settings => {
@@ -63,7 +83,7 @@ export const parseSettings = (text: string, file: string): Settings => {
 	}
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SettingsError(`${file} should hold a JSON object with ${KEYS.join(' and ')}`);
 	const o = raw as Record<string, unknown>;
-	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel');
+	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel' && k !== 'defaultModels' && k !== 'settleModels');
 	if (unknown.length) throw new SettingsError(`${file} has settings t3tui doesn't know: ${unknown.join(', ')}`);
 	for (const k of KEYS) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs ${k} as a non-empty string`);
 	const machine = o['defaultMachine'] as string;
@@ -71,19 +91,22 @@ export const parseSettings = (text: string, file: string): Settings => {
 	const settings: Settings = {
 		defaultMachine: machine === 'last' ? {kind: 'last'} : {kind: 'machine', environmentId: machine},
 		defaultProject: project === 'last' ? {kind: 'last'} : project === 'none' ? {kind: 'none'} : {kind: 'project', projectId: project},
-		// Left out by a file written before there was a default model.
-		defaultModel: 'defaultModel' in o ? parseModel(o['defaultModel'], file) : {kind: 'last'},
+		defaultModels: parseModels(o, file, 'defaultModels'),
+		settleModels: parseModels(o, file, 'settleModels'),
 	};
 	if (settings.defaultProject.kind === 'project' && settings.defaultMachine.kind === 'last') throw new SettingsError(`${file} names a project in defaultProject, so defaultMachine has to name its machine instead of "last"`);
 	return settings;
 };
+
+const savedModel = (m: DefaultModel) => m.kind === 'last' ? 'last' : {instanceId: m.instanceId, model: m.model, effort: m.effort};
 
 export const settingsText = (s: Settings): string =>
 	JSON.stringify(
 		{
 			defaultMachine: s.defaultMachine.kind === 'last' ? 'last' : s.defaultMachine.environmentId,
 			defaultProject: s.defaultProject.kind === 'project' ? s.defaultProject.projectId : s.defaultProject.kind,
-			defaultModel: s.defaultModel.kind === 'last' ? 'last' : {instanceId: s.defaultModel.instanceId, model: s.defaultModel.model, effort: s.defaultModel.effort},
+			defaultModels: s.defaultModels.map(savedModel),
+			settleModels: s.settleModels.map(savedModel),
 		},
 		null,
 		2,

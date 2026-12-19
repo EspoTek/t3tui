@@ -1,9 +1,12 @@
-// The all-done page in the real Workspace against a fake backend: a message
-// sent to a thread in Needs attention opens it in place of the thread at work,
-// listing the other threads that need you, a new thread and closing the lid
-// (with a warning while threads work on this machine). It covers picking from
-// it, Esc back to the thread, the thread you sent to coming back, a message T3
-// refuses, and a message to a thread that didn't need you, which opens no page.
+// The all-done page in the real Workspace against a fake backend. When the
+// open thread goes from Needs attention to work, however that happens (a
+// message, an approval answered), the page opens in place of the thread at
+// work, listing the threads that need you, closing the lid (with a warning
+// while threads work on this machine) and a new thread, and Shifty's word in
+// dot-matrix lights when nothing needs you. It covers picking from it, Esc
+// back to the thread, the thread coming back, settling from it, and the
+// cases that open no page: a thread that wasn't in Needs attention, and one
+// that goes to work while the new-thread screen is open.
 // Each step waits for what it changed (acted.mts, until.mts), never a sleep.
 //   npx tsx tests/all-done-test.tsx
 import {PassThrough} from 'node:stream';
@@ -11,7 +14,7 @@ import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
-import type {Backend, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
+import type {Approval, Backend, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import {copy} from '../src/ui/copy.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
@@ -22,6 +25,7 @@ process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {DOUBLE_PRESS_MS, KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
+const {ARM_MS} = await import('../src/ui/prompts.tsx');
 
 let failures = 0;
 let lastFrame = '';
@@ -91,9 +95,9 @@ const report = (patch: Partial<Thread> & {id: string}) =>
 		listener();
 	});
 
-// Every message sent, and whether T3 takes the next one.
+// Every message sent, and every approval answered.
 const sent: [string, string][] = [];
-let refuseNext = false;
+const approved: [string, string][] = [];
 const known: Partial<Backend> = {
 	snapshot: () => snap,
 	subscribe: fn => {
@@ -109,10 +113,12 @@ const known: Partial<Backend> = {
 	checkFinished: (_threadId, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')))),
 	send: async (threadId, text) => {
 		sent.push([threadId, text]);
-		if (refuseNext) {
-			refuseNext = false;
-			throw new Error('the server went away');
-		}
+	},
+	// As T3 does: the request goes and the agent carries on.
+	answerApproval: async (request, decision) => {
+		approved.push([request.threadId, decision]);
+		snap = {...snap, details: {...snap.details, [request.threadId]: {...snap.details[request.threadId]!, requests: []}}};
+		await report({id: request.threadId, status: 'working', reason: null});
 	},
 };
 const backend = new Proxy(known, {
@@ -162,7 +168,7 @@ const escape = async () => {
 	await key('', {escape: true});
 };
 const onPage = (s: string) => s.includes(copy.done.heading);
-// The page's list: the rows between what was sent and the keys, which the
+// The page's list: the rows between the line under its heading and the keys, which the
 // thread list and the statusline (both naming threads too) are outside of.
 const listed = (s: string) => {
 	const lines = s.split('\n').map(l => l.slice(l.indexOf('│') + 1).trim());
@@ -182,6 +188,7 @@ const choices = (s: string) => {
 const titles = (s: string) => choices(s).filter(l => !l.endsWith(copy.done.lid) && !l.endsWith(copy.done.newThread));
 // Whether the box saying nothing else needs you is there.
 const box = (s: string) => s.includes(`│ ${copy.done.lidFree}`);
+const lights = (s: string) => s.includes('▄▀▀▀▄ █▀▀▀▄ █▀▀▀▄ █   █ ▀▀█▀▀ █▄  █ █   █');
 const send = async (text: string) => {
 	await type(text);
 	await key('', {return: true});
@@ -189,26 +196,25 @@ const send = async (text: string) => {
 
 await screenWhen(s => s.includes('The updater is fixed.'));
 
-// ---- a message to a thread in Needs attention opens the page --------------------
+// ---- a message to a thread in Needs attention: the page once it is at work ------
 await send('ship it');
 same('the message goes to the thread', sent, [['A', 'ship it']]);
+check('no page while T3 still has it needing you', !onPage(await screen()), lastFrame);
+await report({id: 'A', status: 'working', reason: null, startedAt: Date.now(), updatedAt: Date.now()});
 const first = await screenWhen(onPage);
-check('the page says the thread has the message', first.includes(copy.done.sent('Fix the updater')), first);
+check('once it is at work, the page says so', first.includes(copy.done.working('Fix the updater')), first);
 check('in place of the thread at work', !first.includes('The updater is fixed.'), first);
-same('it lists the other thread that needs you, and not the one sent to or one at work', titles(first), ['❯ Answer the courier']);
+same('it lists the thread that needs you, then closing the lid and a new thread', choices(first), ['❯ Answer the courier', copy.done.lid, copy.done.newThread]);
 check('saying where it is and why it waits', listed(first).includes('● shop · Box · question 5m'), first);
-same('then closing the lid and a new thread, under a heading of their own', choices(first), ['❯ Answer the courier', copy.done.lid, copy.done.newThread]);
-check('the heading is there', listed(first).includes(copy.done.otherwise), first);
-check('with no box, since something else waits', !box(first), first);
-check('Shifty says it in his bubble', first.includes(`│ ${copy.done.shifty} │`), first);
+check('the last two under a heading of their own', listed(first).includes(copy.done.otherwise), first);
+check('no box and no lights, since something still needs you', !box(first) && !lights(first), first);
 check('the lid warns that it would pause the two threads at work on this machine', listed(first).includes(copy.done.lidPauses(2, 'Mac')), first);
 check('the mode line doesn’t offer Esc to interrupt', !first.includes(copy.interrupt), first);
 
-// ---- the thread you sent to goes to work, then needs you again ---------------------
-await report({id: 'A', status: 'working', reason: null, startedAt: Date.now(), updatedAt: Date.now()});
+// ---- the thread needs you again ----------------------------------------------------------
 await report({id: 'A', status: 'attention', reason: 'finished', updatedAt: Date.now()});
 const back = await screenWhen(s => titles(s).length === 2);
-same('once back in Needs attention it is listed again, at the top as in the thread list', titles(back), ['❯ Fix the updater', 'Answer the courier']);
+same('it is listed again, at the top as in the thread list', titles(back), ['❯ Fix the updater', 'Answer the courier']);
 check('and it is announced, though it is the open thread', back.includes(copy.notify.toast('proj', 'Fix the updater', 'finished')), back);
 check('now only the working thread would pause', back.includes(copy.done.lidPauses(1, 'Mac')), back);
 
@@ -219,31 +225,32 @@ await screenWhen(s => choices(s)[2] === `❯ ${copy.done.lid}`);
 await key('', {return: true});
 const lid = await screenWhen(s => choices(s)[2] === `❯ ${copy.done.lid}`);
 check('Enter on closing the lid leaves the page as it is', onPage(lid) && choices(lid)[2] === `❯ ${copy.done.lid}`, lid);
-await key('', {upArrow: true});
 
-// ---- ↓ and Enter open the thread chosen -------------------------------------------------
+// ---- ↑ and Enter open the thread chosen -------------------------------------------------
+await key('', {upArrow: true});
 await screenWhen(s => titles(s)[1] === '❯ Answer the courier');
 await key('', {return: true});
 const opened = await screenWhen(s => s.includes('Which courier?'));
 check('Enter opens the thread chosen', !onPage(opened) && opened.includes('Which courier?'), opened);
 
-// ---- a message T3 refuses: back to the thread, text and all --------------------------
-refuseNext = true;
-await send('use the cheap one');
-const refused = await screenWhen(s => s.includes('the server went away'));
-same('it was sent to the thread on screen', sent.at(-1), ['B', 'use the cheap one']);
-check('a refused message goes back to the thread, not the page', !onPage(refused) && refused.includes('Which courier?'), refused);
-check('with the text back in the input', refused.includes('❯ use the cheap one'), refused);
-
-// ---- sent again: nothing else waits, so the lid is free -------------------------------
+// ---- an approval answered: the page too, now with nothing else waiting -----------------
 await report({id: 'A', status: 'working', reason: null});
-await key('u', {ctrl: true});
-await screenWhen(s => !s.includes('❯ use the cheap one'));
-await send('the cheap one');
-same('the second try is sent', sent.at(-1), ['B', 'the cheap one']);
+const approval: Approval = {kind: 'approval', threadId: 'B', from: null, requestId: 'r1', requestKind: 'command', prompt: 'sudo systemctl restart courier', reason: '', options: (['accept', 'decline'] as const).map(decision => ({decision, label: null, warning: null})), feedback: false, live: true, whyAsked: null};
+await acted(() => {
+	snap = {...snap, threads: snap.threads.map(t => (t.id === 'B' ? {...t, reason: 'approval'} : t)), details: {...snap.details, B: {...snap.details['B']!, requests: [approval]}}};
+	listener();
+});
+await screenWhen(s => s.includes('sudo systemctl restart courier'));
+// A prompt takes keys only once it has had the keyboard for ARM_MS.
+const armed = performance.now() + ARM_MS + 50;
+await until(() => performance.now() > armed);
+await key('', {return: true});
+same('Enter answers the approval', approved, [['B', 'accept']]);
 const free = await screenWhen(onPage);
+check('answering it opens the page as the thread goes to work', free.includes(copy.done.working('Answer the courier')), free);
 same('nothing else is listed, and the new thread is chosen', choices(free), ['❯ ' + copy.done.newThread]);
-check('with nothing else in Needs attention, the box says to close the lid', box(free), free);
+check('the box says to close the lid', box(free), free);
+check('and Shifty’s word is up in lights', lights(free), free);
 check('no heading over the new thread when it is alone', !listed(free).includes(copy.done.otherwise), free);
 check('B is on another machine, so it doesn’t count towards the lid', free.includes(`${copy.done.lidPauses(2, 'Mac')}.`), free);
 
@@ -258,23 +265,27 @@ check('and Esc cancels it, leaving the page', onPage(cancelled) && !cancelled.in
 // ---- Esc goes back to watching it ------------------------------------------------------
 await escape();
 const watching = await screenWhen(s => !onPage(s));
-check('Esc goes back to the thread you sent to', !onPage(watching) && watching.includes('Which courier?'), watching);
+check('Esc goes back to the thread', !onPage(watching) && watching.includes('Which courier?'), watching);
 
 // ---- a thread that didn't need you opens no page ---------------------------------------
-await report({id: 'B', status: 'working', reason: null});
 await send('also check the label');
-same('the message is sent', sent.at(-1), ['B', 'also check the label']);
-const stays = await screenWhen(s => s.includes('also check the label') === false && s.includes('Which courier?'));
-check('a message to a thread at work leaves you watching it', !onPage(stays) && stays.includes('Which courier?'), stays);
+same('a message to it is sent', sent.at(-1), ['B', 'also check the label']);
+await report({id: 'B', updatedAt: Date.now()});
+const stays = await screenWhen(s => s.includes('Which courier?'));
+check('a thread already at work leaves you watching it', !onPage(stays) && stays.includes('Which courier?'), stays);
 
-// ---- Start a new thread ---------------------------------------------------------------
+// ---- Start a new thread, and no page over the new-thread screen ------------------------
 await report({id: 'B', status: 'attention', reason: 'finished'});
-await send('one more');
+await report({id: 'B', status: 'working', reason: null});
 await screenWhen(onPage);
-// A is at work and B was sent to, so the new thread is the only entry.
+// A and B are at work, so the new thread is the only entry.
 await key('', {return: true});
 const fresh = await screenWhen(s => s.includes(copy.newThread.heading));
 check('Enter on Start a new thread opens the new-thread screen', !onPage(fresh) && fresh.includes(copy.newThread.heading), fresh);
+await report({id: 'B', status: 'attention', reason: 'finished'});
+await report({id: 'B', status: 'working', reason: null});
+const still = await screenWhen(s => s.includes(copy.newThread.heading));
+check('a thread going to work doesn’t take the new-thread screen’s place', !onPage(still) && still.includes(copy.newThread.heading), still);
 
 app.unmount();
 console.log(failures ? `${failures} failed` : 'all passed');

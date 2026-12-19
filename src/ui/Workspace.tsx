@@ -34,7 +34,7 @@ import {LoginsDialog, loginWarning} from './Logins.tsx';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
-import {MOD, MODES, modeLook, pad, sectionOf} from './ui.tsx';
+import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
@@ -104,9 +104,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
-	// The all-done page's thread: the one in Needs attention you sent a message
-	// to, and whether it has left Needs attention since (see AllDone.tsx).
-	const [sentOff, setSentOff] = useState<{threadId: string; away: boolean} | null>(null);
+	// The all-done page's thread: the open one, which went from Needs attention
+	// to work (see AllDone.tsx).
+	const [doneFor, setDoneFor] = useState<string | null>(null);
+	// The open thread's section as last seen, to catch it going to work.
+	const lastSection = useRef<{id: string; section: Section} | null>(null);
 	// The last usage report read (⌘U), persisted to disk and refreshed in the
 	// background while connected so pressing ⌘U shows results immediately.
 	const [usageReport, setUsageReport] = useState<KeptUsage | null>(() => loadUsageCache());
@@ -637,13 +639,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 	}, [snap]);
 
-	// The thread you sent to leaving Needs attention, which it does once T3
-	// reports it at work: from then on, its coming back there is news.
+	// The open thread going from Needs attention to work, however it got there
+	// (a message, an approval, an answer, a secret, a plan to implement, or
+	// someone answering it elsewhere), leaves it to work: the all-done page
+	// offers what else needs you instead. Not while something else is on screen
+	// in its place (the new-thread screen, a dialog, settling, its terminal).
+	const section = current ? sectionOf(current) : null;
 	useEffect(() => {
-		if (dialog !== 'done' || !sentOff || sentOff.away) return;
-		const t = snap.threads.find(x => x.id === sentOff.threadId);
-		if (t && sectionOf(t) !== 'attention') setSentOff({...sentOff, away: true});
-	}, [snap, dialog, sentOff]);
+		const before = lastSection.current;
+		lastSection.current = current && section ? {id: current.id, section} : null;
+		if (!current || before?.id !== current.id || before.section !== 'attention' || section !== 'working') return;
+		if (draft || dialog || settleFlow || term.focused) return;
+		setDoneFor(current.id);
+		setDialog('done');
+	}, [current?.id, section]);
 
 	// Opens a stop of the thread list: a New Thread draft or a thread.
 	const select = (id: string) => {
@@ -1153,8 +1162,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	// A message T3 refused goes back where it was typed, so it is never lost.
 	const refused = (key: string, text: string) => (e: Error) => {
-		// Still on the all-done page for this thread: back to it, where the text is.
-		if (placeNow.current === key) setDialog(d => (d === 'done' ? null : d));
 		if (placeNow.current === key && !composer.value) composer.set(text);
 		else if (!typed.current.get(key)) typed.current.set(key, text);
 		throw new Error(copy.composer.refused(e.message));
@@ -1237,14 +1244,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return showToast(copy.connection.starting);
 		}
 		setScroll(null);
-		// A message to a thread that needed you leaves it to work: the all-done
-		// page offers what else needs you instead of the thread at work.
-		const answering = sectionOf(current) === 'attention';
 		act(sendTo(current.id, text));
-		if (answering) {
-			setSentOff({threadId: current.id, away: false});
-			setDialog('done');
-		}
 	};
 	// A message goes with the images whose labels are in it. If T3 refuses it,
 	// the text goes back, and its labels still have their images.
@@ -1551,14 +1551,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const localMachine = snap.machines.find(m => m.local)!;
 	const termKind = term.client ? 'client' : term.command && term.command === current?.id ? 'command' : 'shell';
 	const searching = dialog === 'search';
-	const allDone = dialog === 'done' && current && sentOff?.threadId === current.id ? sentOff : null;
+	const allDone = dialog === 'done' && current && doneFor === current.id;
 	// The page is about the open thread: once another is open (a fork, say) or
 	// none is, it goes.
 	useEffect(() => {
 		if (dialog === 'done' && !allDone) setDialog(null);
 	}, [dialog, allDone]);
 	// The search screen and the all-done page take the whole pane.
-	const wholePane = searching || !!allDone;
+	const wholePane = searching || allDone;
 	const termH = term.open && current && !draft && !wholePane ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
 	const attentionCount = snap.threads.filter(t => sectionOf(t) === 'attention').length;
@@ -2349,9 +2349,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					height={colH - asking}
 					threads={snap.threads}
 					machines={snap.machines}
-					sentTo={current}
-					away={allDone.away}
-					notice={notice.text ? notice : null}
+					thread={current}
+						notice={notice.text ? notice : null}
 					onPick={select}
 					onNew={() => {
 						close();

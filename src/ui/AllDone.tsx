@@ -7,29 +7,28 @@ import {ago} from './backend.tsx';
 import {POPUP, useKeys} from './keys.tsx';
 import {navOrder} from './Sidebar.tsx';
 import {EntryList, moveSel, type Entry} from './dialogs.tsx';
-import {Tapir, tapirHeight} from './Tapir.tsx';
+import {Tapir, tapirHeight, tapirWidth} from './Tapir.tsx';
+import {DotBanner, bannerRows, bannerWidth} from './DotBanner.tsx';
 import {glyphFor, sectionOf} from './ui.tsx';
 
-// The page you land on after sending a message to a thread in Needs
-// attention, so that you leave it to work instead of watching it. It offers
-// the other threads in Needs attention, a new thread, or closing the lid, and
-// Esc goes back to the thread you sent to.
-//
-// The thread you sent to is left out of the list until it has left Needs
-// attention (`away`): T3 takes a moment to report it working, and until then
-// it still shows as needing you. Once it has been away, its coming back means
-// it needs you again, so it is listed like any other.
+// The page you land on when the open thread goes from Needs attention to
+// work, so that you leave it to work instead of watching it. It offers the
+// threads in Needs attention, closing the lid and a new thread, and Esc goes
+// back to the thread. That thread is listed too once it needs you again.
 export const DONE_MAX_WIDTH = 100;
 // Shifty sits at the top only when the window has room for him and a few rows of the list.
 const TAPIR_MIN_HEIGHT = tapirHeight + 24;
+// The word in lights beside him: the gap between them, and how far down it
+// starts, which puts it level with his head (he is nine rows tall, it four).
+const BANNER_GAP = 4;
+const BANNER_TOP = 2;
 
 export const AllDone = ({
 	width,
 	height,
 	threads,
 	machines,
-	sentTo,
-	away,
+	thread,
 	notice,
 	onPick,
 	onNew,
@@ -40,8 +39,8 @@ export const AllDone = ({
 	height: number;
 	threads: Thread[];
 	machines: Machine[];
-	sentTo: Thread;
-	away: boolean;
+	// The thread that went to work.
+	thread: Thread;
 	// What t3tui has to say meanwhile (a thread that needs you, a failure), as
 	// the line above the input says it elsewhere.
 	notice: {text: string; color?: string} | null;
@@ -52,14 +51,13 @@ export const AllDone = ({
 	onOther: (input: string, key: Key) => void;
 }) => {
 	const now = Date.now();
-	const waiting = navOrder(threads).filter(t => sectionOf(t) === 'attention' && (t.id !== sentTo.id || away));
+	const waiting = navOrder(threads).filter(t => sectionOf(t) === 'attention');
 
 	// Closing the lid sleeps the machine t3tui runs on, so it pauses that
-	// machine's agents. The thread you sent to counts as working there from the
-	// moment you sent, before T3 reports it.
+	// machine's agents.
 	const here = machines.find(m => m.local);
 	if (!here) throw new Error('No machine marked local among T3’s machines');
-	const pausing = threads.filter(t => t.machineId === here.id && (t.status === 'working' || (t.id === sentTo.id && !away))).length;
+	const pausing = threads.filter(t => t.machineId === here.id && t.status === 'working').length;
 
 	// The next things to do: the threads that need you, closing the lid (while
 	// any do; with none, it is the box above the list instead) and a new thread.
@@ -109,23 +107,39 @@ export const AllDone = ({
 	const tapir = height >= TAPIR_MIN_HEIGHT;
 	// With nothing else waiting: the box saying so, its border, and a blank row under it.
 	const lidBox = waiting.length ? 0 : 2 + (pausing ? 2 : 1) + 1;
-	// Above the list: a blank row, Shifty, the heading and what was sent, a
-	// blank row and the lid's box. Below it: the notice, a blank row and the keys.
-	const rows = Math.max(3, height - 1 - (tapir ? tapirHeight + 1 : 0) - 3 - lidBox - 1 - 2);
+	// With nothing else waiting, Shifty's word in lights: beside him, level
+	// with his head, where both fit across, or else on rows of its own.
+	const word = copy.done.shifty;
+	const lights = !waiting.length && W >= bannerWidth(word);
+	const beside = lights && tapir && W >= bannerWidth(word) + BANNER_GAP + tapirWidth;
+	const ownRows = lights && !beside ? bannerRows + 1 : 0;
+	// Above the list: a blank row, Shifty, the word on its own rows, the heading
+	// and what was sent, a blank row and the lid's box. Below it: the notice, a
+	// blank row and the keys.
+	const rows = Math.max(3, height - 1 - (tapir ? tapirHeight + 1 : 0) - ownRows - 3 - lidBox - 1 - 2);
 	return (
 		<Box width={width} height={height} flexDirection="column" alignItems="center" flexShrink={0} overflow="hidden">
 			<Box width={W} flexDirection="column" flexGrow={1} overflow="hidden" marginTop={1}>
 				{tapir ? (
 					<Box flexDirection="row" marginBottom={1} alignSelf="center">
-						<Bubble text={copy.done.shifty} />
+						{beside ? (
+							<Box marginTop={BANNER_TOP} marginRight={BANNER_GAP}>
+								<DotBanner word={word} />
+							</Box>
+						) : null}
 						<Tapir />
+					</Box>
+				) : null}
+				{lights && !beside ? (
+					<Box marginBottom={1} alignSelf="center">
+						<DotBanner word={word} />
 					</Box>
 				) : null}
 				<Text color={c.accent} bold>
 					{copy.done.heading}
 				</Text>
 				<Text color={c.muted} wrap="truncate-end">
-					{copy.done.sent(sentTo.title)}
+					{copy.done.working(thread.title)}
 				</Text>
 				<Text> </Text>
 				{waiting.length ? null : (
@@ -152,25 +166,6 @@ export const AllDone = ({
 					{copy.done.footer}
 				</Text>
 			</Box>
-		</Box>
-	);
-};
-
-// Shifty's speech bubble, on his left (he faces left), level with his head,
-// with its tail running down towards his snout.
-export const Bubble = ({text}: {text: string}) => {
-	const inner = ` ${text} `;
-	const rule = '─'.repeat(inner.length);
-	return (
-		<Box flexDirection="column" marginTop={1} flexShrink={0}>
-			<Text color={c.text}>{`╭${rule}╮ `}</Text>
-			<Text>
-				{'│'}
-				<Text bold>{inner}</Text>
-				{'│ '}
-			</Text>
-			<Text>{`╰${rule.slice(0, -1)}┬╯ `}</Text>
-			<Text>{`${' '.repeat(inner.length)}╰─`}</Text>
 		</Box>
 	);
 };

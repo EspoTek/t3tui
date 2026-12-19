@@ -272,9 +272,9 @@ export const copy = {
 	// place of the thread at work (see AllDone.tsx).
 	done: {
 		heading: 'All done here',
-		// What Shifty says in his speech bubble.
+		// What Shifty says in lights beside him when nothing needs you.
 		shifty: 'Orphiny',
-		sent: (title: string) => `“${title}” has your message and carries on without you.`,
+		working: (title: string) => `“${title}” is back at work and carries on without you.`,
 		// The heading over closing the lid and a new thread, under the threads.
 		otherwise: 'Otherwise',
 		newThread: 'Start a new thread',
@@ -287,7 +287,7 @@ export const copy = {
 		// The machine t3tui runs on goes to sleep with its lid shut, even with
 		// T3's "keep awake while agents work" on, which would pause its agents.
 		lidPauses: (n: number, machine: string) => `${machine} sleeps when its lid is shut, which would pause the ${plural(n, 'thread')} working on it`,
-		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to watch the thread you sent to`,
+		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to watch it work`,
 	},
 	// ${M}+shift+f: finding text in the conversation on screen, in place of the input.
 	find: {

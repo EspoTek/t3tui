@@ -1,4 +1,4 @@
-import {createContext, useContext, useEffect, useRef, useState} from 'react';
+import {createContext, useContext, useEffect, useLayoutEffect, useRef, useState} from 'react';
 import type {Key, KittyKeyboardOptions} from 'ink';
 import {DOCK} from '../app/launch.ts';
 
@@ -141,7 +141,11 @@ export const useKeys = (handler: Handler, priority = 0, active = true, ctrlC = f
 	const pasteRef = useRef(onPaste);
 	pasteRef.current = onPaste;
 	const pastes = onPaste !== undefined;
-	useEffect(() => {
+	// A layout effect, so a handler is on the bus (and the one it replaces
+	// gone) before Ink draws what it belongs to: a plain effect can run after
+	// the frame is drawn, and on a busy machine a key pressed in between went
+	// to a dialog that had just closed and was lost.
+	useLayoutEffect(() => {
 		if (!active) return;
 		return bus.register((i, k) => ref.current(i, k), priority, ctrlC, pastes ? text => pasteRef.current?.(text) : null);
 	}, [bus, active, priority, ctrlC, pastes]);

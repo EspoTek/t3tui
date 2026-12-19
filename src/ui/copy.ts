@@ -272,14 +272,21 @@ export const copy = {
 	// place of the thread at work (see AllDone.tsx).
 	done: {
 		heading: 'All done here',
+		// What Shifty says in his speech bubble.
+		shifty: 'Orphiny',
 		sent: (title: string) => `“${title}” has your message and carries on without you.`,
+		// The heading over closing the lid and a new thread, under the threads.
+		otherwise: 'Otherwise',
 		newThread: 'Start a new thread',
 		newThreadKey: `${M}+n`,
+		// With nothing else in Needs attention, in a box above the list.
 		lidFree: 'Nothing else needs you, so this is a good time to close the lid.',
-		lidLater: 'Or close the lid and come back to these later.',
+		// With threads waiting, closing the lid is one of the choices in the list.
+		lid: 'Close the lid and come back to these later',
+		lidSafe: (machine: string) => `Nothing is working on ${machine}, so nothing pauses while it sleeps`,
 		// The machine t3tui runs on goes to sleep with its lid shut, even with
 		// T3's "keep awake while agents work" on, which would pause its agents.
-		lidPauses: (n: number, machine: string) => `${machine} sleeps when its lid is shut, which would pause the ${plural(n, 'thread')} working on it.`,
+		lidPauses: (n: number, machine: string) => `${machine} sleeps when its lid is shut, which would pause the ${plural(n, 'thread')} working on it`,
 		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to watch the thread you sent to`,
 	},
 	// ${M}+shift+f: finding text in the conversation on screen, in place of the input.

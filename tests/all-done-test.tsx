@@ -162,16 +162,26 @@ const escape = async () => {
 	await key('', {escape: true});
 };
 const onPage = (s: string) => s.includes(copy.done.heading);
-// The page's list: the rows between what was sent and the lid, which the
+// The page's list: the rows between what was sent and the keys, which the
 // thread list and the statusline (both naming threads too) are outside of.
 const listed = (s: string) => {
 	const lines = s.split('\n').map(l => l.slice(l.indexOf('│') + 1).trim());
 	const from = lines.findIndex(l => l.startsWith('“'));
-	const to = lines.findIndex(l => l === copy.done.lidLater || l === copy.done.lidFree);
+	const to = lines.findIndex(l => l.startsWith('↑↓'));
 	return from === -1 || to === -1 ? [] : lines.slice(from + 1, to).filter(Boolean);
 };
-// The titles listed, the chosen one marked with ❯.
-const titles = (s: string) => listed(s).filter(l => !l.startsWith('●') && l !== copy.done.newThread && l !== copy.sections.attention && !l.startsWith('opt+') && !l.startsWith('cmd+'));
+// The choices listed, the chosen one marked with ❯: the label rows, which
+// the detail rows are indented further than (the headings, as far as the
+// labels, are left out by name).
+const choices = (s: string) => {
+	const lines = s.split('\n').map(l => l.slice(l.indexOf('│') + 1));
+	const from = lines.findIndex(l => l.trim().startsWith('“'));
+	const to = lines.findIndex(l => l.trim().startsWith('↑↓'));
+	return from === -1 || to === -1 ? [] : lines.slice(from + 1, to).filter(l => /^  (❯ | {2})\S/.test(l)).map(l => l.trim()).filter(l => l !== copy.sections.attention && l !== copy.done.otherwise);
+};
+const titles = (s: string) => choices(s).filter(l => !l.endsWith(copy.done.lid) && !l.endsWith(copy.done.newThread));
+// Whether the box saying nothing else needs you is there.
+const box = (s: string) => s.includes(`│ ${copy.done.lidFree}`);
 const send = async (text: string) => {
 	await type(text);
 	await key('', {return: true});
@@ -187,9 +197,11 @@ check('the page says the thread has the message', first.includes(copy.done.sent(
 check('in place of the thread at work', !first.includes('The updater is fixed.'), first);
 same('it lists the other thread that needs you, and not the one sent to or one at work', titles(first), ['❯ Answer the courier']);
 check('saying where it is and why it waits', listed(first).includes('● shop · Box · question 5m'), first);
-check('then a new thread', listed(first).at(-2) === copy.done.newThread, first);
-check('with the lid as a later thing, since something else waits', first.includes(copy.done.lidLater), first);
-check('warning that the lid would pause the two threads at work on this machine', first.includes(copy.done.lidPauses(2, 'Mac')), first);
+same('then closing the lid and a new thread, under a heading of their own', choices(first), ['❯ Answer the courier', copy.done.lid, copy.done.newThread]);
+check('the heading is there', listed(first).includes(copy.done.otherwise), first);
+check('with no box, since something else waits', !box(first), first);
+check('Shifty says it in his bubble', first.includes(`│ ${copy.done.shifty} │`), first);
+check('the lid warns that it would pause the two threads at work on this machine', listed(first).includes(copy.done.lidPauses(2, 'Mac')), first);
 check('the mode line doesn’t offer Esc to interrupt', !first.includes(copy.interrupt), first);
 
 // ---- the thread you sent to goes to work, then needs you again ---------------------
@@ -200,8 +212,16 @@ same('once back in Needs attention it is listed again, at the top as in the thre
 check('and it is announced, though it is the open thread', back.includes(copy.notify.toast('proj', 'Fix the updater', 'finished')), back);
 check('now only the working thread would pause', back.includes(copy.done.lidPauses(1, 'Mac')), back);
 
-// ---- ↓ and Enter open the thread chosen -------------------------------------------------
+// ---- choosing the lid does nothing but stay -----------------------------------------
 await key('', {downArrow: true});
+await key('', {downArrow: true});
+await screenWhen(s => choices(s)[2] === `❯ ${copy.done.lid}`);
+await key('', {return: true});
+const lid = await screenWhen(s => choices(s)[2] === `❯ ${copy.done.lid}`);
+check('Enter on closing the lid leaves the page as it is', onPage(lid) && choices(lid)[2] === `❯ ${copy.done.lid}`, lid);
+await key('', {upArrow: true});
+
+// ---- ↓ and Enter open the thread chosen -------------------------------------------------
 await screenWhen(s => titles(s)[1] === '❯ Answer the courier');
 await key('', {return: true});
 const opened = await screenWhen(s => s.includes('Which courier?'));
@@ -222,9 +242,10 @@ await screenWhen(s => !s.includes('❯ use the cheap one'));
 await send('the cheap one');
 same('the second try is sent', sent.at(-1), ['B', 'the cheap one']);
 const free = await screenWhen(onPage);
-same('nothing else is listed, and the new thread is chosen', titles(free), ['❯ ' + copy.done.newThread]);
-check('with nothing else in Needs attention, the lid is free', free.includes(copy.done.lidFree), free);
-check('B is on another machine, so it doesn’t count towards the lid', free.includes(copy.done.lidPauses(2, 'Mac')), free);
+same('nothing else is listed, and the new thread is chosen', choices(free), ['❯ ' + copy.done.newThread]);
+check('with nothing else in Needs attention, the box says to close the lid', box(free), free);
+check('no heading over the new thread when it is alone', !listed(free).includes(copy.done.otherwise), free);
+check('B is on another machine, so it doesn’t count towards the lid', free.includes(`${copy.done.lidPauses(2, 'Mac')}.`), free);
 
 // ---- settling from the page shows its panel under the page ---------------------------
 await key('s', {meta: true});

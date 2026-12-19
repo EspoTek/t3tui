@@ -1,25 +1,27 @@
 // The T3 data source: one WebSocket connection per T3 server, mapped into the
 // view model the UI draws. Every write is a T3 orchestration command.
 //
-// This machine's server is always connected; each linked machine gets its own
-// connection once `t3tui link` has given t3tui a token there.
+// This machine's server is always connected, and so is each machine it is
+// linked to, with a login t3tui gets there over ssh when it has none or the
+// one saved is refused.
 //
 // The screen never waits for T3 to answer. A change T3 sends about the open
 // thread is applied as it arrives, and what you do yourself (send, shelve,
 // switch mode, rename) shows at once and is confirmed or undone when T3 replies.
 
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {join, posix, relative} from 'node:path';
+import {chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
+import {homedir, hostname} from 'node:os';
+import {dirname, join, posix, relative} from 'node:path';
+import {promisify} from 'node:util';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {readSettings} from '../app/settings.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
 import {newSessionId, PACK, readRecords, readSession, RECORDS_READ, RECORDS_WRITE, runScript, SESSION_READ, SESSION_WRITE, TIPS, UNPACK, type Agent, type Shell} from './move.ts';
-import {sshHostOf} from './ssh.ts';
+import {SSH_OPTIONS, sshHostOf} from './ssh.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
@@ -59,6 +61,7 @@ import type {
 	Usage,
 } from '../ui/model.ts';
 
+const execFileAsync = promisify(execFile);
 const SHELVED_TAG = 'shelved';
 // Whether a thread is in Kicked: it carries T3's tag for it and isn't
 // settled. A settled thread is in Settled however it was settled (here, in
@@ -1203,12 +1206,35 @@ export const localConnection = (token: string): RpcConnection => {
 	);
 };
 
-// Tokens for the other machines, minted there by `t3tui link` and kept in a
+// Tokens for the other machines, minted there (by `t3tui link`, or by t3tui
+// itself when a machine has none or refuses the one saved) and kept in a
 // file only you can read: {environmentId: {label, url, token}}.
 // T3TUI_TOKENS names a different file (the tests use a scratch one).
 export const TOKENS_FILE = process.env['T3TUI_TOKENS'] ?? join(homedir(), '.config', 't3tui', 'tokens.json');
 export type SavedToken = {label: string; url: string; token: string};
 export const readTokens = (): Record<string, SavedToken> => (existsSync(TOKENS_FILE) ? (JSON.parse(readFileSync(TOKENS_FILE, 'utf8')) as Record<string, SavedToken>) : {});
+// Saves one machine's token, keeping the others as the file has them now.
+export const saveToken = (environmentId: string, saved: SavedToken) => {
+	const tokens = readTokens();
+	tokens[environmentId] = saved;
+	mkdirSync(dirname(TOKENS_FILE), {recursive: true});
+	writeFileSync(TOKENS_FILE, JSON.stringify(tokens, null, '\t') + '\n', {mode: 0o600});
+	chmodSync(TOKENS_FILE, 0o600);
+};
+
+// A new login for t3tui on the machine T3 links at `url`, minted by that
+// machine's own t3 over ssh. Never printed.
+export const mintPeerToken = async (url: string): Promise<string> => {
+	const sshHost = sshHostOf(url);
+	const label = `t3tui on ${hostname().replace(/\.local$/, '')}`;
+	try {
+		const {stdout} = await execFileAsync('ssh', [...SSH_OPTIONS, sshHost, `PATH="$HOME/.local/bin:$PATH" t3 auth session issue --token-only --ttl 30d --label "${label}"`], {encoding: 'utf8'});
+		return stdout.trim();
+	} catch (error) {
+		const e = error as {stderr?: string; message: string};
+		throw new Error(`couldn't get a login over ssh ${sshHost}: ${(e.stderr || e.message).trim().split('\n')[0]}`);
+	}
+};
 
 // What t3tui tells each server about you using it (activity.ts): the same
 // 45-second lease, renewed every 25 seconds, that T3's own app keeps. The id
@@ -1318,15 +1344,24 @@ export const createT3Backend = (): Backend => {
 	};
 
 	// One live connection per machine: its threads and projects stream in,
-	// and its config (providers, usage) is refreshed every minute.
-	const attach = (env: Env, base: () => string, token: string) => {
+	// and its config (providers, usage) is refreshed every minute. `login` is
+	// asked for a login on every connect, with null, and asked again with the
+	// one the machine refused (it ran out, or was revoked) for a new one.
+	const attach = (env: Env, base: () => string, login: (refused: string | null) => Promise<string>) => {
 		const conn = new RpcConnection(
 			env.label,
 			async () => {
 				const origin = base();
-				const res = await fetch(`${origin}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${token}`}});
-				if (res.status === 401) throw new Error(`${env.label} rejected t3tui's token (expired or revoked); run \`t3tui link\``);
+				const ticketFor = (bearer: string) => fetch(`${origin}/api/auth/websocket-ticket/rpc`, {method: 'POST', headers: {authorization: `Bearer ${bearer}`}});
+				let bearer = await login(null);
+				let res = await ticketFor(bearer);
+				if (res.status === 401) {
+					bearer = await login(bearer);
+					res = await ticketFor(bearer);
+				}
+				if (res.status === 401) throw new Error(`${env.label} refused a login t3tui had just been given there`);
 				if (!res.ok) throw new Error(`${env.label} refused a connection ticket (HTTP ${res.status})`);
+				env.token = bearer;
 				const {ticket} = (await res.json()) as {ticket: string};
 				return `${origin.replace(/^http/, 'ws')}/ws?orchestrationProtocol=2&clientSurface=cli&wsTicket=${encodeURIComponent(ticket)}`;
 			},
@@ -1345,7 +1380,6 @@ export const createT3Backend = (): Backend => {
 		);
 		env.conn = conn;
 		env.origin = base;
-		env.token = token;
 		// T3 checks its agents again (sign-in, models, usage limits) only while
 		// a client says someone is looking at it; without this, the usage that
 		// getConfig hands back stays at whatever it was when T3's own window
@@ -1415,11 +1449,15 @@ export const createT3Backend = (): Backend => {
 	const origin = runtimeOrigin();
 	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
-	attach(local, runtimeOrigin, localToken(runningVersion()));
+	// This machine's login lasts a day and t3tui runs for longer, so a new
+	// one is minted for each connect.
+	attach(local, runtimeOrigin, async () => localToken(runningVersion()));
 	const conn = local.conn!;
 
-	// Who this machine is, and the other machines it's linked to. A linked
-	// machine with a t3tui token (from `t3tui link`) gets its own connection.
+	// Who this machine is, and the other machines it's linked to. Each linked
+	// machine gets its own connection, with the login saved for it; when there
+	// is none, or the machine refuses it, t3tui gets a new one there over ssh,
+	// as `t3tui link` does, and saves that.
 	// Until T3 has listed the links, `envs` holds this machine alone.
 	let linksListed = false;
 	void (async () => {
@@ -1437,7 +1475,7 @@ export const createT3Backend = (): Backend => {
 				conn: null,
 				origin: null,
 				token: null,
-				state: {state: 'error', detail: 'not connected: run `t3tui link` to give t3tui a token there'},
+				state: {state: 'connecting', detail: null},
 				projects: new Map(),
 				threads: new Map(),
 				config: null,
@@ -1446,9 +1484,18 @@ export const createT3Backend = (): Backend => {
 				listed: false,
 			};
 			envs.set(env.id, env);
-			const saved = tokens[l.environmentId];
 			const url = l.urls[0];
-			if (saved && url) attach(env, () => url, saved.token);
+			if (!url) {
+				env.state = {state: 'error', detail: 'not connected: T3 has no address for it'};
+				continue;
+			}
+			let saved = tokens[l.environmentId]?.token ?? null;
+			attach(env, () => url, async refused => {
+				if (saved !== null && saved !== refused) return saved;
+				saved = await mintPeerToken(url);
+				saveToken(l.environmentId, {label: l.label, url, token: saved});
+				return saved;
+			});
 		}
 		linksListed = true;
 		changed();

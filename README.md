@@ -2,7 +2,7 @@
 
 > **Unofficial project.** t3tui is not affiliated with, endorsed by or maintained by T3 Tools, Inc. "T3 Code" is their trademark, and t3tui uses none of their logos or branding. It is a separate client that talks to T3 Code servers.
 
-t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code servers, designed to look and behave like Claude Code. It connects to the T3 Code server on this Mac over its WebSocket API, and to your other machines once `t3tui link` has given it a login on each.
+t3tui is a keyboard-driven terminal client built with Ink and React for T3 Code servers, designed to look and behave like Claude Code. It connects to the T3 Code server on this Mac over its WebSocket API, and to the other machines it is linked to, with a login it gets on each over `ssh`.
 
 ## Requirements
 
@@ -65,11 +65,11 @@ That makes `~/Applications/t3tui dev.app`, which runs the checkout's source dire
 
 ## Connecting other machines
 
-Run `t3tui link` to mint a 30-day login on each linked machine over `ssh` using that machine's own `t3` CLI. Tokens are saved in `~/.config/t3tui/tokens.json`, readable only by your user account. Run it again after linking a new machine in T3: machines whose login still works are left as they are. To revoke a login, run `t3 auth session list` and `t3 auth session revoke <id>` on that machine.
+t3tui connects to every machine this machine’s T3 is linked to. When it has no login for one, or the machine refuses the one it has (it ran out, or was revoked), t3tui mints a new 30-day login there over `ssh` with that machine’s own `t3` CLI, saves it and connects. Tokens are saved in `~/.config/t3tui/tokens.json`, readable only by your user account. `t3tui link` does the same for every linked machine at once and says how each went; machines whose login still works are left as they are. To revoke a login, run `t3 auth session list` and `t3 auth session revoke <id>` on that machine; t3tui mints another the next time it connects there, so to keep t3tui off a machine, unlink it in T3.
 
 ### Moving a thread to another machine
 
-`/move` moves the open thread to another machine t3tui is connected to, so that it arrives as it was: the agent there has its whole session and remembers everything it did here, tool calls and their results included, and T3 there shows everything T3 here showed, each command, file read and thinking step, from every agent the thread has had, and the threads of its subagents. (T3's own move, and T3's import of an agent's session, give a thread of the conversation's text alone, and T3's own move gives the agent only that text.) It works for threads whose agent is Claude Code or Codex, and needs `ssh` to both machines, which `t3tui link` already uses, and the same version of T3 on both. A Neon (agy) thread can't be moved yet, since t3tui doesn't carry agy's sessions.
+`/move` moves the open thread to another machine t3tui is connected to, so that it arrives as it was: the agent there has its whole session and remembers everything it did here, tool calls and their results included, and T3 there shows everything T3 here showed, each command, file read and thinking step, from every agent the thread has had, and the threads of its subagents. (T3's own move, and T3's import of an agent's session, give a thread of the conversation's text alone, and T3's own move gives the agent only that text.) It works for threads whose agent is Claude Code or Codex, and needs `ssh` to both machines, which t3tui already uses to log in to them, and the same version of T3 on both. A Neon (agy) thread can't be moved yet, since t3tui doesn't carry agy's sessions.
 
 The picker lists every other machine with the project the thread would join there, found by the repository's git remote as T3 finds projects. When several projects there have it, Enter on that machine lets you choose one. When none does, t3tui makes the folder of the same name in that machine's `~/git` a T3 project, once T3 has confirmed it holds the same repository, and if there is no such folder it clones the repository into `~/git` there with that machine's `gh` login, as **Import from GitHub…** does.
 
@@ -332,10 +332,6 @@ npx tsx scripts/shoot.ts --cols 120 --rows 36 --out shots/run \
 ```
 
 Screenshots use Terminal.app's dark Homebrew colours by default; pass `--profile basic` for black text on white. A `click:<col>,<row>` step presses the left mouse button on a cell; set `T3TUI_OPEN` to a script of your own so that clicking a link in a test run doesn't open anything on your desktop. A `drag:<col>,<row>-<col>,<row>` step drags between two cells; set `T3TUI_COPY` to a script that reads its standard input so that a test run leaves your clipboard alone. `T3TUI_HISTORY`, `T3TUI_FETCHED`, `T3TUI_TOKENS` and `T3TUI_SETTINGS` move the input history, the folder for fetched copies, the file of tokens for other machines and the settings file somewhere else, so a test run doesn't touch your own. For earlier UI exploration and design notes, see [docs/mockup-review.md](docs/mockup-review.md).
-
-## Not done yet
-
-- Other machines must be set up with `t3tui link` before t3tui can connect to them.
 
 ## Licence
 

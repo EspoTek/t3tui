@@ -67,7 +67,7 @@ const TARGETS: MoveTarget[] = [
 	{name: 'MacBook Pro', kind: 'clone', machineId: 'env-pro', repository: 'EspoTek/56_controller_tester'},
 	{name: 'Mac mini 2', kind: 'add', machineId: 'env-mini2', repository: 'EspoTek/56_controller_tester', repo: {machineId: 'env-mini2', name: '56_controller_tester', path: '~/git/56_controller_tester', root: '/Users/me/git/56_controller_tester'}},
 	{name: 'Mac Studio', kind: 'pick', machineId: 'env-studio', choices: [{projectId: 'p-s1', projectName: 'tester'}, {projectId: 'p-s2', projectName: 'tester-old'}]},
-	{name: 'omarchy', kind: 'blocked', why: 't3tui isn’t connected to omarchy (run t3tui link)'},
+	{name: 'omarchy', kind: 'blocked', why: 't3tui isn’t connected to omarchy'},
 ];
 
 // A backend whose answers the test gives when it chooses: where the thread can

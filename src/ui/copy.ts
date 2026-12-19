@@ -711,7 +711,7 @@ export const copy = {
 		pickSubtitle: 'Each of these projects has the thread’s repository.',
 		pickFooter: '↑↓ to choose · Enter to move it there · Esc to go back',
 		// Why a machine can't be chosen.
-		notConnected: (machine: string) => `t3tui isn’t connected to ${machine} (run t3tui link)`,
+		notConnected: (machine: string) => `t3tui isn’t connected to ${machine}`,
 		noProject: (repo: string) => `no project there has ${repo}, and t3tui clones only from GitHub`,
 		// Why the thread can't be moved at all.
 		subagent: 'A subagent’s thread can’t be moved on its own; it goes with the thread that started it when that thread is moved',

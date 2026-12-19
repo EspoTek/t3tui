@@ -14,7 +14,7 @@ import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
-import type {Approval, Backend, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
+import type {Approval, Backend, FinishedCheck, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import {copy} from '../src/ui/copy.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
@@ -91,15 +91,16 @@ let snap: Snapshot = {
 	outputs: new Map(),
 	repos: {mac: {state: 'done', repos: []}, box: {state: 'done', repos: []}},
 };
-const report = (patch: Partial<Thread> & {id: string}) =>
-	acted(() => {
-		snap = {...snap, threads: snap.threads.map(t => (t.id === patch.id ? {...t, ...patch} : t))};
-		listener();
-	});
+const change = (patch: Partial<Thread> & {id: string}) => {
+	snap = {...snap, threads: snap.threads.map(t => (t.id === patch.id ? {...t, ...patch} : t))};
+	listener();
+};
+const report = (patch: Partial<Thread> & {id: string}) => acted(() => change(patch));
 
 // Every message sent, and every approval answered.
 const sent: [string, string][] = [];
 const approved: [string, string][] = [];
+let verdict: FinishedCheck | null = null;
 const known: Partial<Backend> = {
 	snapshot: () => snap,
 	subscribe: fn => {
@@ -111,8 +112,13 @@ const known: Partial<Backend> = {
 	findRepos: () => {},
 	agentCommands: () => [],
 	refreshModelCatalog: async () => {},
-	// Settling's check, which answers only once it is cancelled.
-	checkFinished: (_threadId, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')))),
+	// Settling's check: the verdict once one is given, and until then an
+	// answer only once it is cancelled.
+	checkFinished: (_threadId, signal) => (verdict ? Promise.resolve(verdict) : new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled'))))),
+	// As T3 does: a kicked thread is tagged, and a settled one is settled. These
+	// are called inside a key's act, so they change the snapshot directly.
+	setShelved: async (threadId, shelved) => change({id: threadId, shelved}),
+	settle: async threadId => change({id: threadId, status: 'settled', reason: null}),
 	send: async (threadId, text) => {
 		sent.push([threadId, text]);
 	},
@@ -120,7 +126,7 @@ const known: Partial<Backend> = {
 	answerApproval: async (request, decision) => {
 		approved.push([request.threadId, decision]);
 		snap = {...snap, details: {...snap.details, [request.threadId]: {...snap.details[request.threadId]!, requests: []}}};
-		await report({id: request.threadId, status: 'working', reason: null});
+		change({id: request.threadId, status: 'working', reason: null});
 	},
 };
 const backend = new Proxy(known, {
@@ -214,7 +220,7 @@ same('the message goes to the thread', sent, [['A', 'ship it']]);
 check('no page while T3 still has it needing you', !onPage(await screen()), lastFrame);
 await report({id: 'A', status: 'working', reason: null, startedAt: Date.now(), updatedAt: Date.now()});
 const first = await screenWhen(onPage);
-check('once it is at work, the page says so', first.includes(copy.done.working('Fix the updater')), first);
+check('once it is at work, the page says so', first.includes(copy.done.now.working('Fix the updater')), first);
 check('in place of the thread at work', !first.includes('The updater is fixed.'), first);
 same('it lists the thread that needs you, then closing the lid and a new thread', choices(first), ['❯ Answer the courier', copy.done.lid, copy.done.newThread]);
 check('saying where it is and why it waits', listed(first).includes('● shop · Box · question 5m'), first);
@@ -259,7 +265,7 @@ await until(() => performance.now() > armed);
 await key('', {return: true});
 same('Enter answers the approval', approved, [['B', 'accept']]);
 const free = await screenWhen(onPage);
-check('answering it opens the page as the thread goes to work', free.includes(copy.done.working('Answer the courier')), free);
+check('answering it opens the page as the thread goes to work', free.includes(copy.done.now.working('Answer the courier')), free);
 same('nothing else is listed, and the new thread is chosen', choices(free), ['❯ ' + copy.done.newThread]);
 check('the box says it is time to close the lid', box(free), free);
 check('beside a laptop closing its lid', laptop(free), free);
@@ -286,6 +292,27 @@ same('a message to it is sent', sent.at(-1), ['B', 'also check the label']);
 await report({id: 'B', updatedAt: Date.now()});
 const stays = await screenWhen(s => s.includes('Which courier?'));
 check('a thread already at work leaves you watching it', !onPage(stays) && stays.includes('Which courier?'), stays);
+
+// ---- kicking a thread that needs you: the page, saying so ------------------------------
+await report({id: 'B', status: 'attention', reason: 'finished'});
+await screenWhen(s => !onPage(s) && s.includes('Which courier?'));
+await key('k', {meta: true});
+const kicked = await screenWhen(onPage);
+check('kicking it opens the page, saying it is kicked', kicked.includes(copy.done.now.shelved('Answer the courier')), kicked);
+await escape();
+await screenWhen(s => !onPage(s));
+
+// ---- settling one: the page once the celebration is over ---------------------------------
+await report({id: 'B', shelved: false});
+verdict = {finished: true, why: ''};
+await key('s', {meta: true});
+const celebrating = await screenWhen(s => s.includes(copy.toasts.settled('Answer the courier')));
+check('settling it plays the celebration first, without the page over it', !onPage(celebrating), celebrating);
+await key('x');
+const settled = await screenWhen(onPage);
+check('then the page, saying it is settled', settled.includes(copy.done.now.settled('Answer the courier')) && !settled.includes(copy.toasts.settled('Answer the courier')), settled);
+await escape();
+await screenWhen(s => !onPage(s));
 
 // ---- Start a new thread, and no page over the new-thread screen ------------------------
 await report({id: 'B', status: 'attention', reason: 'finished'});

@@ -12,8 +12,8 @@ import {DotBanner, bannerRows, bannerWidth} from './DotBanner.tsx';
 import {LID_ROWS, LID_WIDTH, LidClosing} from './LidClosing.tsx';
 import {glyphFor, sectionOf} from './ui.tsx';
 
-// The page you land on when the open thread goes from Needs attention to
-// work, so that you leave it to work instead of watching it. It offers the
+// The page you land on when the open thread leaves Needs attention (to work,
+// kicked or settled), so that you move on instead of watching it. It offers the
 // threads in Needs attention, closing the lid and a new thread, and Esc goes
 // back to the thread. That thread is listed too once it needs you again.
 export const DONE_MAX_WIDTH = 100;
@@ -40,7 +40,7 @@ export const AllDone = ({
 	height: number;
 	threads: Thread[];
 	machines: Machine[];
-	// The thread that went to work.
+	// The thread that left Needs attention.
 	thread: Thread;
 	// What t3tui has to say meanwhile (a thread that needs you, a failure), as
 	// the line above the input says it elsewhere.
@@ -145,7 +145,7 @@ export const AllDone = ({
 					{copy.done.heading}
 				</Text>
 				<Text color={c.muted} wrap="truncate-end">
-					{copy.done.working(thread.title)}
+					{copy.done.now[sectionOf(thread)](thread.title)}
 				</Text>
 				<Text> </Text>
 				{waiting.length ? null : (

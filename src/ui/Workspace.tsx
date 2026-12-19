@@ -104,11 +104,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
-	// The all-done page's thread: the open one, which went from Needs attention
-	// to work (see AllDone.tsx).
+	// The all-done page's thread: the open one, which left Needs attention (see AllDone.tsx).
 	const [doneFor, setDoneFor] = useState<string | null>(null);
-	// The open thread's section as last seen, to catch it going to work.
+	// The open thread's section as last seen, to catch it leaving Needs attention.
 	const lastSection = useRef<{id: string; section: Section} | null>(null);
+	// The open thread, when it left Needs attention while a settle held the
+	// screen: it gets the page once the settle is over.
+	const leftWhileSettling = useRef<string | null>(null);
 	// The last usage report read (⌘U), persisted to disk and refreshed in the
 	// background while connected so pressing ⌘U shows results immediately.
 	const [usageReport, setUsageReport] = useState<KeptUsage | null>(() => loadUsageCache());
@@ -639,20 +641,33 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 	}, [snap]);
 
-	// The open thread going from Needs attention to work, however it got there
-	// (a message, an approval, an answer, a secret, a plan to implement, or
-	// someone answering it elsewhere), leaves it to work: the all-done page
-	// offers what else needs you instead. Not while something else is on screen
-	// in its place (the new-thread screen, a dialog, settling, its terminal).
+	// The open thread leaving Needs attention, however it went (to work, after
+	// a message, an approval, an answer, a secret or a plan to implement, or
+	// someone answering it elsewhere; kicked; settled), no longer needs you:
+	// the all-done page offers what else does. Not over something else in its
+	// place (the new-thread screen, a dialog, its terminal). Settling holds the
+	// screen for its check and its celebration, so a thread settled out of
+	// Needs attention gets the page once that is over.
 	const section = current ? sectionOf(current) : null;
+	const blocked = !!draft || !!dialog || term.focused;
 	useEffect(() => {
 		const before = lastSection.current;
 		lastSection.current = current && section ? {id: current.id, section} : null;
-		if (!current || before?.id !== current.id || before.section !== 'attention' || section !== 'working') return;
-		if (draft || dialog || settleFlow || term.focused) return;
-		setDoneFor(current.id);
-		setDialog('done');
+		if (!current || before?.id !== current.id || before.section !== 'attention' || section === 'attention') return;
+		if (settleFlow) leftWhileSettling.current = current.id;
+		else if (!blocked) {
+			setDoneFor(current.id);
+			setDialog('done');
+		}
 	}, [current?.id, section]);
+	useEffect(() => {
+		if (settleFlow) return;
+		const id = leftWhileSettling.current;
+		leftWhileSettling.current = null;
+		if (id === null || current?.id !== id || section === 'attention' || blocked) return;
+		setDoneFor(id);
+		setDialog('done');
+	}, [settleFlow]);
 
 	// Opens a stop of the thread list: a New Thread draft or a thread.
 	const select = (id: string) => {

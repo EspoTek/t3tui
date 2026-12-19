@@ -274,7 +274,13 @@ export const copy = {
 		heading: 'All done here',
 		// What Shifty says in lights beside him when nothing needs you.
 		shifty: 'Orphiny',
-		working: (title: string) => `“${title}” is back at work and carries on without you.`,
+		// Under the heading: where the thread is now, which can change while the page is open.
+		now: {
+			working: (title: string) => `“${title}” is at work and carries on without you.`,
+			shelved: (title: string) => `“${title}” is kicked until you send something in it.`,
+			settled: (title: string) => `“${title}” is settled and put away.`,
+			attention: (title: string) => `“${title}” needs you again.`,
+		},
 		// The heading over closing the lid and a new thread, under the threads.
 		otherwise: 'Otherwise',
 		newThread: 'Start a new thread',
@@ -287,7 +293,7 @@ export const copy = {
 		// The machine t3tui runs on goes to sleep with its lid shut, even with
 		// T3's "keep awake while agents work" on, which would pause its agents.
 		lidPauses: (n: number, machine: string) => `${machine} sleeps when its lid is shut, which would pause the ${plural(n, 'thread')} working on it`,
-		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to watch it work`,
+		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to go back to it`,
 	},
 	// ${M}+shift+f: finding text in the conversation on screen, in place of the input.
 	find: {

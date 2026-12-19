@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Machine, Thread} from './model.ts';
+import type {Thread} from './model.ts';
 import {ago} from './backend.tsx';
 import {POPUP, useKeys} from './keys.tsx';
 import {navOrder} from './Sidebar.tsx';
@@ -28,7 +28,6 @@ export const AllDone = ({
 	width,
 	height,
 	threads,
-	machines,
 	thread,
 	notice,
 	onPick,
@@ -39,7 +38,6 @@ export const AllDone = ({
 	width: number;
 	height: number;
 	threads: Thread[];
-	machines: Machine[];
 	// The thread that left Needs attention.
 	thread: Thread;
 	// What t3tui has to say meanwhile (a thread that needs you, a failure), as
@@ -53,12 +51,6 @@ export const AllDone = ({
 }) => {
 	const now = Date.now();
 	const waiting = navOrder(threads).filter(t => sectionOf(t) === 'attention');
-
-	// Closing the lid sleeps the machine t3tui runs on, so it pauses that
-	// machine's agents.
-	const here = machines.find(m => m.local);
-	if (!here) throw new Error('No machine marked local among T3’s machines');
-	const pausing = threads.filter(t => t.machineId === here.id && t.status === 'working').length;
 
 	// The next things to do: the threads that need you, closing the lid (while
 	// any do; with none, it is the box above the list instead) and a new thread.
@@ -88,7 +80,7 @@ export const AllDone = ({
 						key: 'lid',
 						group: rest,
 						label: copy.done.lid,
-						detail: pausing ? <Text color={c.warn}>{copy.done.lidPauses(pausing, here.name)}</Text> : <Text color={c.muted}>{copy.done.lidSafe(here.name)}</Text>,
+						detail: null,
 						run: null,
 					},
 				]
@@ -108,7 +100,7 @@ export const AllDone = ({
 	const tapir = height >= TAPIR_MIN_HEIGHT;
 	// With nothing waiting: the box saying it is time to close the lid, beside a
 	// laptop doing so where there is room for it, then a blank row.
-	const textBox = 2 + (pausing ? 2 : 1) + 1;
+	const textBox = 2 + 1 + 1;
 	const laptopBox = 2 + LID_ROWS + 1;
 	// With nothing else waiting, Shifty's word in lights: beside him, level
 	// with his head, where both fit across, or else on rows of its own.
@@ -155,11 +147,6 @@ export const AllDone = ({
 							<Text color={c.ok} bold wrap="truncate-end">
 								{copy.done.lidFree}
 							</Text>
-							{pausing ? (
-								<Text color={c.warn} wrap={laptop ? 'wrap' : 'truncate-end'}>
-									{`${copy.done.lidPauses(pausing, here.name)}.`}
-								</Text>
-							) : null}
 						</Box>
 					</Box>
 				)}

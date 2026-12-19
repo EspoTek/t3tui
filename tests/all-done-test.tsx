@@ -226,7 +226,7 @@ same('it lists the thread that needs you, then closing the lid and a new thread'
 check('saying where it is and why it waits', listed(first).includes('● shop · Box · question 5m'), first);
 check('the last two under a heading of their own', listed(first).includes(copy.done.otherwise), first);
 check('no box and no lights, since something still needs you', !box(first) && !lights(first), first);
-check('the lid warns that it would pause the two threads at work on this machine', listed(first).includes(copy.done.lidPauses(2, 'Mac')), first);
+check('closing the lid makes no claim about sleep or paused threads', !/sleep|pause/i.test(listed(first).join('\n')), first);
 check('the mode line doesn’t offer Esc to interrupt', !first.includes(copy.interrupt), first);
 
 // ---- the thread needs you again ----------------------------------------------------------
@@ -234,7 +234,6 @@ await report({id: 'A', status: 'attention', reason: 'finished', updatedAt: Date.
 const back = await screenWhen(s => titles(s).length === 2);
 same('it is listed again, at the top as in the thread list', titles(back), ['❯ Fix the updater', 'Answer the courier']);
 check('and it is announced, though it is the open thread', back.includes(copy.notify.toast('proj', 'Fix the updater', 'finished')), back);
-check('now only the working thread would pause', back.includes(copy.done.lidPauses(1, 'Mac')), back);
 
 // ---- choosing the lid does nothing but stay -----------------------------------------
 await key('', {downArrow: true});
@@ -271,7 +270,7 @@ check('the box says it is time to close the lid', box(free), free);
 check('beside a laptop closing its lid', laptop(free), free);
 check('and Shifty’s word is up in lights', lights(free), free);
 check('no heading over the new thread when it is alone', !listed(free).includes(copy.done.otherwise), free);
-check('B is on another machine, so it doesn’t count towards the lid', boxText(free).includes(`${copy.done.lidPauses(2, 'Mac')}.`), free);
+check('the box makes no claim about sleep or paused threads', !/sleep|pause/i.test(boxText(free)), free);
 
 // ---- settling from the page shows its panel under the page ---------------------------
 await key('s', {meta: true});

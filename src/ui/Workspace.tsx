@@ -2364,7 +2364,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					width={mainW}
 					height={colH - asking}
 					threads={snap.threads}
-					machines={snap.machines}
 					thread={current}
 						notice={notice.text ? notice : null}
 					onPick={select}

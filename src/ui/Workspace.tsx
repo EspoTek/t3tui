@@ -24,6 +24,7 @@ import {useLine, DefaultMachineDialog, DefaultProjectDialog, EffortDialog, MODEL
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
+import {AllDone} from './AllDone.tsx';
 import {collectUsage, type CollectOptions} from '../usage/collect.ts';
 import {loadUsageCache, saveUsageCache} from '../usage/cache.ts';
 import * as U from '../usage/model.ts';
@@ -46,9 +47,10 @@ type SettleFlow =
 	| {phase: 'asking'; thread: Thread; checked: boolean; why: string}
 	| {phase: 'settled'; thread: Thread; celebration: Celebration};
 
-// 'search' is the search screen, which takes the whole pane; the others open
-// at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
+// 'search' is the search screen and 'done' the page after sending to a thread
+// in Needs attention (see AllDone.tsx), which take the whole pane; the others
+// open at the bottom of the conversation in place of the input.
+type Dialog = null | 'search' | 'done' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -102,6 +104,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
+	// The all-done page's thread: the one in Needs attention you sent a message
+	// to, and whether it has left Needs attention since (see AllDone.tsx).
+	const [sentOff, setSentOff] = useState<{threadId: string; away: boolean} | null>(null);
 	// The last usage report read (⌘U), persisted to disk and refreshed in the
 	// background while connected so pressing ⌘U shows results immediately.
 	const [usageReport, setUsageReport] = useState<KeptUsage | null>(() => loadUsageCache());
@@ -390,7 +395,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		composer.set('');
 		setDrafts(ds => [d, ...ds]);
 		setOpenDraftId(d.id);
-		setDialog(now => (now === 'search' || now === 'find' ? null : now));
+		setDialog(now => (now === 'search' || now === 'find' || now === 'done' ? null : now));
 		setTerm({open: false, focused: false, command: null, client: false});
 		setSidebarFocused(false);
 		setScroll(null);
@@ -618,8 +623,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const known = new Set(seenMachines.current);
 		for (const t of snap.threads) seenMachines.current.add(t.machineId);
 		if (!before || snap.connection.state !== 'ready') return;
+		// On the all-done page the open thread isn't on screen, so it rings too.
+		const watched = dialog === 'done' ? null : current?.id;
 		for (const t of snap.threads) {
-			if (!now.has(t.id) || before.has(t.id) || t.id === current?.id || !known.has(t.machineId)) continue;
+			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId)) continue;
 			const reason = copy.reasons[t.reason ?? 'finished'];
 			if (process.env['TERM_PROGRAM'] !== 'Apple_Terminal') process.stdout.write(`\u001b]9;${copy.notify.title(t.projectName)}: ${copy.notify.body(t.title, reason)}\u0007`);
 			process.stdout.write('\u0007');
@@ -630,9 +637,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 	}, [snap]);
 
+	// The thread you sent to leaving Needs attention, which it does once T3
+	// reports it at work: from then on, its coming back there is news.
+	useEffect(() => {
+		if (dialog !== 'done' || !sentOff || sentOff.away) return;
+		const t = snap.threads.find(x => x.id === sentOff.threadId);
+		if (t && sectionOf(t) !== 'attention') setSentOff({...sentOff, away: true});
+	}, [snap, dialog, sentOff]);
+
 	// Opens a stop of the thread list: a New Thread draft or a thread.
 	const select = (id: string) => {
-		setDialog(now => (now === 'search' || now === 'find' ? null : now));
+		setDialog(now => (now === 'search' || now === 'find' || now === 'done' ? null : now));
 		const toDraft = drafts.some(d => d.id === id);
 		// Already open under the search screen.
 		if (toDraft ? draft?.id === id : !draft && current?.id === id) return;
@@ -1138,6 +1153,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	// A message T3 refused goes back where it was typed, so it is never lost.
 	const refused = (key: string, text: string) => (e: Error) => {
+		// Still on the all-done page for this thread: back to it, where the text is.
+		if (placeNow.current === key) setDialog(d => (d === 'done' ? null : d));
 		if (placeNow.current === key && !composer.value) composer.set(text);
 		else if (!typed.current.get(key)) typed.current.set(key, text);
 		throw new Error(copy.composer.refused(e.message));
@@ -1220,7 +1237,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return showToast(copy.connection.starting);
 		}
 		setScroll(null);
+		// A message to a thread that needed you leaves it to work: the all-done
+		// page offers what else needs you instead of the thread at work.
+		const answering = sectionOf(current) === 'attention';
 		act(sendTo(current.id, text));
+		if (answering) {
+			setSentOff({threadId: current.id, away: false});
+			setDialog('done');
+		}
 	};
 	// A message goes with the images whose labels are in it. If T3 refuses it,
 	// the text goes back, and its labels still have their images.
@@ -1527,7 +1551,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const localMachine = snap.machines.find(m => m.local)!;
 	const termKind = term.client ? 'client' : term.command && term.command === current?.id ? 'command' : 'shell';
 	const searching = dialog === 'search';
-	const termH = term.open && current && !draft && !searching ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
+	const allDone = dialog === 'done' && current && sentOff?.threadId === current.id ? sentOff : null;
+	// The page is about the open thread: once another is open (a fork, say) or
+	// none is, it goes.
+	useEffect(() => {
+		if (dialog === 'done' && !allDone) setDialog(null);
+	}, [dialog, allDone]);
+	// The search screen and the all-done page take the whole pane.
+	const wholePane = searching || !!allDone;
+	const termH = term.open && current && !draft && !wholePane ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
 	const colH = mainH - termH;
 	const attentionCount = snap.threads.filter(t => sectionOf(t) === 'attention').length;
 	const dialogSize = {width: mainW, height: Math.max(10, colH - 4)};
@@ -1536,7 +1568,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The side chat's box (/btw) sits between the conversation and the input,
 	// and shows at most about half of the column; the wheel over it scrolls
 	// the rest of a longer answer into view.
-	const asideShown = asideOn && !searching ? asideOn : null;
+	const asideShown = asideOn && !wholePane ? asideOn : null;
 	const asideList = useMemo(
 		() => (asideShown ? asideRows(asideShown.question, asideNow?.messages ?? null, current?.provider === 'claude', mainW - ASIDE_INSET, expanded, new Date().toDateString(), snap.outputs) : []),
 		[asideShown?.question, asideNow?.messages, current?.provider, mainW, expanded, snap.outputs],
@@ -1565,7 +1597,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		const box = panes.aside.current?.rect();
 		if (box && w.x >= box.x && w.x < box.x + box.width && w.y >= box.y && w.y < box.y + box.height) return scrollAside(w.delta * WHEEL_LINES);
-		if (current && !draft && !searching) scrollBy(w.delta * WHEEL_LINES);
+		if (current && !draft && !wholePane) scrollBy(w.delta * WHEEL_LINES);
 	};
 	// A click on a link in the conversation or in a prompt opens it. T3 has its agents link
 	// files by their path on the thread's machine: one on this machine opens as
@@ -1633,7 +1665,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A mode that waits for the agent to finish says so, in place of how to cycle.
 	const waits = view?.modeWaits ? ` ${copy.modeWaits}` : '';
 	// With the side chat's box open, Esc closes that first, as the box says.
-	const modeHint = working && current && !asideShown ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
+	const modeHint = working && current && !asideShown && !allDone ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.
@@ -2275,20 +2307,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Only Claude agents act on the keywords the input colours (see keywords.ts).
 	const keywords = (draft ? draft.model.provider : view?.provider) === 'claude';
 	let column;
+	// Settling takes the bottom of the search screen or the all-done page,
+	// which keep what you typed and where you were.
+	const asking = !settleFlow
+		? 0
+		: settleFlow.phase === 'asking'
+			? settleDialogRows(settleFlow.thread.title, settleFlow.why, mainW)
+			: settleFlow.phase === 'settled'
+				? settledRows()
+				: settleCheckRows(settleFlow.thread.title, mainW);
 	if (searching) {
 		const withThread = (id: string, fn: (t: Thread) => void) => {
 			const t = snap.threads.find(x => x.id === id);
 			if (t) fn(t);
 		};
-		// Settling takes the bottom of the search screen, which keeps what you
-		// typed and where you were.
-		const asking = !settleFlow
-			? 0
-			: settleFlow.phase === 'asking'
-				? settleDialogRows(settleFlow.thread.title, settleFlow.why, mainW)
-				: settleFlow.phase === 'settled'
-					? settledRows()
-					: settleCheckRows(settleFlow.thread.title, mainW);
 		column = (
 			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
 				<SearchScreen
@@ -2303,6 +2335,28 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					}}
 					onKick={id => withThread(id, toggleShelve)}
 					onSettle={id => withThread(id, toggleSettle)}
+					onClose={close}
+					onOther={globalChord}
+				/>
+				{settlePanel}
+			</Box>
+		);
+	} else if (allDone && current) {
+		column = (
+			<Box width={mainW} height={colH} flexDirection="column" flexShrink={0}>
+				<AllDone
+					width={mainW}
+					height={colH - asking}
+					threads={snap.threads}
+					machines={snap.machines}
+					sentTo={current}
+					away={allDone.away}
+					notice={notice.text ? notice : null}
+					onPick={select}
+					onNew={() => {
+						close();
+						openNew();
+					}}
 					onClose={close}
 					onOther={globalChord}
 				/>

@@ -268,6 +268,20 @@ export const copy = {
 		none: 'No threads match',
 		inMessages: 'In messages',
 	},
+	// What you see after sending a message to a thread in Needs attention, in
+	// place of the thread at work (see AllDone.tsx).
+	done: {
+		heading: 'All done here',
+		sent: (title: string) => `“${title}” has your message and carries on without you.`,
+		newThread: 'Start a new thread',
+		newThreadKey: `${M}+n`,
+		lidFree: 'Nothing else needs you, so this is a good time to close the lid.',
+		lidLater: 'Or close the lid and come back to these later.',
+		// The machine t3tui runs on goes to sleep with its lid shut, even with
+		// T3's "keep awake while agents work" on, which would pause its agents.
+		lidPauses: (n: number, machine: string) => `${machine} sleeps when its lid is shut, which would pause the ${plural(n, 'thread')} working on it.`,
+		footer: `↑↓ to choose · Enter to open · ${M}+n for a new thread · Esc to watch the thread you sent to`,
+	},
 	// ${M}+shift+f: finding text in the conversation on screen, in place of the input.
 	find: {
 		title: 'Find in this thread',

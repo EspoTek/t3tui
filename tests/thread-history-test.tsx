@@ -11,6 +11,7 @@ import xterm from '@xterm/headless';
 import type {Backend, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import {copy} from '../src/ui/copy.ts';
 import {acted} from './acted.mts';
+import {until} from './until.mts';
 
 const dir = mkdtempSync('/tmp/t3tui-thread-history-');
 const HISTORY = join(dir, 'history.jsonl');
@@ -30,7 +31,7 @@ writeFileSync(
 );
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
-const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
+const {DOUBLE_PRESS_MS, KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 
 let failures = 0;
 const same = (name: string, got: unknown, want: unknown) => {
@@ -147,10 +148,27 @@ const recalled = async () => {
 	return found;
 };
 
+// A message to a thread in Needs attention opens the all-done page in its
+// place (AllDone.tsx); Esc goes back to the thread. An Esc soon after that one
+// carries on the same reach for Esc and does nothing (Workspace), so the next
+// one is pressed after that wait.
+const screen = async () => {
+	await app.waitUntilRenderFlush();
+	await new Promise<void>(done => term.write('', done));
+	return Array.from({length: H}, (_, y) => term.buffer.active.getLine(term.buffer.active.baseY + y)!.translateToString(true)).join('\n');
+};
+const backFromPage = async () => {
+	await until(async () => (await screen()).includes(copy.done.heading));
+	await key('', {escape: true});
+	const after = performance.now() + DOUBLE_PRESS_MS + 20;
+	await until(() => performance.now() > after);
+};
+
 await go(1);
 same('a thread finds its own messages and commands, and nothing of the project’s', await recalled(), ['/rename one', 'asked in one']);
 await type('sent in one');
 await key('', {return: true});
+await backFromPage();
 await type('cleared in one');
 await key('', {escape: true});
 await key('', {escape: true});

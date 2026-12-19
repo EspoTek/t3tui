@@ -42,6 +42,7 @@ const tests = [
 	'find-test.mts',
 	'find-bar-test.tsx',
 	'btw-test.tsx',
+	'all-done-test.tsx',
 	'move-test.tsx',
 	'nightly-test.mts',
 	'providers-test.mts',

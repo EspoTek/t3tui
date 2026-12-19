@@ -226,7 +226,9 @@ const start = async (local: boolean) => {
 	await ws.key('\r', {return: true});
 	same('↓ and Enter choose Copy address, which copies it', await copies.next(), 'https://example.com/docs');
 	check('and the menu closes', !(await ws.shows('Open in your browser')));
-	check('and says so', await ws.shows('Copied the address'));
+	// Said once the copy program has exited, a moment after it has written what
+	// it was given (which is all copies.next waits for), so this waits too.
+	check('and says so', await until(() => ws.shows('Copied the address')));
 
 	await ws.click(docs.col + 2, docs.row, 16);
 	check('a Ctrl+click opens the same menu', await ws.shows('Open in your browser'));

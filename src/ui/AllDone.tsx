@@ -9,6 +9,7 @@ import {navOrder} from './Sidebar.tsx';
 import {EntryList, moveSel, type Entry} from './dialogs.tsx';
 import {Tapir, tapirHeight, tapirWidth} from './Tapir.tsx';
 import {DotBanner, bannerRows, bannerWidth} from './DotBanner.tsx';
+import {LID_ROWS, LID_WIDTH, LidClosing} from './LidClosing.tsx';
 import {glyphFor, sectionOf} from './ui.tsx';
 
 // The page you land on when the open thread goes from Needs attention to
@@ -105,8 +106,10 @@ export const AllDone = ({
 
 	const W = Math.min(width - 4, DONE_MAX_WIDTH);
 	const tapir = height >= TAPIR_MIN_HEIGHT;
-	// With nothing else waiting: the box saying so, its border, and a blank row under it.
-	const lidBox = waiting.length ? 0 : 2 + (pausing ? 2 : 1) + 1;
+	// With nothing waiting: the box saying it is time to close the lid, beside a
+	// laptop doing so where there is room for it, then a blank row.
+	const textBox = 2 + (pausing ? 2 : 1) + 1;
+	const laptopBox = 2 + LID_ROWS + 1;
 	// With nothing else waiting, Shifty's word in lights: beside him, level
 	// with his head, where both fit across, or else on rows of its own.
 	const word = copy.done.shifty;
@@ -116,7 +119,10 @@ export const AllDone = ({
 	// Above the list: a blank row, Shifty, the word on its own rows, the heading
 	// and what was sent, a blank row and the lid's box. Below it: the notice, a
 	// blank row and the keys.
-	const rows = Math.max(3, height - 1 - (tapir ? tapirHeight + 1 : 0) - ownRows - 3 - lidBox - 1 - 2);
+	const fixed = 1 + (tapir ? tapirHeight + 1 : 0) + ownRows + 3 + 1 + 2;
+	const laptop = !waiting.length && W >= LID_WIDTH + 40 && height - fixed - laptopBox >= 3;
+	const lidBox = waiting.length ? 0 : laptop ? laptopBox : textBox;
+	const rows = Math.max(3, height - fixed - lidBox);
 	return (
 		<Box width={width} height={height} flexDirection="column" alignItems="center" flexShrink={0} overflow="hidden">
 			<Box width={W} flexDirection="column" flexGrow={1} overflow="hidden" marginTop={1}>
@@ -143,15 +149,18 @@ export const AllDone = ({
 				</Text>
 				<Text> </Text>
 				{waiting.length ? null : (
-					<Box flexDirection="column" borderStyle="round" borderColor={c.ok} paddingX={1} marginBottom={1} flexShrink={0}>
-						<Text color={c.ok} bold wrap="truncate-end">
-							{copy.done.lidFree}
-						</Text>
-						{pausing ? (
-							<Text color={c.warn} wrap="truncate-end">
-								{`${copy.done.lidPauses(pausing, here.name)}.`}
+					<Box flexDirection="row" borderStyle="round" borderColor={c.ok} paddingX={1} marginBottom={1} flexShrink={0}>
+						{laptop ? <LidClosing /> : null}
+						<Box flexDirection="column" justifyContent="center" flexGrow={1} marginLeft={laptop ? 2 : 0}>
+							<Text color={c.ok} bold wrap="truncate-end">
+								{copy.done.lidFree}
 							</Text>
-						) : null}
+							{pausing ? (
+								<Text color={c.warn} wrap={laptop ? 'wrap' : 'truncate-end'}>
+									{`${copy.done.lidPauses(pausing, here.name)}.`}
+								</Text>
+							) : null}
+						</Box>
 					</Box>
 				)}
 				<Box flexDirection="column" height={rows} overflow="hidden" flexShrink={0}>

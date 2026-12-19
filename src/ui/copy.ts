@@ -279,8 +279,8 @@ export const copy = {
 		otherwise: 'Otherwise',
 		newThread: 'Start a new thread',
 		newThreadKey: `${M}+n`,
-		// With nothing else in Needs attention, in a box above the list.
-		lidFree: 'Nothing else needs you, so this is a good time to close the lid.',
+		// With nothing in Needs attention, in a box above the list, beside a laptop closing its lid.
+		lidFree: 'It is now time to close the lid',
 		// With threads waiting, closing the lid is one of the choices in the list.
 		lid: 'Close the lid and come back to these later',
 		lidSafe: (machine: string) => `Nothing is working on ${machine}, so nothing pauses while it sleeps`,

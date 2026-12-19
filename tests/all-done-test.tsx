@@ -26,6 +26,7 @@ const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {DOUBLE_PRESS_MS, KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 const {ARM_MS} = await import('../src/ui/prompts.tsx');
+const {LID_PERIOD, lidAngle, lidFrame} = await import('../src/ui/LidClosing.tsx');
 
 let failures = 0;
 let lastFrame = '';
@@ -188,7 +189,17 @@ const choices = (s: string) => {
 };
 const titles = (s: string) => choices(s).filter(l => !l.endsWith(copy.done.lid) && !l.endsWith(copy.done.newThread));
 // Whether the box saying nothing else needs you is there.
-const box = (s: string) => s.includes(`│ ${copy.done.lidFree}`);
+const box = (s: string) => s.includes(copy.done.lidFree);
+// The box's words as one line: the page's column, less the box's sides and
+// the laptop's pixels, so a line the box wrapped reads whole.
+const boxText = (s: string) =>
+	s
+		.split('\n')
+		.map(l => l.slice(l.indexOf('│') + 1).replace(/[│█▀▄]/g, ' '))
+		.join(' ')
+		.replace(/\s+/g, ' ');
+// The laptop, shut or open: its base, the width of the lid.
+const laptop = (s: string) => s.includes('│    ▀▀▀▀▀▀▀▀▀▀▀▀▀▀ ');
 const lights = (s: string) => s.includes('▄▀▀▀▄ █▀▀▀▄ █▀▀▀▄ █   █ ▀▀█▀▀ █▄  █ █   █');
 const send = async (text: string) => {
 	await type(text);
@@ -250,10 +261,11 @@ same('Enter answers the approval', approved, [['B', 'accept']]);
 const free = await screenWhen(onPage);
 check('answering it opens the page as the thread goes to work', free.includes(copy.done.working('Answer the courier')), free);
 same('nothing else is listed, and the new thread is chosen', choices(free), ['❯ ' + copy.done.newThread]);
-check('the box says to close the lid', box(free), free);
+check('the box says it is time to close the lid', box(free), free);
+check('beside a laptop closing its lid', laptop(free), free);
 check('and Shifty’s word is up in lights', lights(free), free);
 check('no heading over the new thread when it is alone', !listed(free).includes(copy.done.otherwise), free);
-check('B is on another machine, so it doesn’t count towards the lid', free.includes(`${copy.done.lidPauses(2, 'Mac')}.`), free);
+check('B is on another machine, so it doesn’t count towards the lid', boxText(free).includes(`${copy.done.lidPauses(2, 'Mac')}.`), free);
 
 // ---- settling from the page shows its panel under the page ---------------------------
 await key('s', {meta: true});
@@ -287,6 +299,18 @@ await report({id: 'B', status: 'attention', reason: 'finished'});
 await report({id: 'B', status: 'working', reason: null});
 const still = await screenWhen(s => s.includes(copy.newThread.heading));
 check('a thread going to work doesn’t take the new-thread screen’s place', !onPage(still) && still.includes(copy.newThread.heading), still);
+
+// ---- the laptop's loop -----------------------------------------------------------------
+const text = (f: number) => lidFrame(f).map(row => row.map(cell => cell?.ch ?? ' ').join(''));
+check('the lid starts open', lidAngle(0) === 100);
+const closing = Array.from({length: LID_PERIOD}, (_, f) => lidAngle(f));
+const shutAt = closing.indexOf(0);
+check('swings down without jumping back up, until it is shut', shutAt > 0 && closing.slice(0, shutAt + 1).every((a, i, all) => i === 0 || a <= all[i - 1]!));
+check('shut, it lies flat along the base, with nothing above it', text(shutAt).slice(0, 6).every(row => row.trim() === ''));
+const asleep = Array.from({length: LID_PERIOD}, (_, f) => f).filter(f => lidAngle(f) === 0);
+check('while it sleeps, z’s float up from it', asleep.some(f => text(f).join('').includes('Z')));
+check('then it opens again', lidAngle(LID_PERIOD - 1) > 90);
+check('and the loop starts over', lidAngle(LID_PERIOD) === lidAngle(0) && text(LID_PERIOD).join('') === text(0).join(''));
 
 app.unmount();
 console.log(failures ? `${failures} failed` : 'all passed');

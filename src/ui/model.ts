@@ -157,7 +157,10 @@ export type Thread = {
 	projectName: string;
 	title: string;
 	provider: Provider;
+	// The model's name, and its id ("claude-fable-5-2", T3's slug), which
+	// says which usage windows count it.
 	model: string;
+	modelId: string;
 	effort: string | null;
 	// T3's runtime mode (auto, approval-required, auto-accept-edits or
 	// full-access), or 'plan' while T3's plan interaction mode is on.
@@ -211,10 +214,19 @@ export type ThreadDetail = {
 // `working` whether its agent is still at it.
 export type Aside = {threadId: string; parentId: string; messages: Msg[] | null; requests: PendingRequest[]; problem: string | null; working: boolean};
 
-// `model` names the model family a window is for ("Fable"), or is null for a
-// window that counts every model.
+// `label` is '5h' or '7d' for a window of that length, otherwise T3's own.
+// `model` names the models a window is for, one name ("Fable") or a group
+// ("Claude and GPT", Antigravity's), or is null for a window that counts
+// every model of its agent.
 export type UsageWindow = {label: string; usedPct: number; resetsAt: number | null; model: string | null};
 export type Usage = {provider: Provider; label: string; windows: UsageWindow[]}[];
+// A window's name as the statusline and model picker show it: "5h", "7d Fable".
+export const windowName = (w: UsageWindow) => (w.model === null ? w.label : `${w.label} ${w.model}`);
+// Whether a window counts a model, by its id. A group's names are the
+// words around " and "; a model is counted when its name contains any of
+// them, in any case.
+export const modelWords = (model: string) => model.toLowerCase().split(' and ').map(w => w.trim()).filter(Boolean);
+export const counts = (w: {model: string | null}, modelId: string) => w.model === null || modelWords(w.model).some(word => modelId.toLowerCase().includes(word));
 
 export type ModelChoice = {provider: Provider; providerInstanceId: string; id: string; name: string; efforts: string[]; effortOption: string | null};
 // A model as T3 offers it now, with the short names T3 gives it (Claude

@@ -287,6 +287,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 	title,
 	provider: 'claude',
 	model: 'Opus',
+	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
 	modeWaits: false,

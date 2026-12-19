@@ -326,6 +326,37 @@ export const modelBlock = (p: Pick<ServerProvider, 'driver' | 'auth' | 'status' 
 	return exhausted ? 'quota' : undefined;
 };
 
+// Antigravity's limit windows come in model groups, each with a 5-hour and a
+// weekly window, labelled "Gemini Models · 5-hour" or "Claude and GPT models ·
+// Weekly". The window's model is the group without that word.
+const agyGroup = (label: string): string => {
+	const m = /^(.+?) [Mm]odels · /.exec(label);
+	if (!m) throw new Error(`T3 labels an Antigravity usage window "${label}", not "<models> Models · <window>"`);
+	return m[1]!;
+};
+
+// The agents' usage windows as t3tui shows them, from T3's report. The
+// session window is '5h' and a weekly one '7d', which statusline.sh reads.
+// `model` is set for a window that covers only some of the agent's models:
+// Claude's weekly limit for one model (an id like seven_day_fable, labelled
+// "Weekly · Fable") and each of Antigravity's groups. Any other weekly
+// window past the agent's first keeps T3's label.
+export const usageOf = (providers: Pick<ServerProvider, 'driver' | 'instanceId' | 'displayName' | 'usageLimits'>[]): Usage =>
+	providers
+		.filter(p => p.usageLimits?.windows?.length)
+		.map(p => {
+			let weekly = 0;
+			return {
+				provider: providerOf(p.driver),
+				label: p.displayName ?? p.instanceId,
+				windows: p.usageLimits!.windows.map(w => {
+					const model = p.driver === 'antigravity' ? agyGroup(w.label) : /^seven_day_./.test(w.id) ? (w.label.split('·').pop()?.trim() ?? null) : null;
+					const label = w.kind === 'session' ? '5h' : w.kind === 'weekly' && (model !== null || weekly++ === 0) ? '7d' : w.label;
+					return {label, usedPct: Math.round(w.usedPercent), resetsAt: w.resetsAt ? Date.parse(w.resetsAt) : null, model};
+				}),
+			};
+		});
+
 // Each driver names its reasoning option differently.
 const EFFORT_OPTIONS = new Set(['effort', 'reasoningEffort', 'thought_level']);
 // A model's effort levels, lowest first, as T3 lists them for that model, and
@@ -1731,6 +1762,7 @@ export const createT3Backend = (): Backend => {
 			title: t.title,
 			provider: providerOf(t.modelSelection.instanceId),
 			model: modelName(env, t.modelSelection),
+			modelId: t.modelSelection.model,
 			effort: effortOf(t.modelSelection),
 			mode: modeOf(t),
 			modeWaits: false,
@@ -1904,24 +1936,7 @@ export const createT3Backend = (): Backend => {
 		const threads = [...envs.values()].flatMap(e => [...e.threads.values()].map(t => toThread(e, t)).filter((t): t is Thread => t !== null));
 		const details: Record<string, ThreadDetail> = {};
 		for (const [id, p] of projections) details[id] = detailOf(id, p);
-		const usage: Usage = (local.config?.providers ?? [])
-			.filter(p => p.usageLimits?.windows?.length)
-			.map(p => {
-				let weekly = 0;
-				return {
-					provider: providerOf(p.driver),
-					label: p.displayName ?? p.instanceId,
-					windows: p.usageLimits!.windows!.map(w => ({
-						// statusline.sh reads a 5-hour and a 7-day window.
-						label: w.kind === 'session' ? '5h' : w.kind === 'weekly' && weekly++ === 0 ? '7d' : w.label,
-						usedPct: Math.round(w.usedPercent),
-						resetsAt: w.resetsAt ? Date.parse(w.resetsAt) : null,
-						// A model's own weekly limit has an id like seven_day_fable and
-						// a label like "Weekly · Fable".
-						model: /^seven_day_./.test(w.id ?? '') ? (w.label.split('·').pop()?.trim() ?? null) : null,
-					})),
-				};
-			});
+		const usage = usageOf(local.config?.providers ?? []);
 		// A repo that is already a T3 project, archived ones included, isn't listed.
 		const repos: Record<string, RepoScan> = {};
 		for (const e of envs.values()) {
@@ -2494,7 +2509,7 @@ export const createT3Backend = (): Backend => {
 		},
 		setShelved: (threadId, shelved) => expect(threadId, {shelved}, () => dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: shelved})),
 		setModel: (threadId, model, effort) =>
-			expect(threadId, {model: model.name, provider: model.provider, providerInstanceId: model.providerInstanceId, effort: model.effortOption ? effort : null}, () =>
+			expect(threadId, {model: model.name, modelId: model.id, provider: model.provider, providerInstanceId: model.providerInstanceId, effort: model.effortOption ? effort : null}, () =>
 				dispatch(envOfThread(threadId), {
 					type: 'thread.model-selection.set',
 					threadId,

@@ -264,8 +264,6 @@ check('read: the summaries are read from a copy, with nothing left beside them',
 			pending: [],
 			sources: ['a', 'b', 'server'].map(name => ({name, kind: name === 'server' ? 'chad_llm' : 'ccusage', group: 'G', ok: true, entities: [], seconds: 1, note: null, folderProblems: []})),
 			unpricedModels: [],
-			relayLimits: [],
-			agyLimits: 'not set up',
 			folders: folders.map(([e, f], i) => ({entity: e, folder: f, daily: {[day]: [ms(100 - i)]}, windows: {}})),
 		};
 		return projectsOf(report, threads).list.map(p => `${p.kind} ${p.name}${p.parts.length > 1 ? ` on ${p.parts.map(x => x.label).join('+')}` : ''}`.replace(/ +/g, ' ').trim()).sort();

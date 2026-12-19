@@ -17,9 +17,9 @@
 //   Anthropic API use (real money).
 // - nas: read fine with no records; oldbox couldn't be read.
 // - Claude has a 7-day window for Fable alone, whose split must count only
-//   Fable; Codex has nothing used. T3 reports no Antigravity limit: agy
-//   reads them (relayLimits), a 7-day one for Gemini, one for Claude and GPT
-//   models, and two 5-hour ones nothing has used, which have no reset time.
+//   Fable; Codex has nothing used. Antigravity has a 7-day window for Gemini
+//   models and one for Claude and GPT models, and two 5-hour ones nothing has
+//   used, which have no reset time, as T3 reports them.
 // - Every agent's use that records a folder is split over FOLDERS, so the
 //   projects add up to the machines: orchard on desktop (a checkout and a
 //   deleted worktree) and laptop (a clone under another name), two repos
@@ -29,8 +29,8 @@
 // - Antigravity runs Gemini on desktop and mini, and a Claude model on
 //   desktop and a GPT one on mini, for the Claude and GPT window.
 import type {Thread, Usage} from '../src/ui/model.ts';
-import type {Entity, FolderInfo, FolderProblem, FolderSpend, ModelSpend, RelayLimit, SourceStatus, UsageReport, WindowRef, WindowSplit} from '../src/usage/types.ts';
-import {dayIn, relayLimitsOf, windowRefs} from '../src/usage/model.ts';
+import type {Entity, FolderInfo, FolderProblem, FolderSpend, ModelSpend, SourceStatus, UsageReport, WindowRef, WindowSplit} from '../src/usage/types.ts';
+import {dayIn} from '../src/usage/model.ts';
 import {FOLDER_AGENTS, accountOf} from '../src/usage/types.ts';
 
 const HOUR = 3600_000;
@@ -43,7 +43,7 @@ export const makeUsage = (now: number): Usage => [
 		windows: [
 			{label: '5h', usedPct: 12, resetsAt: now + 2 * HOUR, model: null},
 			{label: '7d', usedPct: 40, resetsAt: now + 3 * DAY, model: null},
-			{label: 'Weekly · Fable', usedPct: 18, resetsAt: now + 3 * DAY, model: 'Fable'},
+			{label: '7d', usedPct: 18, resetsAt: now + 3 * DAY, model: 'Fable'},
 		],
 	},
 	{
@@ -54,13 +54,17 @@ export const makeUsage = (now: number): Usage => [
 			{label: '7d', usedPct: 0, resetsAt: now + 6 * DAY, model: null},
 		],
 	},
-];
-
-export const makeRelayLimits = (now: number): RelayLimit[] => [
-	{account: 'agy', label: '7d', model: 'Gemini', usedPct: 80.4, resetsAt: now + 17 * HOUR}, // agy's come with decimals
-	{account: 'agy', label: '7d', model: 'Claude and GPT', usedPct: 30, resetsAt: now + 2 * DAY},
-	{account: 'agy', label: '5h', model: 'Gemini', usedPct: 0, resetsAt: null},
-	{account: 'agy', label: '5h', model: 'Claude and GPT', usedPct: 0, resetsAt: null},
+	{
+		provider: 'agy',
+		label: 'Antigravity',
+		// In T3's order: each group's 5-hour window, then its weekly one.
+		windows: [
+			{label: '5h', usedPct: 0, resetsAt: null, model: 'Gemini'},
+			{label: '7d', usedPct: 80, resetsAt: now + 17 * HOUR, model: 'Gemini'},
+			{label: '5h', usedPct: 0, resetsAt: null, model: 'Claude and GPT'},
+			{label: '7d', usedPct: 30, resetsAt: now + 2 * DAY, model: 'Claude and GPT'},
+		],
+	},
 ];
 
 const ms = (agent: string, model: string, usd: number | null, tokens = 1_000_000): ModelSpend => ({agent, model, usd, tokens});
@@ -97,13 +101,10 @@ const daily = (tz: string, now: number, from: number, spend: ModelSpend[]): Reco
 	return out;
 };
 
-// `windows` are T3's to split (the view asks for them); Antigravity's come
-// with the report, as the collector reads them with agy. `failed` are the
-// sources that couldn't be read, and `agy` says whether Antigravity's limits
-// were read (with no agy-limits entry in the sources file they are 'not set up').
-// `unfoldered` are the machines whose folders couldn't all be read.
-export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[]; failed?: string[]; agy?: UsageReport['agyLimits']; unfoldered?: Record<string, FolderProblem[]>} = {}): UsageReport => {
-	const agy = opts.agy ?? 'read';
+// `windows` are T3's to split (the view asks for them). `failed` are the
+// sources that couldn't be read. `unfoldered` are the machines whose folders
+// couldn't all be read.
+export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[]; failed?: string[]; unfoldered?: Record<string, FolderProblem[]>} = {}): UsageReport => {
 	const tz = opts.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const days: string[] = [];
 	for (let i = 364; i >= 0; i--) days.push(dayIn(now - i * DAY, tz));
@@ -132,10 +133,9 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		{name: 'appserver', kind: 'chad_llm', group: 'Apps', ok: true, entities: ['appserver/shop', 'appserver/scraper'], seconds: 1.8, note: null, folderProblems: []},
 		{name: 'nas', kind: 'ccusage', group: 'Other', ok: true, entities: ['nas'], seconds: 0.9, note: null, folderProblems: []},
 		{name: 'oldbox', kind: 'ccusage', group: 'Other', ok: true, entities: [], seconds: 0.5, note: null, folderProblems: []},
-		{name: 'Antigravity limits', kind: 'agy-limits', group: 'Limits', ok: true, entities: [], seconds: 3.1, note: null, folderProblems: []},
 	];
-	const failed = [...(opts.failed ?? ['oldbox']), ...(agy === 'failed' ? ['Antigravity limits'] : [])];
-	const sources = read.filter(s => agy !== 'not set up' || s.kind !== 'agy-limits').map((s): SourceStatus => (failed.includes(s.name) ? {name: s.name, kind: s.kind, group: s.group, ok: false, error: `ssh: connect to host ${s.name} port 22: Connection timed out`, seconds: 10} : {...s, folderProblems: opts.unfoldered?.[s.name] ?? []}));
+	const failed = opts.failed ?? ['oldbox'];
+	const sources = read.map((s): SourceStatus => (failed.includes(s.name) ? {name: s.name, kind: s.kind, group: s.group, ok: false, error: `ssh: connect to host ${s.name} port 22: Connection timed out`, seconds: 10} : {...s, folderProblems: opts.unfoldered?.[s.name] ?? []}));
 	// Each window's spend by entity, every agent and model in it, as the
 	// collector gives it: the view keeps what draws on the window.
 	const all: Record<string, ModelSpend[]> = {
@@ -146,8 +146,7 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 		'appserver/shop': [ms('claude-cli', 'claude-haiku-5-5', 20), ms('anthropic-api', 'claude-opus-5-5', 8)],
 		'appserver/scraper': [ms('codex', 'gpt-5.6-luna', 5)],
 	};
-	const relayLimits = agy === 'read' ? makeRelayLimits(now) : [];
-	const windows: WindowSplit[] = [...(opts.windows ?? []), ...windowRefs(relayLimitsOf(relayLimits, now))].map(w => {
+	const windows: WindowSplit[] = (opts.windows ?? []).map(w => {
 		// ccusage sources from the whole hour nearest the start, chad_llm's from the minute.
 		const hour = Math.round(w.start / HOUR) * HOUR;
 		return {window: w, countedFrom: {desktop: hour, laptop: hour, mini: hour, 'bot-1': hour, nas: hour, appserver: w.start}, byEntity: all};
@@ -163,5 +162,5 @@ export const makeReport = (now: number, opts: {tz?: string; windows?: WindowRef[
 			windows: Object.fromEntries(windows.map((w, i) => [i, part(w.byEntity[id]!, of, w.window.account)])),
 		}));
 	});
-	return {readAt: now, tz, days, entities, windows, folders, sources, pending: [], unpricedModels: ['gemini-hydro-preview'], relayLimits, agyLimits: agy};
+	return {readAt: now, tz, days, entities, windows, folders, sources, pending: [], unpricedModels: ['gemini-hydro-preview']};
 };

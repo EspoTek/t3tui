@@ -40,6 +40,7 @@ const THREAD: Thread = {
 	title: 'Fix the updater',
 	provider: 'claude',
 	model: 'Opus',
+	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
 	modeWaits: false,

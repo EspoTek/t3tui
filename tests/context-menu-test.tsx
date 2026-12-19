@@ -74,6 +74,7 @@ const thread = (machineId: string, machineName: string): Thread => ({
 	title: 'Tunnel',
 	provider: 'claude',
 	model: 'Opus',
+	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
 	modeWaits: false,

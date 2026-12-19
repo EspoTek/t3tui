@@ -126,6 +126,7 @@ const thread: Thread = {
 	title: 'Queue change',
 	provider: 'claude',
 	model: 'Claude Opus 5.5',
+	modelId: 'claude-opus-5-5',
 	effort: 'max',
 	mode: 'full-access',
 	modeWaits: false,

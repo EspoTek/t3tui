@@ -4,7 +4,7 @@ import type {SourceConfig} from './types.ts';
 
 export const SOURCES_FILE = '~/.config/t3tui/usage-sources.json';
 
-const KINDS: SourceConfig['kind'][] = ['ccusage', 'chad_llm', 'agy-limits'];
+const KINDS: SourceConfig['kind'][] = ['ccusage', 'chad_llm'];
 const SOURCE_KEYS = ['name', 'host', 'group', 'kind', 'ssh'];
 
 // `where` names the file in errors (reader:path).
@@ -28,8 +28,5 @@ export const parseSources = (content: string, where: string): SourceConfig[] => 
 	const names = sources.map(s => s.name);
 	const twice = names.filter((n, i) => names.indexOf(n) !== i);
 	if (twice.length) throw new Error(`${where} names more than one source ${[...new Set(twice)].join(', ')}`);
-	// Antigravity's limits are one account's, read in one place.
-	const agy = sources.filter(s => s.kind === 'agy-limits');
-	if (agy.length > 1) throw new Error(`${where} has more than one agy-limits entry (${agy.map(s => s.name).join(', ')}); Antigravity's limits are read in one place`);
 	return sources;
 };

@@ -45,15 +45,15 @@ const usage: Usage = makeUsage(now);
 const limits = U.limitsOf(usage);
 const report = makeReport(now, {windows: U.windowRefs(limits)});
 const THREADS = makeThreads();
-const limit = (provider: string, label: string) => {
-	const l = limits.find(x => x.provider === provider && x.window.label === label);
-	if (!l) throw new Error(`no limit ${provider} ${label}`);
+const limit = (provider: string, label: string, model: string | null = null) => {
+	const l = limits.find(x => x.provider === provider && x.window.label === label && x.window.model === model);
+	if (!l) throw new Error(`no limit ${provider} ${label} ${model}`);
 	return l;
 };
 
 // ---------------------------------------------------------------- the figures
 {
-	const fable = U.splitOf(report, limit('claude', 'Weekly · Fable'));
+	const fable = U.splitOf(report, limit('claude', '7d', 'Fable'));
 	if (fable.state !== 'split') throw new Error(`Fable window not split: ${fable.state}`);
 	const pts = (id: string) => {
 		const k = fable.cells.get(id);
@@ -62,7 +62,7 @@ const limit = (provider: string, label: string) => {
 	// desktop $100 and laptop $50 of Fable; Opus, Codex and the rest don't count.
 	same('the Fable window counts only Fable: desktop has 2/3 of the 18%', pts('desktop'), 12);
 	same('and laptop 1/3', pts('laptop'), 6);
-	same('the Fable window is a 7-day window though T3 labels it "Weekly · Fable"', limit('claude', 'Weekly · Fable').span, '7d');
+	same('the Fable window is a 7-day window', limit('claude', '7d', 'Fable').span, '7d');
 	same('mini, with no Fable use and records from partway through the window, is not known rather than none', pts('mini'), 'nologs');
 
 	const week = U.splitOf(report, limit('claude', '7d'));
@@ -78,15 +78,14 @@ const limit = (provider: string, label: string) => {
 
 	same('a window with nothing used isn’t split', U.splitOf(report, limit('codex', '7d')).state, 'unused');
 
-	// Antigravity's limits come from the relay with the report.
-	const relay = U.relayLimitsOf(report.relayLimits, report.readAt);
-	same('Antigravity’s limits are the relay’s, weekly first', relay.map(l => `${l.span} ${l.window.model}`), ['7d Gemini', '7d Claude and GPT', '5h Gemini', '5h Claude and GPT']);
-	check('marked as read with the report, not live', relay.every(l => l.readAt === report.readAt));
-	const notStarted = relay.find(l => l.span === '5h')!;
+	// Antigravity's limits, one pair for each model group.
+	const agy = limits.filter(l => l.provider === 'agy');
+	same('Antigravity’s limits, weekly first', agy.map(l => `${l.span} ${l.window.model}`), ['7d Gemini', '7d Claude and GPT', '5h Gemini', '5h Claude and GPT']);
+	const notStarted = agy.find(l => l.span === '5h')!;
 	same('one with no reset time hasn’t started, and isn’t split', [notStarted.unplaced, U.splitOf(report, notStarted).state], ['noReset', 'unused']);
-	check('T3’s windows sent to be split leave Antigravity’s to the relay', !U.windowRefs(limits).some(r => r.account === 'agy'));
-	const gemini = U.splitOf(report, relay[0]!);
-	const cg = U.splitOf(report, relay[1]!);
+	same('its started windows are sent to be split with the others', U.windowRefs(limits).filter(r => r.account === 'agy').map(r => r.model), ['Gemini', 'Claude and GPT']);
+	const gemini = U.splitOf(report, agy[0]!);
+	const cg = U.splitOf(report, agy[1]!);
 	if (gemini.state !== 'split' || cg.state !== 'split') throw new Error('Antigravity windows not split');
 	same('the Gemini window counts only Gemini models', gemini.total, 20 + 60);
 	same('the Claude and GPT window counts Claude and GPT models, in any case', cg.total, 10 + 5);
@@ -115,7 +114,6 @@ const limit = (provider: string, label: string) => {
 	const allRead = makeReport(now, {windows: U.windowRefs(limits), failed: []});
 	same('with every source read, laptop’s share is exact', boundOf(allRead, 'laptop'), 'exact');
 	same('and mini’s a lower bound', boundOf(allRead, 'mini'), 'lower');
-	same('a source of Antigravity’s limits that fails doesn’t change the shares', boundOf(makeReport(now, {windows: U.windowRefs(limits), failed: ['Antigravity limits']}), 'laptop'), 'exact');
 	const w0 = U.splitOf(report, limit('claude', '7d'));
 	const w1 = U.splitOf(allRead, limit('claude', '7d'));
 	if (w0.state !== 'split' || w1.state !== 'split') throw new Error('not split');
@@ -145,7 +143,7 @@ const limit = (provider: string, label: string) => {
 		const rows = ps.list.reduce((n, p) => n + (U.projectSum(report, ps, p, U.lastDays(report, days))?.usd ?? 0), 0);
 		check(`the projects’ $ over ${days} days add up to the machines’`, Math.abs(total - rows) < 1e-6, `${rows} of ${total}`);
 	}
-	for (const l of [...limits, ...relay].filter(q => q.window.usedPct > 0)) {
+	for (const l of limits.filter(q => q.window.usedPct > 0)) {
 		const s0 = U.splitOf(allRead, l);
 		if (s0.state !== 'split') throw new Error('not split');
 		const points = ps.list.map(p => U.projectCell(allRead, U.projectsOf(allRead, []), p, s0)).reduce((n, k) => n + (k.kind === 'pts' ? k.points : 0), 0);
@@ -155,7 +153,7 @@ const limit = (provider: string, label: string) => {
 		const of = U.projectsOf(r, THREADS);
 		return U.projectCell(r, of, of.list.find(q => named(q) === name)!, U.splitOf(r, l));
 	};
-	const orchard = cell(report, 'Orchard', limit('claude', 'Weekly · Fable'));
+	const orchard = cell(report, 'Orchard', limit('claude', '7d', 'Fable'));
 	same('a per-model window counts only that model for a project too: half of desktop’s $100 and of laptop’s $50', orchard.kind === 'pts' && [orchard.usd, Number(orchard.points.toFixed(2)), orchard.bound], [75, 9, 'either']);
 	const thread = project('scratch').members[0]!;
 	same('a missing source leaves a project’s $ a lower bound, and its share could go either way; a thread lives on one machine, so its $ stand and its share is at most what is shown', [U.projectSum(report, ps, project('Orchard'), U.lastDays(report, 1))?.partial, U.projectSum(report, ps, thread, U.lastDays(report, 1))?.partial, (k => k.kind === 'pts' && k.bound)(U.projectCell(report, ps, thread, U.splitOf(report, limit('claude', '7d'))))], [true, false, 'upper']);
@@ -344,14 +342,14 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	});
 	const first = await ui.screenWhen(x => x.includes(copy.usage.reading.limits));
 	check('the live limits show while the report is read', lineWith(first, 'Claude 7-day', '40%') !== '' && lineWith(first, 'Codex 7-day', '0%') !== '', first);
-	check('saying Antigravity’s come with the report', first.includes(copy.usage.reading.relayLater), first);
+	check('Antigravity’s among them, by model group', lineWith(first, 'Antigravity 7-day Gemini', '80%') !== '' && lineWith(first, 'Antigravity 7-day Claude and GPT', '30%') !== '', first);
 	check('before the sources file is read it says on which machine', first.includes(copy.usage.reading.asking('studio')), first);
 	check('and the line under the tabs names it too', first.includes('Reading on studio'), first);
 	const o = asked as CollectOptions | null;
 	if (!o) throw new Error('read was never called');
 	same('it reads on the machine the backend picked', o.reader, STUDIO);
 	same('for a year of days', o.days, 365);
-	same('splitting every window T3 gives a reset for', (await o.getWindows()).map(w => `${w.account} ${w.label}`), ['claude 7d', 'claude Weekly · Fable', 'claude 5h', 'codex 7d']);
+	same('splitting every window T3 gives a reset for', (await o.getWindows()).map(w => `${w.account} ${w.label}`), ['claude 7d', 'claude 7d', 'claude 5h', 'codex 7d', 'agy 7d', 'agy 7d']);
 	await acted(() =>
 		o.onProgress([
 			{name: 'desktop', state: 'done', detail: null},
@@ -393,9 +391,8 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('the summary has a row per machine with its points of each limit, as upper bounds while oldbox is missing', lineWith(s, 'desktop', '≤16.0', '≤12.0') !== '', lineWith(s, 'desktop'));
 	check('saying why on one line, naming it', s.includes(copy.usage.failedLine(['oldbox']).slice(0, 80)), s);
 	check('a share that could go either way is marked ?', lineWith(s, 'mini', '?') !== '', lineWith(s, 'mini'));
-	check('a used row with each limit’s %, Antigravity’s from the relay included', lineWith(s, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', s);
+	check('a used row with each limit’s %, Antigravity’s included', lineWith(s, copy.usage.summary.used, '40%', '18%', '80%', '30%') !== '', s);
 	check('with columns for Antigravity’s limits', lineWith(s, 'Claude', 'Antigravity') !== '' && lineWith(s, '7d Fable', '7d Gemini', '7d C+GPT') !== '', s);
-	check('noted as read with the report, not live', s.includes(copy.usage.summary.relayLimits('TIME').split('TIME')[0]!), s);
 	check('and the $ as they were, with no bound', lineWith(s, 'laptop', '$441') !== '' && !lineWith(s, 'laptop').includes('≤$'), lineWith(s, 'laptop'));
 	check('failed sources are flagged on the summary', lineWith(s, '≤', 'oldbox', 'missing') !== '', s);
 	check('and on the line under the tabs', s.includes(copy.usage.failedCount(1)), s);
@@ -478,11 +475,9 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	check('failed sources are listed on Sources with their error in full', lineWith(sources, 'oldbox', copy.usage.sources.failed) !== '' && sources.includes('oldbox: ssh: connect to host oldbox port 22: Connection timed out'), sources);
 	check('Sources says OpenCode counts toward no limit', sources.includes(copy.usage.sources.noLimit(['OpenCode'])), sources);
 	check('and Hermes, which counts, isn’t named there', !sources.includes('Which account Hermes'), sources);
-	check('Antigravity’s limits are listed there as read with the report', lineWith(sources, 'Antigravity 7-day Gemini', '80%', 'read at') !== '' && lineWith(sources, 'Antigravity 7-day Claude and GPT', '30%') !== '', sources);
-	check('one nothing has used reads as not started', lineWith(sources, 'Antigravity 5-hour Gemini', copy.usage.notStarted) !== '', sources);
-	check('T3’s are live', lineWith(sources, 'Claude 7-day', copy.usage.sources.live) !== '', sources);
+	check('Antigravity’s limits are listed there with the others', lineWith(sources, 'Antigravity 7-day Gemini', '80%') !== '' && lineWith(sources, 'Antigravity 7-day Claude and GPT', '30%') !== '', sources);
+	check('one nothing has used reads as nothing used yet', lineWith(sources, 'Antigravity 5-hour Gemini', copy.usage.nothingUsedYet) !== '', sources);
 	check('and names a source read with no records', sources.includes(copy.usage.sources.quiet(['nas'])), sources);
-	check('the agy-limits entry is listed as a source that reads the limits, not a machine with history', lineWith(sources, 'Antigravity limits', copy.usage.sources.agyNote) !== '' && !lineWith(sources, 'Antigravity limits').includes(copy.usage.sources.noRecords), lineWith(sources, 'Antigravity limits'));
 	await ui.press('left', 'left', 'left', 'left', 'left');
 	const wrapped = await ui.screenWhen(summaryShown);
 	check('← steps back to the summary', summaryShown(wrapped));
@@ -493,20 +488,6 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	await ui.screenWhen(x => x.includes(copy.usage.readOn('studio', '')));
 	await ui.press('esc');
 	same('esc on the summary closes the view', ui.closed(), 1);
-	ui.stop();
-}
-{
-	// agy couldn't read Antigravity's limits: said with its error, and the
-	// machines' shares stay exact, since no spend is missing.
-	const r = makeReport(now, {windows: U.windowRefs(limits), failed: [], agy: 'failed'});
-	const ui = await start(async () => r, r);
-	const s = await ui.screenWhen(summaryShown);
-	check('a failed read of Antigravity’s limits is said, with its error', s.includes(copy.usage.agyFailed('Antigravity limits', 'ssh: connect').slice(0, 60)), s);
-	check('and leaves the shares exact', lineWith(s, 'laptop', '22.0') !== '' && !lineWith(s, 'laptop').includes('≤') && !s.includes(copy.usage.failedLine(['Antigravity limits']).slice(0, 20)), lineWith(s, 'laptop'));
-	check('with no Antigravity columns', !lineWith(s, copy.usage.summary.title).includes('Antigravity'), lineWith(s, copy.usage.summary.title));
-	await ui.press('6');
-	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
-	check('Sources lists it as failed, with its error', lineWith(src, 'Antigravity limits', copy.usage.sources.failed) !== '' && src.includes('Antigravity limits: ssh: connect to host'), src);
 	ui.stop();
 }
 {
@@ -525,17 +506,6 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	ui.stop();
 }
 {
-	// No agy-limits entry in the sources file.
-	const r = makeReport(now, {windows: U.windowRefs(limits), agy: 'not set up'});
-	const ui = await start(async () => r, r);
-	const s = await ui.screenWhen(summaryShown);
-	check('with no agy-limits entry the summary says how to set it up', s.includes(copy.usage.agyNotSetUp), s);
-	await ui.press('6');
-	const src = await ui.screenWhen(x => x.includes(copy.usage.sources.readWith));
-	check('and so does Sources', src.includes(copy.usage.agyNotSetUp), src);
-	ui.stop();
-}
-{
 	// A window that is used while no machine read logged any of it says so,
 	// rather than showing everyone at none of it.
 	const quiet = structuredClone(report);
@@ -549,7 +519,7 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 {
 	// A window read before this one began isn't split from the old figures.
 	const old = makeReport(now, {windows: U.windowRefs(U.limitsOf(makeUsage(now - 7 * DAY)))});
-	const fable = U.splitOf(old, limit('claude', 'Weekly · Fable'));
+	const fable = U.splitOf(old, limit('claude', '7d', 'Fable'));
 	same('a report read in an earlier window isn’t used to split this one', fable.state === 'unsplit' ? fable.why : fable.state, 'notRead');
 }
 

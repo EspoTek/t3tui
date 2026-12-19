@@ -6,17 +6,18 @@ import {useEffect, useState} from 'react';
 import {Box, Text} from 'ink';
 import stringWidth from 'string-width';
 import {c} from './theme.ts';
-import type {Thread, ThreadDetail, Usage} from './model.ts';
+import {counts, windowName, type Thread, type ThreadDetail, type Usage, type UsageWindow} from './model.ts';
 import {bar, pctColor} from './ui.tsx';
 
 // The statusline is your own ~/.claude/statusline.sh, fed the same JSON Claude
 // Code gives it: the model and effort, the folder, repo and worktree, the
 // session name, how full the context window is, and the usage windows. It also
 // gets the machine the thread works on, which Claude Code doesn't send. Only
-// the current thread's agent's usage goes in, as the script's 5h and 7d
-// windows (⌘U shows every agent); a window T3 doesn't report is left out, as
-// Claude Code leaves it out. The script's third line, the full-width colour
-// band, is left out.
+// the windows that count the current thread's model go in (⌘U shows every
+// agent's), as the script's 5h and 7d windows; a window T3 doesn't report is
+// left out, as Claude Code leaves it out. An Antigravity thread's are its
+// model group's (Gemini, or Claude and GPT). The script's third line, the
+// full-width colour band, is left out.
 //
 // Claude Code's JSON has no place for a model's own weekly limit (Fable has
 // one, separate from the limit across all models), so the script can't show
@@ -54,11 +55,18 @@ const fitColumns = (text: string, columns: number) => {
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const shownWidth = (line: string) => stringWidth(line.replace(ANSI, ''));
 
-const scriptInput = (thread: Thread, title: string, context: ThreadDetail['context'], usage: Usage, local: boolean) => {
-	const mine = usage.find(u => u.provider === thread.provider);
-	const win = (label: string) => mine?.windows.find(w => w.label === label);
-	const five = win('5h');
-	const week = win('7d');
+// The thread's windows, each only when T3 reports one that counts its model:
+// its agent's 5-hour one, its 7-day one (the one for every model, or else its
+// model group's), and a 7-day one for its model alone beside that.
+export const windowsOf = (thread: Pick<Thread, 'provider' | 'modelId'>, usage: Usage) => {
+	const mine = (usage.find(u => u.provider === thread.provider)?.windows ?? []).filter(w => counts(w, thread.modelId));
+	const five = mine.find(w => w.label === '5h');
+	const week = mine.find(w => w.label === '7d' && w.model === null) ?? mine.find(w => w.label === '7d');
+	const own = mine.find(w => w.label === '7d' && w !== week);
+	return {five, week, own};
+};
+
+const scriptInput = (thread: Thread, title: string, context: ThreadDetail['context'], five: UsageWindow | undefined, week: UsageWindow | undefined, local: boolean) => {
 	return JSON.stringify({
 		model: {display_name: thread.model},
 		effort: thread.effort ? {level: thread.effort} : undefined,
@@ -96,12 +104,12 @@ const runScript = (input: string): Promise<string[]> =>
 	});
 
 export const StatusLine = ({thread, context, usage, local, width}: {thread: Thread; context: ThreadDetail['context']; usage: Usage; local: boolean; width: number}) => {
-	const own = usage.find(u => u.provider === thread.provider)?.windows.find(w => w.model !== null && thread.model.toLowerCase().includes(w.model.toLowerCase()));
+	const {five, week, own} = windowsOf(thread, usage);
 	// What t3tui adds after the script's second line.
-	const ownText = own ? `  7d ${own.model} ${bar(own.usedPct)} ${own.usedPct}%` : '';
+	const ownText = own ? `  ${windowName(own)} ${bar(own.usedPct)} ${own.usedPct}%` : '';
 	// Two columns of indent, as Claude Code places it.
 	const room = width - 2 - ownText.length;
-	const input = scriptInput(thread, thread.title, context, usage, local);
+	const input = scriptInput(thread, thread.title, context, five, week, local);
 	const [lines, setLines] = useState<string[]>([]);
 	const [error, setError] = useState<string | null>(null);
 	const [tick, setTick] = useState(0);
@@ -122,7 +130,7 @@ export const StatusLine = ({thread, context, usage, local, width}: {thread: Thre
 				const over = shownWidth(out[STATUS_HEIGHT - 1] ?? '') - room;
 				const titleWidth = stringWidth(thread.title);
 				if (over <= 0 || titleWidth <= MIN_TITLE) return out;
-				return runScript(scriptInput(thread, fitColumns(thread.title, Math.max(MIN_TITLE, titleWidth - over)), context, usage, local));
+				return runScript(scriptInput(thread, fitColumns(thread.title, Math.max(MIN_TITLE, titleWidth - over)), context, five, week, local));
 			})
 			.then(
 				out => {
@@ -150,7 +158,7 @@ export const StatusLine = ({thread, context, usage, local, width}: {thread: Thre
 						{own && i === STATUS_HEIGHT - 1 ? (
 							<>
 								{'  '}
-								<Text color="gray">{`7d ${own.model}`}</Text> <Text color={pctColor(own.usedPct)}>{`${bar(own.usedPct)} ${own.usedPct}%`}</Text>
+								<Text color="gray">{windowName(own)}</Text> <Text color={pctColor(own.usedPct)}>{`${bar(own.usedPct)} ${own.usedPct}%`}</Text>
 							</>
 						) : null}
 					</Text>

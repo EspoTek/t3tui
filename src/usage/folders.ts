@@ -267,7 +267,7 @@ try {
 			windows: {}, git: {},
 		};
 	}
-	if (MODE === 'full' && (cache.tz !== CUTS[0].tz || !cache.since || cache.since > CUTS[0].since)) {
+	if ((cache.tz !== CUTS[0].tz || !cache.since || cache.since > CUTS[0].since)) {
 		cache.tz = CUTS[0].tz;
 		cache.since = CUTS[0].since;
 		cache.claude = {};
@@ -294,7 +294,7 @@ try {
 	};
 
 	const cutsFor = agent => [...CUTS.entries()].filter(([, cut]) => cut.agents.includes(agent));
-	const isHistory = cutIdx => MODE === 'full' && cutIdx === 0;
+	const isHistory = cutIdx => cutIdx === 0;
 	const sinceDayOf = since => since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
 	const MARGIN = 86_400_000;
 
@@ -534,7 +534,6 @@ try {
 	};
 
 	const runOtherAgents = async () => {
-		if (MODE !== 'full') return null;
 		const raw0 = await runCcusage(['daily', '--by-agent'], CUTS[0], {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
 		const other0 = parseDailyReport(raw0, a => a !== 'claude' && a !== 'codex' && a !== 'antigravity');
 		addTotal(0, other0.days, other0.unpriced);
@@ -569,7 +568,7 @@ try {
 
 	// If Antigravity folder splitting failed, its totals from otherAgents (or direct reads) stand.
 	if (agyFailed) {
-		if (otherInfo) addTotal(0, otherInfo.agy0.days, otherInfo.agy0.unpriced);
+		addTotal(0, otherInfo.agy0.days, otherInfo.agy0.unpriced);
 		await Promise.all(cutsFor('antigravity').filter(([i]) => !isHistory(i)).map(async ([cutIdx, cut]) => {
 			const raw = await runCcusage(['daily', '--by-agent'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
 			const res = parseDailyReport(raw, a => a === 'antigravity');
@@ -577,7 +576,7 @@ try {
 		}));
 	}
 	// Non-folder agents (e.g. Hermes) for window cuts, only when cut 0 actually had any.
-	if (otherInfo?.hasOther) {
+	if (otherInfo.hasOther) {
 		await Promise.all(CUTS.slice(1).map(async (cut, idx) => {
 			if (!cut.agents.includes('claude') && !cut.agents.includes('codex')) return;
 			const raw = await runCcusage(['daily', '--by-agent'], cut, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
@@ -649,12 +648,12 @@ try {
 }
 `;
 
-export const ccusageSourceCommand = (cuts: Cut[], mode: 'full' | 'agy-cuts' = 'full'): string => {
+export const ccusageSourceCommand = (cuts: Cut[]): string => {
 	const dated = cuts.map(cut => {
 		const day = cut.since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
 		return {...cut, startMs: startOfDay(day, cut.tz)};
 	});
-	const header = `const CCUSAGE_PKG = ${JSON.stringify(CCUSAGE)};\nconst CCUSAGE_VER = ${JSON.stringify(CCUSAGE_VER)};\nconst MODE = ${JSON.stringify(mode)};\nconst CUTS = ${JSON.stringify(dated)};\n`;
+	const header = `const CCUSAGE_PKG = ${JSON.stringify(CCUSAGE)};\nconst CCUSAGE_VER = ${JSON.stringify(CCUSAGE_VER)};\nconst CUTS = ${JSON.stringify(dated)};\n`;
 	const program = Buffer.from(header + HELPER).toString('base64');
 	return `${CCUSAGE_ENV} node --no-warnings --input-type=module -e 'import "data:text/javascript;base64,${program}"'`;
 };

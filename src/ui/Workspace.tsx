@@ -2,7 +2,7 @@ import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react'
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {ModelChoice, ModelOffer, MovePlan, Msg, Project, Thread} from './model.ts';
+import {windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type Project, type Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -265,7 +265,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}, []);
 
 	// Keep the usage report warm in the background while connected so ⌘U is instant.
-	const usageSig = snap.usage.map(u => `${u.provider}:${u.windows.map(w => `${w.label}=${w.usedPct}@${w.resetsAt}`).join(',')}`).join('|');
+	const usageSig = snap.usage.map(u => `${u.provider}:${u.windows.map(w => `${windowName(w)}=${w.usedPct}@${w.resetsAt}`).join(',')}`).join('|');
 	useEffect(() => {
 		if (snap.connection.state !== 'ready' || dialog === 'usage' || !('usageReader' in backend)) return;
 		const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -1011,6 +1011,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				providerInstanceId: draft.model.providerInstanceId,
 				runId: null,
 				model: draft.model.name,
+				modelId: draft.model.id,
 				effort: draft.effort,
 				mode: draft.mode,
 				modeWaits: false,
@@ -1210,7 +1211,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			setDrafts(ds => ds.filter(x => x.id !== d.id));
 			setOpenDraftId(null);
 			// The message and the spinner show now; T3's thread takes their place when it arrives.
-			setStarting({draftId: d.id, thread: {...pseudo, provider: d.model.provider, providerInstanceId: d.model.providerInstanceId, model: d.model.name, effort: d.effort, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
+			setStarting({draftId: d.id, thread: {...pseudo, provider: d.model.provider, providerInstanceId: d.model.providerInstanceId, model: d.model.name, modelId: d.model.id, effort: d.effort, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
 			awaiting.current = 'starting';
 			setCurrentId(null);
 			act(

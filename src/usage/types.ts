@@ -14,11 +14,7 @@
 //   which records per-minute token totals per app (`python -m chad_llm.usage`).
 //   It becomes one Entity per app. Its tokens are priced here from LiteLLM's
 //   price list, the list ccusage prices with.
-// - An `agy-limits` entry names the machine Antigravity's limits are read
-//   on with `agy -p /usage` (RelayLimit), since T3 doesn't report them: a
-//   machine where agy is signed in in a way an ssh session can use (not a
-//   Mac, whose keychain an ssh session can't open). There is at most one.
-// - The other accounts' limits (used %, reset time) come live from T3
+// - The accounts' limits (used %, reset time) come live from T3
 //   (Snapshot.usage). The report splits each window's API-equivalent $ by
 //   machine and model.
 //
@@ -33,7 +29,7 @@
 // entry whose host is the reader's own (compared without case) runs on the
 // reader directly and its `ssh` isn't used there, since a machine often
 // can't ssh to itself.
-export type SourceKind = 'ccusage' | 'chad_llm' | 'agy-limits';
+export type SourceKind = 'ccusage' | 'chad_llm';
 export type SourceConfig = {name: string; host: string; group: string; kind: SourceKind; ssh: string[]};
 
 // What one agent spent on one model. `agent` is ccusage's agent id (claude,
@@ -85,17 +81,6 @@ export type SourceStatus =
 	| {name: string; kind: SourceKind; group: string; ok: true; entities: string[]; seconds: number; note: string | null; folderProblems: FolderProblem[]}
 	| {name: string; kind: SourceKind; group: string; ok: false; error: string; seconds: number};
 
-// An Antigravity limit as `agy -p /usage` gives it, read through the reader,
-// on the machine the agy-limits entry names (T3 doesn't report
-// Antigravity's). agy prints one tab-separated line per window, e.g.
-//   Gemini Models\tWeekly Limit Remaining\t15%\t2026-12-13T03:11:18Z
-//   Claude and GPT models\tFive Hour Limit Remaining\t100%\t
-// `model` is the model group ('Gemini', 'Claude and GPT'); resetsAt is null
-// for a window nothing has used yet (agy gives no reset time for one, and
-// then reports 100% remaining). Read once per report, so it is as fresh as
-// the report, not live like T3's.
-export type RelayLimit = {account: 'agy'; label: '7d' | '5h'; model: string; usedPct: number; resetsAt: number | null};
-
 // One folder agents ran in, on one source, and what it is a folder of. Only
 // facts read on the source itself: the view groups folders into projects.
 export type FolderInfo = {
@@ -144,16 +129,7 @@ export type UsageReport = {
 	sources: SourceStatus[];
 	pending: string[]; // spend sources still being read, empty on the completed report
 	unpricedModels: string[]; // models with tokens but no known price
-	// Antigravity's limits, read through the reader, on the machine the
-	// agy-limits entry names. Their windows (those with a reset time) are
-	// split like T3's: they are in `windows` too.
-	relayLimits: RelayLimit[];
 	folders: FolderSpend[];
-	// Whether relayLimits holds Antigravity's limits: 'read' it does; 'failed'
-	// the agy-limits entry's read failed (its SourceStatus has the error);
-	// 'not set up' the sources file has no agy-limits entry. relayLimits is
-	// empty unless 'read'.
-	agyLimits: 'read' | 'failed' | 'not set up';
 };
 
 // Progress while a report is read (several seconds over ssh): the view shows
@@ -162,8 +138,6 @@ export type SourceProgress = {
 	name: string;
 	state: 'waiting' | 'reading' | 'done' | 'failed';
 	detail: string | null;
-	// Available on success, so the first screen needn't wait for slower machines.
-	relayLimits?: RelayLimit[];
 };
 
 // The agents and what each one draws on. `account` is the subscription whose

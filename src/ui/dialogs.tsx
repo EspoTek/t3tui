@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {FoundRepo, Machine, ModelChoice, ModelOffer, ModellessAgent, MovePlan, MoveTarget, Msg, Project, Snapshot, Usage} from './model.ts';
+import {windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOffer, type ModellessAgent, type MovePlan, type MoveTarget, type Msg, type Project, type Snapshot, type Usage} from './model.ts';
 import type {DefaultMachine, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {defaultModelOf, localModels} from './defaults.ts';
@@ -592,15 +592,22 @@ export const SettledPanel = ({width, threadId, thread, celebration, onDone}: {wi
 // ---------------------------------------------------------------- usage on the model picker
 
 // How much of each limit a service has used, on its heading in the model picker.
+// A model group with more than one window (Antigravity's Gemini, and Claude
+// and GPT) is named once, in front of them: "Gemini 5h ▓░ 7%   7d ▓▓ 99%",
+// which keeps both of Antigravity's groups on a heading of usual width.
 const UsageWindows = ({windows}: {windows: Usage[number]['windows']}) => (
 	<>
-		{windows.map(w => (
-			<Text key={w.label}>
-				<Text color={c.muted}>{`${w.label} `}</Text>
-				<Text color={pctColor(w.usedPct)}>{bar(w.usedPct, 8)}</Text>
-				<Text color={pctColor(w.usedPct)}>{` ${w.usedPct}%   `}</Text>
-			</Text>
-		))}
+		{windows.map((w, i) => {
+			const shared = w.model !== null && windows.filter(x => x.model === w.model).length > 1;
+			const name = shared ? (windows[i - 1]?.model === w.model ? w.label : `${w.model} ${w.label}`) : windowName(w);
+			return (
+				<Text key={windowName(w)}>
+					<Text color={c.muted}>{`${name} `}</Text>
+					<Text color={pctColor(w.usedPct)}>{bar(w.usedPct, 8)}</Text>
+					<Text color={pctColor(w.usedPct)}>{` ${w.usedPct}%   `}</Text>
+				</Text>
+			);
+		})}
 	</>
 );
 

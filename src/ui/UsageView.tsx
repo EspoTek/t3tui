@@ -201,9 +201,6 @@ const limitName = (l: U.Limit, wide: boolean, withAccount: boolean, withModel = 
 	const what = span === null ? l.window.label : `${span}${withModel && l.window.model ? ` ${l.window.model}` : ''}`;
 	return withAccount ? `${l.accountLabel} ${what}` : what;
 };
-// What a limit with nothing used says: Antigravity's give no reset time until
-// something uses them, so theirs haven't started.
-const unusedText = (l: U.Limit) => (l.readAt !== null && l.window.resetsAt === null ? copy.usage.notStarted : copy.usage.nothingUsedYet);
 // Points with how far they can be trusted: ≥ a lower bound, ≤ an upper bound,
 // ~ could be bigger or smaller.
 const ptsText = (k: Extract<U.Cell, {kind: 'pts'}>) =>
@@ -223,8 +220,8 @@ type Ctx = {
 	projects: U.Projects | null;
 };
 const ctxOf = (report: UsageReport, projects: U.Projects | null, live: U.Limit[], now: number): Ctx => {
-	// T3's limits on the three accounts, then Antigravity's from the report.
-	const limits = [...live.filter(l => l.account !== null), ...U.relayLimitsOf(report.relayLimits, report.readAt).filter(l => current(l, now))];
+	// T3's limits on the three accounts.
+	const limits = live.filter(l => l.account !== null);
 	const groups = U.groupsOf(report).map((gr, i) => ({...gr, color: GROUP_COLORS[i % GROUP_COLORS.length]!}));
 	const all = groups.flatMap(gr => gr.entities);
 	return {
@@ -290,19 +287,12 @@ const billedSegs = (x: Ctx, W: number): Seg[] => {
 		...(W >= 100 ? ([[` (${who.join(', ')})`, c.muted]] as Seg[]) : []),
 	];
 };
-// Sources of spend that couldn't be read, and Antigravity's limits when agy
-// couldn't read them or isn't set up to: a line each.
-// `line` words the first, which isn't the same for projects as for machines.
+// Sources of spend that couldn't be read, every one on one line: Sources has
+// each one's error. `line` words it, which isn't the same for projects as for
+// machines.
 const failedLines = (x: Ctx, line: (names: string[]) => string): Seg[][] => {
 	const failed = U.failedSources(x.report);
-	const spend = failed.filter(s => U.SPEND_KINDS.includes(s.kind));
-	const agy = failed.filter(s => s.kind === 'agy-limits');
-	return [
-		// Every one that couldn't be read on one line: Sources has each one's error.
-		spend.length ? [[line(spend.map(s => s.name)), c.err]] : [],
-		...agy.map((s): Seg[] => [[copy.usage.agyFailed(s.name, s.error), c.err]]),
-		x.report.agyLimits === 'not set up' ? [[copy.usage.agyNotSetUp, c.warn]] : [],
-	];
+	return failed.length ? [[[line(failed.map(s => s.name)), c.err]]] : [];
 };
 // Models with tokens and no list price, and which of `on` (machines, or
 // projects) used them: in no $ and no split.
@@ -373,7 +363,8 @@ const table = (g: Grid, W: number, H: number, x: Ctx, t: {title: string; subtitl
 		g.right(right, 1, [[fit(label, w).trimEnd(), color]]);
 		g.right(right, 2, [[pctText(l.window.usedPct), pctCol(l.window.usedPct), true]]);
 		if (!compact) g.put(edge(i), 3, gauge(l.window.usedPct, U.elapsedPct(l, x.now), w, color));
-		const reset = l.window.resetsAt === null ? (l.readAt === null ? '—' : copy.usage.unused) : duration(l.window.resetsAt - x.now);
+		// A window nothing has used may have no reset time yet (Antigravity's).
+		const reset = l.window.resetsAt === null ? (l.window.usedPct === 0 ? copy.usage.unused : '—') : duration(l.window.resetsAt - x.now);
 		g.right(right, resetY, [[fit(reset.length > w ? reset.replace(' ', '') : reset, w).trimEnd(), c.muted]]);
 	});
 	g.put(0, top - 1, [['─'.repeat(W), FRAME]]);
@@ -446,7 +437,6 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: n
 	const unknown = quiet.filter(e => !none.includes(e));
 	const unsplit = x.limits.filter(l => split(x, l).state === 'unsplit').map(fullName);
 	const unknownCells = x.limits.some(l => x.all.some(e => cellOf(x, l, e).kind === 'unknown'));
-	const relayAt = x.limits.find(l => l.readAt !== null)?.readAt ?? null;
 	const splitUnpriced = x.limits.flatMap(l => {
 		const s = split(x, l);
 		return s.state === 'split' ? s.unpriced : [];
@@ -455,7 +445,6 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: n
 		billedSegs(x, W),
 		...failedLines(x, copy.usage.failedLine),
 		unknownCells ? [[copy.usage.summary.unknownShare, c.muted]] : [],
-		relayAt !== null ? [[copy.usage.summary.relayLimits(clock(relayAt, x.now)), c.muted]] : [],
 		unloggedSegs(x),
 		none.length || unknown.length ? [[copy.usage.summary.quiet(none.map(e => e.label), unknown.map(e => e.label)), c.muted]] : [],
 		unsplit.length ? [[copy.usage.summary.unsplit(unsplit), c.muted]] : [],
@@ -572,7 +561,7 @@ const detail = (g: Grid, W: number, H: number, x: Ctx, {who, about, at, of, mach
 				: k.kind === 'unknown'
 					? [[copy.usage.machine.unknownShare(pctText(usedThen)), c.muted], [`  ${money(k.usd)}`, c.muted]]
 				: k.kind === 'unused'
-					? [[unusedText(l), c.muted]]
+					? [[copy.usage.nothingUsedYet, c.muted]]
 					: k.kind === 'nologs'
 						? [[copy.usage.machine.noRecordsForWindow, c.muted]]
 						: k.kind === 'none'
@@ -843,8 +832,6 @@ const modelsTab = (g: Grid, W: number, H: number, x: Ctx, ri: number) => {
 // ================================================================== tab 6: Sources
 // Returns how far it can scroll.
 const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scroll: number): number => {
-	// T3's, then Antigravity's from the report, as the summary has them.
-	const all = [...live, ...x.limits.filter(l => l.readAt !== null)];
 	const r = x.report;
 	type Row = Seg[];
 	const nw = 20;
@@ -862,9 +849,8 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 			[fit(s.group, gw), c.muted],
 			[fit(W < 100 && s.kind === 'chad_llm' ? s.kind : copy.usage.sources.kind[s.kind], kw), c.muted],
 			s.ok ? [fit(`${gl.tick} ${copy.usage.sources.read(s.seconds)}`, sw), c.ok] : [fit(`${gl.cross} ${copy.usage.sources.failed}`, sw), c.err],
-			// A source of Antigravity's limits keeps no records of spend.
-			[fit(s.kind === 'agy-limits' ? '' : s.ok ? (from ? longDay(from) : copy.usage.sources.noRecords) : '—', fw), s.ok && from ? undefined : c.muted],
-			W < 100 ? [''] : s.ok && s.folderProblems.length ? [copy.usage.sources.foldersFailed, c.err] : s.ok ? [s.note ?? (s.kind === 'chad_llm' ? copy.usage.sources.apps(s.entities.length) : s.kind === 'agy-limits' ? copy.usage.sources.agyNote : ''), c.muted] : [s.error, c.err],
+			[fit(s.ok ? (from ? longDay(from) : copy.usage.sources.noRecords) : '—', fw), s.ok && from ? undefined : c.muted],
+			W < 100 ? [''] : s.ok && s.folderProblems.length ? [copy.usage.sources.foldersFailed, c.err] : s.ok ? [s.note ?? (s.kind === 'chad_llm' ? copy.usage.sources.apps(s.entities.length) : ''), c.muted] : [s.error, c.err],
 		]);
 	}
 	// What went wrong with each source that couldn't be read, in full.
@@ -878,15 +864,15 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 	}
 	// The limits, from T3, and how each was split.
 	lines.push([]);
-	lines.push([[fit(copy.usage.sources.limit, nw + gw) + fit(copy.usage.sources.used, 8) + fit(copy.usage.sources.asOf, 14) + copy.usage.sources.splitHow, c.muted]]);
-	for (const l of all) {
+	lines.push([[fit(copy.usage.sources.limit, nw + gw) + fit(copy.usage.sources.used, 8) + copy.usage.sources.splitHow, c.muted]]);
+	for (const l of live) {
 		const s = l.account ? x.splits.get(l.key) : undefined;
 		const how =
 			l.unplaced === 'noAccount'
 				? copy.usage.sources.noAccount
 				: l.unplaced === 'noReset'
 					? l.window.usedPct === 0
-						? unusedText(l)
+						? copy.usage.nothingUsedYet
 						: copy.usage.sources.noReset
 					: l.unplaced === 'noLength'
 						? copy.usage.sources.noLength(l.window.label)
@@ -898,15 +884,13 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 		lines.push([
 			[fit(fullName(l), nw + gw), accountColor(l)],
 			[fit(pctText(l.window.usedPct), 8), pctCol(l.window.usedPct), true],
-			[fit(l.readAt === null ? copy.usage.sources.live : copy.usage.sources.readAt(clock(l.readAt, x.now)), 14), c.muted],
 			[how, l.unplaced && l.unplaced !== 'noReset' ? c.warn : c.muted],
 		]);
 	}
-	if (!all.length) lines.push([[copy.usage.noLimits, c.muted]]);
+	if (!live.length) lines.push([[copy.usage.noLimits, c.muted]]);
 	const quiet = U.quietSources(r);
 	const agents = U.unaccountedAgents(r).map(a => agentInfo(a).label);
 	const notes = present(
-		r.agyLimits === 'not set up' ? [[copy.usage.agyNotSetUp, c.warn]] : [],
 		quiet.length ? [[copy.usage.sources.quiet(quiet.map(s => s.name)), c.muted]] : [],
 		agents.length ? [[copy.usage.sources.noLimit(agents), c.muted]] : [],
 		[[copy.usage.sources.countedHow, c.muted]],
@@ -926,20 +910,17 @@ const sourcesTab = (g: Grid, W: number, H: number, x: Ctx, live: U.Limit[], scro
 const STATE_GLYPH: Record<SourceProgress['state'], [string, string]> = {waiting: [gl.pending, c.muted], reading: ['', c.accent], done: [gl.tick, c.ok], failed: [gl.cross, c.err]};
 const reading = (g: Grid, W: number, H: number, live: U.Limit[], busy: {reader: string; progress: SourceProgress[] | null} | null, tick: number, now: number) => {
 	const progress = busy?.progress ?? null;
-	const relay = progress?.find(p => p.relayLimits)?.relayLimits;
-	const limits = relay ? [...live, ...U.relayLimitsOf(relay, now).filter(l => current(l, now))] : live;
 	let y = 0;
 	g.put(0, y++, [[copy.usage.reading.limits, c.accent, true], [copy.usage.reading.limitsSubtitle, c.muted]], W);
-	const lab = Math.min(36, Math.max(22, ...limits.map(l => fullName(l).length + 1)));
+	const lab = Math.min(36, Math.max(22, ...live.map(l => fullName(l).length + 1)));
 	const bw = Math.min(52, W - lab - 26);
-	for (const l of limits) {
+	for (const l of live) {
 		g.put(0, y, [[fit(fullName(l), lab), accountColor(l)]]);
 		g.put(lab, y, gauge(l.window.usedPct, U.elapsedPct(l, now), bw, accountColor(l)));
 		g.put(lab + bw + 1, y++, [[pctText(l.window.usedPct).padStart(4), pctCol(l.window.usedPct), true], [l.ref ? `  ${copy.usage.resetsIn}${duration(l.ref.resetsAt - now)}` : '', c.muted]], W);
 	}
-	if (!limits.length) g.put(0, y++, [[copy.usage.noLimits, c.muted]], W);
+	if (!live.length) g.put(0, y++, [[copy.usage.noLimits, c.muted]], W);
 	if (!progress) {
-		g.put(0, y++, [[copy.usage.reading.relayLater, c.muted]], W);
 		if (busy) g.put(0, y + 1, [[`${gl.spinner[tick % gl.spinner.length]} `, c.accent], [copy.usage.reading.asking(busy.reader), c.muted]], W);
 		return;
 	}

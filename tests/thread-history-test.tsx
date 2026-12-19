@@ -48,6 +48,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	title: `Title ${id}`,
 	provider: 'claude',
 	model: 'Opus',
+	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
 	modeWaits: false,

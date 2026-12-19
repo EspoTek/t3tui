@@ -8,7 +8,8 @@ import type {UsageReport} from './types.ts';
 
 export type CachedUsage = {report: UsageReport; reader: string};
 
-const VERSION = 1;
+// 2: Antigravity's limits come from T3, not from an agy-limits source.
+const VERSION = 2;
 const cacheFile = () =>
 	process.env['T3TUI_USAGE_CACHE'] ??
 	(process.env['T3TUI_SETTINGS'] ? join(dirname(process.env['T3TUI_SETTINGS']), 'usage-report.json') : join(homedir(), '.cache', 't3tui', 'usage-report.json'));
@@ -25,9 +26,7 @@ const isReport = (v: unknown): v is UsageReport => {
 		Array.isArray(o['sources']) &&
 		Array.isArray(o['pending']) &&
 		Array.isArray(o['unpricedModels']) &&
-		Array.isArray(o['folders']) &&
-		Array.isArray(o['relayLimits']) &&
-		(o['agyLimits'] === 'read' || o['agyLimits'] === 'failed' || o['agyLimits'] === 'not set up')
+		Array.isArray(o['folders'])
 	);
 };
 

@@ -11,10 +11,10 @@
 //   it ran), a per-model window counts only that model, a
 //   window with nothing used isn't split, and a window that can't be placed
 //   in time isn't split at all. The same split is cut by project.
-import type {Provider, Thread, Usage, UsageWindow} from '../ui/model.ts';
+import {counts, type Provider, type Thread, type Usage, type UsageWindow} from '../ui/model.ts';
 import {dateIn as dayIn} from './time.ts';
 import {addSpend} from './spend.ts';
-import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type RelayLimit, type SourceKind, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
+import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -24,21 +24,15 @@ const DAY = 24 * HOUR;
 // The account each of T3's providers draws on. 'other' is none of the three.
 const ACCOUNT_OF: Record<Provider, WindowRef['account'] | null> = {claude: 'claude', codex: 'codex', agy: 'agy', other: null};
 
-// How long a window is, from what T3 says about it. src/t3/backend.ts labels
-// the session window '5h' and the first weekly one '7d'; any further weekly
-// window keeps T3's label ("Weekly · Fable") but has `model` set, which
-// backend.ts does only for an id of seven_day_<model>, so it is 7 days too.
-// Anything else has no known length.
-const spanOf = (w: UsageWindow): '5h' | '7d' | null => (w.label === '5h' ? '5h' : w.label === '7d' || w.model !== null ? '7d' : null);
+// How long a window is: src/t3/backend.ts (usageOf) labels a session window
+// '5h' and a weekly one '7d'. Anything else has no known length.
+const spanOf = (w: UsageWindow): '5h' | '7d' | null => (w.label === '5h' || w.label === '7d' ? w.label : null);
 const SPAN_MS = {'5h': 5 * HOUR, '7d': 7 * DAY};
 
 // A usage window, and where it sits in time when that is known. `ref` is
-// null for a window that can't be placed: `unplaced` says why. `readAt` is
-// null for T3's, which are live, and when the report was read for
-// Antigravity's, which the relay reads with the report (RelayLimit).
+// null for a window that can't be placed: `unplaced` says why.
 export type Limit = {
 	key: string;
-	readAt: number | null;
 	provider: Provider;
 	accountLabel: string; // T3's name for the agent, e.g. Claude
 	account: WindowRef['account'] | null;
@@ -56,24 +50,13 @@ export const limitsOf = (usage: Usage): Limit[] =>
 			const unplaced = account === null ? 'noAccount' : w.resetsAt === null ? 'noReset' : span === null ? 'noLength' : null;
 			const ref: WindowRef | null =
 				unplaced === null ? {account: account!, label: w.label, model: w.model, start: w.resetsAt! - SPAN_MS[span!], resetsAt: w.resetsAt!, usedPct: w.usedPct} : null;
-			return {key: `${u.provider}|${u.label}|${w.label}|${w.model ?? ''}`, readAt: null, provider: u.provider, accountLabel: u.label, account, window: w, span, ref, unplaced};
+			return {key: `${u.provider}|${u.label}|${w.label}|${w.model ?? ''}`, provider: u.provider, accountLabel: u.label, account, window: w, span, ref, unplaced};
 		});
 		// Each account's weekly windows first (the one for every model, then
 		// those for one model), then its 5-hour one, then anything else.
 		const rank = (l: Limit) => (l.span === '7d' ? (l.window.model === null ? 0 : 1) : l.span === '5h' ? 2 : 3);
 		return limits.map((l, i) => ({l, i})).sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i).map(x => x.l);
 	});
-
-// Antigravity's limits as the relay read them with the report. One with no
-// reset time hasn't started: nothing has used it (agy gives none then).
-export const relayLimitsOf = (limits: RelayLimit[], readAt: number): Limit[] =>
-	limits
-		.map((r): Limit => {
-			const window: UsageWindow = {label: r.label, usedPct: r.usedPct, resetsAt: r.resetsAt, model: r.model};
-			const ref: WindowRef | null = r.resetsAt === null ? null : {account: r.account, label: r.label, model: r.model, start: r.resetsAt - SPAN_MS[r.label], resetsAt: r.resetsAt, usedPct: r.usedPct};
-			return {key: `relay|${r.account}|${r.label}|${r.model}`, readAt, provider: 'agy', accountLabel: 'Antigravity', account: r.account, window, span: r.label, ref, unplaced: ref ? null : 'noReset'};
-		})
-		.sort((a, b) => (a.span === b.span ? 0 : a.span === '7d' ? -1 : 1));
 
 // The windows to ask the collector to split.
 export const windowRefs = (limits: Limit[]): WindowRef[] => limits.flatMap(l => (l.ref ? [l.ref] : []));
@@ -97,14 +80,9 @@ export const splitFor = (report: UsageReport, l: Limit): WindowSplit | null => {
 // The spend that draws on a window: use of its account, and for a
 // per-model window only the models it covers. A window's model is one name
 // ('Fable') or a group ('Claude and GPT'), whose names are the words around
-// " and "; a model is kept when its name contains any of them, in any case.
-export const modelWords = (model: string) => model.toLowerCase().split(' and ').map(w => w.trim()).filter(Boolean);
-export const keeps = (ref: WindowRef, s: ModelSpend) => {
-	if (accountOf(s) !== ref.account) return false;
-	if (ref.model === null) return true;
-	const name = s.model.toLowerCase();
-	return modelWords(ref.model).some(w => name.includes(w));
-};
+// " and "; a model is kept when its name contains any of them, in any case
+// (`counts` in ui/model.ts).
+export const keeps = (ref: WindowRef, s: ModelSpend) => accountOf(s) === ref.account && counts(ref, s.model);
 
 // ---------------------------------------------------------------- days
 
@@ -297,11 +275,6 @@ export const unpricedIn = (es: Entity[], days: string[]) => modelRows(es, days, 
 
 // ---------------------------------------------------------------- sources
 
-// The kinds of source that read spend (machines and apps); the other,
-// 'agy-limits', reads Antigravity's limits. One of those that couldn't be
-// read leaves its limits out, but takes no spend away from a split.
-export const SPEND_KINDS: SourceKind[] = ['ccusage', 'chad_llm'];
-
 export const entityOf = (report: UsageReport, id: string): Entity => {
 	const e = report.entities.find(x => x.id === id);
 	if (!e) throw new Error(`usage report: a source lists entity ${id}, which the report doesn't have`);
@@ -309,10 +282,10 @@ export const entityOf = (report: UsageReport, id: string): Entity => {
 };
 // Sources of spend read fine whose entities have no record at all.
 export const quietSources = (report: UsageReport) =>
-	report.sources.filter((s): s is Extract<SourceStatus, {ok: true}> => s.ok && SPEND_KINDS.includes(s.kind) && s.entities.every(id => entityOf(report, id).historyFrom === null));
+	report.sources.filter((s): s is Extract<SourceStatus, {ok: true}> => s.ok && s.entities.every(id => entityOf(report, id).historyFrom === null));
 export const failedSources = (report: UsageReport) => report.sources.filter((s): s is Extract<SourceStatus, {ok: false}> => !s.ok);
 // Missing spend, whether still pending or unreadable.
-export const missingSpend = (report: UsageReport) => [...report.pending, ...failedSources(report).filter(s => SPEND_KINDS.includes(s.kind)).map(s => s.name)];
+export const missingSpend = (report: UsageReport) => [...report.pending, ...failedSources(report).map(s => s.name)];
 // The first day any of a source's entities has a record; null for none.
 export const historyOfSource = (report: UsageReport, source: string): string | null => {
 	const days = report.entities.filter(e => e.source === source && e.historyFrom !== null).map(e => e.historyFrom!);

@@ -261,10 +261,15 @@ export type Login = {
 // A sign-in under way for an agent on a machine, as its T3 reports it. `step`
 // is what it waits on you for while `phase` is waiting: a page to open,
 // where `pasteCode` says the page ends with a code (or address) to paste
-// back; a code to enter on a page; or a step only T3's own window can show.
+// back; a code to enter on a page; fields to fill in, beside a page to open
+// when `url` is set (Antigravity's code from its Google sign-in page), where
+// a `secret` field is hidden as it is typed; or a step only T3's own window
+// can show.
+export type SignInField = {name: string; label: string; secret: boolean};
 export type SignInStep =
 	| {kind: 'browser'; id: string; url: string; consent: boolean; pasteCode: boolean}
 	| {kind: 'deviceCode'; id: string; url: string; userCode: string}
+	| {kind: 'form'; id: string; url: string | null; fields: SignInField[]}
 	| {kind: 'elsewhere'; id: string};
 export type SignIn = {
 	phase: 'idle' | 'starting' | 'waiting' | 'verifying' | 'succeeded' | 'failed' | 'cancelled';
@@ -441,6 +446,8 @@ export type Backend = {
 	startSignIn: (machineId: string, providerInstanceId: string) => Promise<string>;
 	// Agrees to open the page, for a step whose page asks for that first.
 	acceptSignIn: (machineId: string, providerInstanceId: string, flowId: string, stepId: string) => Promise<void>;
+	// A form step's fields, filled in: {field name: value}.
+	fillSignIn: (machineId: string, providerInstanceId: string, flowId: string, stepId: string, values: Record<string, string>) => Promise<void>;
 	// The code (or address) the sign-in page ended with.
 	finishSignIn: (machineId: string, providerInstanceId: string, flowId: string, code: string) => Promise<void>;
 	cancelSignIn: (machineId: string, providerInstanceId: string, flowId: string) => Promise<void>;

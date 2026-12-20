@@ -248,19 +248,24 @@ type ServerProvider = {
 // An agent's sign-in under way, as provider.auth.subscribe sends it.
 // `interaction` is the step it waits on you for: a page to open (whose end
 // has a code or address to paste back when `acceptsCallback`), a code to
-// enter on a page, a terminal or a credentials form.
-type ServerSignIn = {
+// enter on a page, a terminal or a form of fields to fill in. A form can go
+// with a page at `authorizationUrl`, which T3's own window links to beside
+// it: Antigravity's Google sign-in is a page whose end shows a code, and a
+// one-field form to paste that code into.
+export type ServerSignIn = {
 	phase: SignIn['phase'];
 	flowId: string | null;
 	message: string | null;
+	authorizationUrl: string | null;
 	interaction:
 		| null
 		| {type: 'browser'; id: string; url: string; requiresConsent: boolean; acceptsCallback?: boolean}
 		| {type: 'deviceCode'; id: string; url: string; userCode: string}
-		| {type: 'terminal' | 'credentials'; id: string};
+		| {type: 'credentials'; id: string; fields: {name: string; label: string; secret: boolean}[]}
+		| {type: 'terminal'; id: string};
 };
-// The terminal and the credentials form are left to T3's own window.
-const signInOf = (s: ServerSignIn): SignIn => {
+// The terminal is left to T3's own window.
+export const signInOf = (s: ServerSignIn): SignIn => {
 	const i = s.interaction;
 	const step: SignIn['step'] =
 		i === null
@@ -269,7 +274,9 @@ const signInOf = (s: ServerSignIn): SignIn => {
 				? {kind: 'browser', id: i.id, url: i.url, consent: i.requiresConsent, pasteCode: i.acceptsCallback === true}
 				: i.type === 'deviceCode'
 					? {kind: 'deviceCode', id: i.id, url: i.url, userCode: i.userCode}
-					: {kind: 'elsewhere', id: i.id};
+					: i.type === 'credentials'
+						? {kind: 'form', id: i.id, url: s.authorizationUrl, fields: i.fields}
+						: {kind: 'elsewhere', id: i.id};
 	return {phase: s.phase, flowId: s.flowId, message: s.message, step};
 };
 // A model and the options T3 offers for it (each one a select or an on/off
@@ -2603,6 +2610,9 @@ export const createT3Backend = (): Backend => {
 		},
 		acceptSignIn: async (machineId, providerInstanceId, flowId, stepId) => {
 			await readyEnv(machineId).conn.call('provider.auth.respond', {instanceId: providerInstanceId, flowId, interactionId: stepId, response: {type: 'browser', action: 'accept'}});
+		},
+		fillSignIn: async (machineId, providerInstanceId, flowId, stepId, values) => {
+			await readyEnv(machineId).conn.call('provider.auth.respond', {instanceId: providerInstanceId, flowId, interactionId: stepId, response: {type: 'credentials', values}});
 		},
 		finishSignIn: async (machineId, providerInstanceId, flowId, code) => {
 			await readyEnv(machineId).conn.call('provider.auth.complete', {instanceId: providerInstanceId, flowId, callbackUrl: code});

@@ -25,6 +25,8 @@ const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 const {initialState} = await import('../src/update/policy.ts');
 const {copy} = await import('../src/ui/copy.ts');
 const {loginWarning} = await import('../src/ui/Logins.tsx');
+const {signInOf} = await import('../src/t3/backend.ts');
+type ServerSignIn = import('../src/t3/backend.ts').ServerSignIn;
 
 let failures = 0;
 let lastFrame = '';
@@ -91,6 +93,7 @@ const known: Partial<Backend> = {
 	},
 	startSignIn: async (machineId, instanceId) => (calls.push(`start ${machineId} ${instanceId}`), 'flow-1'),
 	finishSignIn: async (machineId, instanceId, flowId, code) => void calls.push(`finish ${machineId} ${instanceId} ${flowId} ${code}`),
+	fillSignIn: async (machineId, instanceId, flowId, stepId, values) => void calls.push(`fill ${machineId} ${instanceId} ${flowId} ${stepId} ${JSON.stringify(values)}`),
 	cancelSignIn: async (machineId, instanceId, flowId) => void calls.push(`cancel ${machineId} ${instanceId} ${flowId}`),
 	checkLogin: async (machineId, instanceId) => {
 		calls.push(`check ${machineId} ${instanceId}`);
@@ -265,6 +268,80 @@ calls.length = 0;
 await press('enter');
 await until(() => calls.some(x => x.startsWith('start')));
 check('and Enter signs in that one', calls.includes('start pro claudeAgent'), JSON.stringify(calls));
+await press('esc');
+await screenWhen(x => x.includes(copy.logins.subtitle));
+await press('esc');
+await screenWhen(x => !x.includes(copy.logins.subtitle));
+
+// Antigravity's Google sign-in: T3 sends a page to open and a one-field
+// form for the code the page ends with. This is the shape T3 0.1.17 sent
+// through provider.auth.subscribe for it (Dec 2026), with made-up values.
+const AGY_URL = 'https://accounts.example/o/oauth2/auth?client_id=made-up&redirect_uri=https%3A%2F%2Fagy.example%2Foauth-callback';
+const agyWaiting: ServerSignIn = {
+	phase: 'waiting',
+	flowId: 'flow-1',
+	message: 'Open the Google sign-in link, then paste the code from the Antigravity page here.',
+	authorizationUrl: AGY_URL,
+	interaction: {type: 'credentials', id: 'flow-1', fields: [{name: 'code', label: 'Code from the Antigravity page', secret: false}]},
+};
+same('T3’s form for the code is a form beside the page', signInOf(agyWaiting).step, {kind: 'form', id: 'flow-1', url: AGY_URL, fields: [{name: 'code', label: 'Code from the Antigravity page', secret: false}]});
+same('a terminal is still left to T3’s own window', signInOf({...agyWaiting, interaction: {type: 'terminal', id: 'flow-1'}}).step, {kind: 'elsewhere', id: 'flow-1'});
+snap = {...snap, logins: {local: signedIn, pro: [signedIn[0]!, {...login('agy', 'antigravity', 'Antigravity', 'unauthenticated', null), message: 'Sign in with Google to use Antigravity.'}]}};
+listeners.forEach(fn => fn());
+calls.length = 0;
+await press('opt+l');
+{
+	const s = await screenWhen(x => x.includes(copy.logins.subtitle));
+	check('the signed-out Antigravity is chosen', /❯ Antigravity\s+✗ signed out/.test(s), s);
+}
+await press('enter');
+await until(() => calls.includes('start pro antigravity'));
+await send(signInOf(agyWaiting));
+{
+	const s = await screenWhen(x => x.includes('Code from the Antigravity page'));
+	check('the Google page is shown in full', s.includes(copy.logins.openPage) && s.replace(/\s+/g, '').includes(AGY_URL), s);
+	check('Tab and ctrl+y work on it, and Enter finishes', s.includes(copy.logins.flowFooter.form(true, false)), s);
+	check('it isn’t sent to T3’s own window', !s.includes(copy.logins.elsewhere('Laptop').slice(0, 30)), s);
+}
+await acted(() => paste('  4/0made-up-code  '));
+{
+	const s = await screenWhen(x => x.includes('4/0made-up-code'));
+	check('a field T3 doesn’t call secret shows what was pasted', s.includes('Code from the Antigravity page 4/0made-up-code'), s);
+}
+await press('enter');
+await until(() => calls.some(x => x.startsWith('fill')));
+same('Enter hands T3 the form, trimmed, for this step', calls.at(-1), 'fill pro antigravity flow-1 flow-1 {"code":"4/0made-up-code"}');
+await send({phase: 'succeeded', flowId: 'flow-1', message: 'Signed in.', step: null});
+await screenWhen(x => x.includes(copy.logins.succeeded));
+
+// A form of more than one field, with no page (made up: T3's schema allows
+// one, as its own window does, though no agent here sends one yet): each
+// field is asked for in turn, a secret one hidden, and all go together.
+await press('enter');
+await screenWhen(x => x.includes(copy.logins.subtitle));
+calls.length = 0;
+await press('enter');
+await until(() => calls.some(x => x.startsWith('start')));
+await send({phase: 'waiting', flowId: 'flow-1', message: null, step: {kind: 'form', id: 'step-2', url: null, fields: [{name: 'key', label: 'API key', secret: true}, {name: 'region', label: 'Region', secret: false}]}});
+{
+	const s = await screenWhen(x => x.includes('API key'));
+	check('with no page there is nothing to open', !s.includes(copy.logins.openPage) && s.includes(copy.logins.flowFooter.form(false, true)), s);
+}
+await acted(() => paste('made-up-key'));
+{
+	const s = await screenWhen(x => x.includes('•'.repeat('made-up-key'.length)));
+	check('a secret field is hidden', !s.includes('made-up-key'), s);
+}
+await press('enter');
+{
+	const s = await screenWhen(x => x.includes('Region'));
+	check('Enter goes on to the next field without sending', !calls.some(x => x.startsWith('fill')) && s.includes(copy.logins.flowFooter.form(false, false)), s);
+}
+await acted(() => paste('made-up-region'));
+await screenWhen(x => x.includes('made-up-region'));
+await press('enter');
+await until(() => calls.some(x => x.startsWith('fill')));
+check('the last field sends them all', /^fill \S+ \S+ flow-1 step-2 /.test(calls.at(-1) ?? '') && calls.at(-1)!.endsWith(' {"key":"made-up-key","region":"made-up-region"}'), JSON.stringify(calls));
 await press('esc');
 app.unmount();
 console.log(failures ? `${failures} failed` : 'all passed');

@@ -114,10 +114,19 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 
 	const step = state?.phase === 'waiting' ? state.step : null;
 	const page = step?.kind === 'browser' || step?.kind === 'deviceCode' ? step : null;
+	const form = step?.kind === 'form' ? step : null;
+	// The page to open: the step's own, or the one beside a form.
+	const pageUrl = page?.url ?? form?.url ?? null;
+	// A form's fields are asked for one at a time; those already given are
+	// kept here, for the step they belong to, until the last is given and
+	// they all go to T3 together.
+	const [given, setGiven] = useState<{stepId: string; values: Record<string, string>} | null>(null);
+	const values = form && given?.stepId === form.id ? given.values : {};
+	const field = form ? form.fields[Object.keys(values).length]! : null;
 	const openPage = () => {
-		if (!flow?.flowId || !page) return;
-		const accept = page.kind === 'browser' && page.consent ? backend.acceptSignIn(flow.machine.id, flow.login.providerInstanceId, flow.flowId, page.id) : Promise.resolve();
-		accept.then(() => openOnThisMachine(page.url)).then(() => setNote({text: copy.logins.opened, color: c.muted}), fail);
+		if (!flow?.flowId || pageUrl === null) return;
+		const accept = page?.kind === 'browser' && page.consent ? backend.acceptSignIn(flow.machine.id, flow.login.providerInstanceId, flow.flowId, page.id) : Promise.resolve();
+		accept.then(() => openOnThisMachine(pageUrl)).then(() => setNote({text: copy.logins.opened, color: c.muted}), fail);
 	};
 
 	const flowKeys = (f: Flow, input: string, key: Key) => {
@@ -136,11 +145,23 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 			}
 			return;
 		}
-		if (!page) return;
-		if (key.tab) return openPage();
-		if (isCtrl(input, key, 'y')) return void copyToClipboard(page.url).then(() => setNote({text: copy.logins.copied, color: c.muted}), fail);
-		if (page.kind !== 'browser' || !page.pasteCode) return;
+		if (pageUrl !== null && key.tab) return openPage();
+		if (pageUrl !== null && isCtrl(input, key, 'y')) return void copyToClipboard(pageUrl).then(() => setNote({text: copy.logins.copied, color: c.muted}), fail);
 		const typed = code.value.trim();
+		if (form && field) {
+			if (key.return && typed && f.flowId) {
+				const next = {...values, [field.name]: typed};
+				if (Object.keys(next).length < form.fields.length) {
+					setGiven({stepId: form.id, values: next});
+					code.setValue('');
+					return;
+				}
+				backend.fillSignIn(f.machine.id, f.login.providerInstanceId, f.flowId, form.id, next).then(() => code.setValue(''), fail);
+				return;
+			}
+			return code.handle(input, key);
+		}
+		if (page?.kind !== 'browser' || !page.pasteCode) return;
 		if (key.return && typed && f.flowId) {
 			backend.finishSignIn(f.machine.id, f.login.providerInstanceId, f.flowId, typed).then(() => code.setValue(''), fail);
 			return;
@@ -176,7 +197,7 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 		true,
 		false,
 		text => {
-			if (flow && page?.kind === 'browser' && page.pasteCode) code.setValue(v => v + text.trim());
+			if (flow && ((page?.kind === 'browser' && page.pasteCode) || field)) code.setValue(v => v + text.trim());
 		},
 	);
 
@@ -224,6 +245,22 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 						</Text>,
 					);
 				}
+			} else if (form && field) {
+				if (form.url !== null) {
+					body.push(<Text key="open">{copy.logins.openPage}</Text>);
+					body.push(...wrapText(form.url, inner).map((l, i) => <Text key={`u${i}`} color={c.accent}>{l}</Text>));
+					body.push(<Text key="gap"> </Text>);
+				}
+				// T3 names each field ("Code from the Antigravity page") and says
+				// which are secret, which are hidden as its own form hides them.
+				body.push(
+					<Text key="field" wrap="truncate-end">
+						<Text color={c.accent}>{`${g.prompt} `}</Text>
+						<Text color={c.muted}>{`${field.label} `}</Text>
+						<Text>{field.secret ? '•'.repeat(code.value.length) : code.value}</Text>
+						<Text inverse> </Text>
+					</Text>,
+				);
 			} else if (st.step?.kind === 'elsewhere') {
 				body.push(...wrapText(copy.logins.elsewhere(flow.machine.name), inner).map((l, i) => <Text key={`e${i}`} color={c.warn}>{l}</Text>));
 			} else {
@@ -234,11 +271,13 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 			? failed
 				? copy.logins.flowFooter.failed
 				: copy.logins.flowFooter.done
-			: page?.kind === 'browser' && page.pasteCode
-				? copy.logins.flowFooter.paste
-				: page
-					? copy.logins.flowFooter.wait
-					: copy.logins.flowFooter.busy;
+			: form && field
+				? copy.logins.flowFooter.form(form.url !== null, Object.keys(values).length < form.fields.length - 1)
+				: page?.kind === 'browser' && page.pasteCode
+					? copy.logins.flowFooter.paste
+					: page
+						? copy.logins.flowFooter.wait
+						: copy.logins.flowFooter.busy;
 		return (
 			<Dialog width={size.width} title={copy.logins.flowTitle(flow.login.name, flow.machine.name)} footer={footer}>
 				{body}

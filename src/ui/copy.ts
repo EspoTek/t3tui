@@ -1026,6 +1026,9 @@ export const copy = {
 		flowFooter: {
 			paste: 'Tab opens the page · ctrl+y copies its address · Enter finishes · Esc cancels',
 			wait: 'Tab opens the page · ctrl+y copies its address · Esc cancels',
+			// A form of fields, with or without a page beside it; Enter goes on
+			// to the next field while there are more.
+			form: (page: boolean, more: boolean) => [...(page ? ['Tab opens the page', 'ctrl+y copies its address'] : []), more ? 'Enter goes on to the next' : 'Enter finishes', 'Esc cancels'].join(' · '),
 			busy: 'Esc cancels',
 			done: 'Enter or Esc to go back',
 			failed: 'Enter to try again · Esc to go back',

@@ -57,7 +57,7 @@ type Dialog = null | 'search' | 'done' | 'find' | 'machine' | 'project' | 'newPr
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog';
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -209,7 +209,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -1619,9 +1619,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// files by their path on the thread's machine: one on this machine opens as
 	// it is, and one on another machine is fetched through T3 and opened as a copy.
 	// A link to a thread opens that thread here, on whichever machine it is.
-	const openLink = (t: Thread, raw: string) => {
+	// A dialog (Logins' sign-in page) links only web addresses, and can be
+	// open with no thread: `t` is null then. Files and assets are fetched
+	// through the thread whose conversation or prompt links them.
+	const openLink = (t: Thread | null, raw: string) => {
 		const target = linkTarget(raw);
 		if (!target) return;
+		const thread = () => {
+			if (!t) throw new Error(`openLink: a link to a ${target.kind} with no thread open (${raw})`);
+			return t;
+		};
 		if (target.kind === 'url') return act(openOnThisMachine(target.url).then(() => showToast(copy.links.openedUrl(target.url))));
 		if (target.kind === 'thread')
 			return act(
@@ -1638,7 +1645,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (target.kind === 'asset') {
 			const {asset} = target;
 			return act(
-				backend.fetchAsset(t.id, asset).then(async file => {
+				backend.fetchAsset(thread().id, asset).then(async file => {
 					await openOnThisMachine(file.path);
 					showToast(file.copiedFrom ? copy.links.openedCopy(asset.name, file.copiedFrom) : copy.links.opened(asset.name));
 				}),
@@ -1646,7 +1653,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		const name = basename(target.path);
 		act(
-			backend.localFile(t.id, target.path).then(async file => {
+			backend.localFile(thread().id, target.path).then(async file => {
 				await openOnThisMachine(file.path);
 				showToast(file.copiedFrom ? copy.links.openedCopy(name, file.copiedFrom) : copy.links.opened(name));
 			}),
@@ -1698,7 +1705,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['composer', 'prompt', 'aside', 'terminal', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -1811,7 +1818,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		// A click: the link drawn under it, in whichever pane it landed in.
 		const at = cellAt(b.x, b.y);
 		const target = at && panes[at.pane].current!.link?.(at.cell);
-		if (target && view) openLink(view, target);
+		if (target) openLink(view, target);
 	};
 // ---------------------------------------------------------------- the menu
 	const pickFromMenu = (item: MenuItem) => {
@@ -1833,13 +1840,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!type) throw new Error(`No image type for ${name}`);
 		return type;
 	};
-	// What a link in thread `t`'s conversation or prompt offers.
-	const linkSections = (t: Thread, raw: string): MenuSection[] => {
+	// What a link in thread `t`'s conversation or prompt offers, or in a dialog, where `t` is null.
+	const linkSections = (t: Thread | null, raw: string): MenuSection[] => {
 		const target = linkTarget(raw);
 		if (!target) return [];
 		const open = {label: copy.menu.open, run: () => openLink(t, raw)};
 		if (target.kind === 'url') return [{title: target.url, items: [{...open, label: copy.menu.openInBrowser}, {label: copy.menu.copyAddress, run: () => copyText(target.url, copy.menu.address)}]}];
 		if (target.kind === 'thread') return [{title: copy.menu.threadLink, items: [open, {label: copy.menu.copyLink, run: () => copyText(raw, copy.menu.link)}]}];
+		// Files and assets are linked only from a thread (see openLink).
+		if (!t) throw new Error(`linkSections: a link to a ${target.kind} with no thread open (${raw})`);
 		if (target.kind === 'asset') {
 			const {asset} = target;
 			const mimeType = asset.kind === 'attachment' ? asset.mimeType : imageType(asset.name);
@@ -1899,7 +1908,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		}
 		const handle = panes[at.pane].current!;
 		const raw = handle.link?.(at.cell);
-		if (raw && view) sections.push(...linkSections(view, raw));
+		if (raw) sections.push(...linkSections(view, raw));
 		const code = handle.code?.(at.cell);
 		if (code) sections.push({title: copy.menu.codeBlock, items: [{label: copy.menu.copyCode, run: () => copyText(code, copy.menu.code)}]});
 		return sections;
@@ -2025,7 +2034,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			/>
 		);
 	} else if (dialog === 'logins') {
-		overlay = <LoginsDialog size={dialogSize} snapshot={snap} onError={e => showToast(e.message, c.err, 10_000)} onClose={close} />;
+		overlay = <LoginsDialog size={dialogSize} snapshot={snap} mouse={{pane: panes.dialog, selected: selectedIn('dialog'), onChanged: () => selectionGone('dialog')}} onError={e => showToast(e.message, c.err, 10_000)} onClose={close} />;
 	} else if (dialog === 'github' && listFor) {
 		overlay = (
 			<GitHubDialog

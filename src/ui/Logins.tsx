@@ -7,8 +7,10 @@ import {useBackend} from './backend.tsx';
 import {POPUP, isCtrl, useKeys} from './keys.tsx';
 import {Dialog, dialogChrome, pad, windowAround, wrapText} from './ui.tsx';
 import {moveSel, useLine} from './dialogs.tsx';
-import {openOnThisMachine} from './links.ts';
+import {markdownOpens, openOnThisMachine} from './links.ts';
 import {copyToClipboard} from './clipboard.ts';
+import {PromptRows, type PromptMouse} from './prompts.tsx';
+import {plainRows} from './Transcript.tsx';
 
 // The Logins view (⌘L, /login): every agent t3tui starts threads with, on
 // every machine, signed in or out as that machine's T3 last checked it, and
@@ -53,7 +55,7 @@ const underWay = (f: Flow) => f.error === null && UNDER_WAY.includes(stateOf(f)?
 
 type Note = {text: string; color: string};
 
-export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; snapshot: Snapshot; onError: (e: Error) => void; onClose: () => void}) => {
+export const LoginsDialog = ({size, snapshot, mouse, onError, onClose}: {size: Size; snapshot: Snapshot; mouse: PromptMouse; onError: (e: Error) => void; onClose: () => void}) => {
 	const backend = useBackend();
 	const rows = rowsOf(snapshot);
 	const picks = rows.flatMap((r, i) => (r.kind === 'login' ? [i] : []));
@@ -224,9 +226,14 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 		const body: ReactNode[] = [];
 		if (status) body.push(...wrapText(status.text, inner).map((l, i) => <Text key={`s${i}`} color={status.color}>{l}</Text>));
 		if (st?.phase === 'waiting') {
-			if (page) {
+			if (pageUrl !== null) {
 				body.push(<Text key="open">{copy.logins.openPage}</Text>);
-				body.push(...wrapText(page.url, inner).map((l, i) => <Text key={`u${i}`} color={c.accent}>{l}</Text>));
+				// Drawn as a pane of rows, as a prompt's address is, so a click on
+				// any row of it opens the whole address. Wrapped by the terminal
+				// itself, it would find only the row clicked.
+				body.push(<PromptRows key="url" rows={plainRows(pageUrl, inner, markdownOpens(pageUrl) ? {color: c.accent, underline: true, link: pageUrl} : {color: c.accent})} width={inner} mouse={mouse} />);
+			}
+			if (page) {
 				if (page.kind === 'deviceCode') body.push(<Text key="dc" bold>{copy.logins.deviceCode(page.userCode)}</Text>);
 				if (page.kind === 'browser' && page.consent) body.push(<Text key="consent" color={c.muted}>{copy.logins.consent}</Text>);
 				if (page.kind === 'browser' && page.pasteCode) {
@@ -246,11 +253,7 @@ export const LoginsDialog = ({size, snapshot, onError, onClose}: {size: Size; sn
 					);
 				}
 			} else if (form && field) {
-				if (form.url !== null) {
-					body.push(<Text key="open">{copy.logins.openPage}</Text>);
-					body.push(...wrapText(form.url, inner).map((l, i) => <Text key={`u${i}`} color={c.accent}>{l}</Text>));
-					body.push(<Text key="gap"> </Text>);
-				}
+				if (form.url !== null) body.push(<Text key="gap"> </Text>);
 				// T3 names each field ("Code from the Antigravity page") and says
 				// which are secret, which are hidden as its own form hides them.
 				body.push(

@@ -6,7 +6,7 @@
 // values. Each step waits for what it changed (acted.mts, until.mts).
 //   npx tsx tests/logins-test.tsx
 import {PassThrough} from 'node:stream';
-import {mkdtempSync} from 'node:fs';
+import {chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
@@ -19,12 +19,18 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-logins-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+// What a click opens goes to a file here, not to a browser.
+const opened = join(dir, 'opened');
+writeFileSync(join(dir, 'open.sh'), `#!/bin/sh\nprintf "%s" "$1" > "${opened}.part" && mv "${opened}.part" "${opened}"\n`);
+chmodSync(join(dir, 'open.sh'), 0o755);
+process.env['T3TUI_OPEN'] = join(dir, 'open.sh');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 const {initialState} = await import('../src/update/policy.ts');
 const {copy} = await import('../src/ui/copy.ts');
 const {loginWarning} = await import('../src/ui/Logins.tsx');
+const {mouseStdin} = await import('../src/ui/mouse.ts');
 const {signInOf} = await import('../src/t3/backend.ts');
 type ServerSignIn = import('../src/t3/backend.ts').ServerSignIn;
 
@@ -114,7 +120,8 @@ const W = 110;
 const H = 40;
 
 const {bus, dispatch, paste} = createBus();
-const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
+const source = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => source, ref: () => source, unref: () => source, setEncoding: () => source});
+const stdin = mouseStdin(source as unknown as NodeJS.ReadStream);
 const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
 const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
 out.on('data', (d: Buffer) => term.write(d));
@@ -126,7 +133,7 @@ await acted(() => {
 				<Workspace width={W} height={H} session={{resume: null, release, leftover: null}} />
 			</BackendContext.Provider>
 		</KeyBusContext.Provider>,
-		{stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false},
+		{stdout: out as unknown as NodeJS.WriteStream, stdin, patchConsole: false, exitOnCtrlC: false},
 	);
 });
 const screen = async () => {
@@ -302,6 +309,20 @@ await send(signInOf(agyWaiting));
 	check('the Google page is shown in full', s.includes(copy.logins.openPage) && s.replace(/\s+/g, '').includes(AGY_URL), s);
 	check('Tab and ctrl+y work on it, and Enter finishes', s.includes(copy.logins.flowFooter.form(true, false)), s);
 	check('it isn’t sent to T3’s own window', !s.includes(copy.logins.elsewhere('Laptop').slice(0, 30)), s);
+}
+// The address wraps onto several rows; a click on any of them opens all of it.
+{
+	const lines = (await screen()).split('\n');
+	const first = lines.findIndex(l => l.includes('https://accounts.example'));
+	const row = first + 1;
+	check('the address wraps', first !== -1 && !lines[first]!.includes('oauth-callback'), lastFrame);
+	const col = lines[row]!.search(/\S/);
+	await acted(async () => {
+		source.write(`\x1b[<0;${col + 2};${row + 1}M\x1b[<0;${col + 2};${row + 1}m`);
+		await new Promise(done => setImmediate(done));
+	});
+	await until(() => existsSync(opened));
+	same('a click on its second row opens the whole address', readFileSync(opened, 'utf8'), AGY_URL);
 }
 await acted(() => paste('  4/0made-up-code  '));
 {

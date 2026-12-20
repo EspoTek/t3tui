@@ -97,7 +97,9 @@ export type PromptMouse = {pane: {current: PaneHandle | null}; selected: Range |
 // the mouse.
 type Common = {more: number; width: number; active: boolean; onOther: (input: string, key: Key) => boolean; mouse: PromptMouse};
 
-const PromptRows = ({rows, width, mouse}: {rows: Row[]; width: number; mouse: PromptMouse}) => {
+// Exported for the one dialog that draws a link (Logins' sign-in page), so a
+// click opens the whole address however many rows it wraps onto.
+export const PromptRows = ({rows, width, mouse}: {rows: Row[]; width: number; mouse: PromptMouse}) => {
 	const box = useRef<DOMElement>(null);
 	usePane(mouse.pane, {
 		rect: () => screenRect(box.current!),

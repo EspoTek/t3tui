@@ -1,6 +1,7 @@
 // The agents' usage windows as t3tui shows them (usageOf in src/t3/backend.ts),
-// from T3's getConfig as omarchy's T3 0.1.16 gave it on 2026-12-19 (the
-// percentages and times changed), and which of them the statusline shows for
+// from T3's getConfig as omarchy's T3 0.1.16 gave it on 2026-12-19 and the
+// MacBook Pro's T3 0.1.17 on 2026-12-20, which labels Antigravity's windows
+// differently (the percentages and times changed), and which of them the statusline shows for
 // a thread (windowsOf in src/ui/StatusLine.tsx): Antigravity's by the
 // thread's model group, Claude's Fable limit beside the weekly one.
 //   npx tsx tests/usage-windows-test.mts
@@ -79,10 +80,30 @@ same('Antigravity: each model group’s 5h and 7d, used % whole, an unstarted on
 	{label: '7d', usedPct: 0, resetsAt: null, model: 'Claude and GPT'},
 ]);
 same('names as the statusline and model picker show them', usage.flatMap(u => u.windows.map(windowName)), ['5h', '7d', '7d', '7d Fable', '5h Gemini', '7d Gemini', '5h Claude and GPT', '7d Claude and GPT']);
+// T3 0.1.17 calls the Gemini group's windows just Session and Weekly, and
+// the other group's "Claude and GPT session"; the group comes from the id.
+same(
+	'Antigravity as T3 0.1.17 labels it: the same groups, by window id',
+	usageOf([
+		{
+			driver: 'antigravity',
+			instanceId: 'antigravity',
+			usageLimits: {
+				windows: [
+					{id: 'gemini-5h', kind: 'session', label: 'Session', usedPercent: 8.093434572219849, resetsAt: '2026-12-20T07:48:09.000Z'},
+					{id: 'gemini-weekly', kind: 'weekly', label: 'Weekly', usedPercent: 2.2375285625457764, resetsAt: '2026-12-27T03:11:18.000Z'},
+					{id: '3p-5h', kind: 'session', label: 'Claude and GPT session', usedPercent: 0},
+					{id: '3p-weekly', kind: 'weekly', label: 'Claude and GPT weekly', usedPercent: 0},
+				],
+			},
+		},
+	])[0]!.windows.map(windowName),
+	['5h Gemini', '7d Gemini', '5h Claude and GPT', '7d Claude and GPT'],
+);
 throws(
-	'an Antigravity window not named for its model group is an error',
-	() => usageOf([{driver: 'antigravity', instanceId: 'antigravity', usageLimits: {windows: [{id: 'gemini-5h', kind: 'session', label: '5-hour', usedPercent: 1}]}}]),
-	'T3 labels an Antigravity usage window "5-hour"',
+	'an Antigravity window in no model group t3tui knows is an error',
+	() => usageOf([{driver: 'antigravity', instanceId: 'antigravity', usageLimits: {windows: [{id: 'kimi-5h', kind: 'session', label: 'Session', usedPercent: 1}]}}]),
+	'T3 reports an Antigravity usage window "kimi-5h"',
 );
 
 // What the statusline gets for a thread: [5h, 7d, and a 7d for its model alone].

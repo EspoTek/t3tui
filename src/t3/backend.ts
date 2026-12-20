@@ -334,12 +334,15 @@ export const modelBlock = (p: Pick<ServerProvider, 'driver' | 'auth' | 'status' 
 };
 
 // Antigravity's limit windows come in model groups, each with a 5-hour and a
-// weekly window, labelled "Gemini Models · 5-hour" or "Claude and GPT models ·
-// Weekly". The window's model is the group without that word.
-const agyGroup = (label: string): string => {
-	const m = /^(.+?) [Mm]odels · /.exec(label);
-	if (!m) throw new Error(`T3 labels an Antigravity usage window "${label}", not "<models> Models · <window>"`);
-	return m[1]!;
+// weekly window, and the group is in the window's id, which is agy's own
+// bucket id: gemini-5h and gemini-weekly for Gemini models, 3p-5h and
+// 3p-weekly for Claude and GPT models. Not in the label, which is T3's
+// wording and changed in T3 0.1.17 ("Gemini Models · 5-hour" became
+// "Session", "Claude and GPT models · Weekly" became "Claude and GPT weekly").
+const agyGroup = (id: string): string => {
+	if (id.startsWith('gemini-')) return 'Gemini';
+	if (id.startsWith('3p-')) return 'Claude and GPT';
+	throw new Error(`T3 reports an Antigravity usage window "${id}", in no model group t3tui knows (gemini-… or 3p-…)`);
 };
 
 // The agents' usage windows as t3tui shows them, from T3's report. The
@@ -357,7 +360,7 @@ export const usageOf = (providers: Pick<ServerProvider, 'driver' | 'instanceId' 
 				provider: providerOf(p.driver),
 				label: p.displayName ?? p.instanceId,
 				windows: p.usageLimits!.windows.map(w => {
-					const model = p.driver === 'antigravity' ? agyGroup(w.label) : /^seven_day_./.test(w.id) ? (w.label.split('·').pop()?.trim() ?? null) : null;
+					const model = p.driver === 'antigravity' ? agyGroup(w.id) : /^seven_day_./.test(w.id) ? (w.label.split('·').pop()?.trim() ?? null) : null;
 					const label = w.kind === 'session' ? '5h' : w.kind === 'weekly' && (model !== null || weekly++ === 0) ? '7d' : w.label;
 					return {label, usedPct: Math.round(w.usedPercent), resetsAt: w.resetsAt ? Date.parse(w.resetsAt) : null, model};
 				}),

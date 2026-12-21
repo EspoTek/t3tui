@@ -1782,6 +1782,7 @@ export const createT3Backend = (): Backend => {
 			reason,
 			shelved: kicked(status, t.tags),
 			updatedAt: time(t.updatedAt),
+			lastWroteAt: t.latestUserAuthoredMessageAt ? Date.parse(t.latestUserAuthoredMessageAt) : null,
 			startedAt: working ? time(t.latestRunStartedAt) || time(t.updatedAt) : null,
 			branch: t.branch,
 			worktree: t.worktreePath,

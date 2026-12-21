@@ -136,6 +136,7 @@ const thread: Thread = {
 	reason: 'finished',
 	shelved: false,
 	updatedAt: Date.now() - 60_000,
+	lastWroteAt: Date.now() - 60_000,
 	startedAt: null,
 	branch: null,
 	worktree: null,

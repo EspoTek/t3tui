@@ -56,6 +56,7 @@ const base: Thread = {
 	reason: 'finished',
 	shelved: false,
 	updatedAt: Date.now() - 5 * 60_000,
+	lastWroteAt: Date.now() - 5 * 60_000,
 	startedAt: null,
 	branch: null,
 	worktree: null,

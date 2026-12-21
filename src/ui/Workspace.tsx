@@ -1034,6 +1034,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				reason: 'new',
 				shelved: false,
 				updatedAt: 0,
+				lastWroteAt: null,
 				startedAt: null,
 				branch: draft.worktree ? 'new worktree' : null,
 				worktree: null,
@@ -1226,7 +1227,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			setDrafts(ds => ds.filter(x => x.id !== d.id));
 			setOpenDraftId(null);
 			// The message and the spinner show now; T3's thread takes their place when it arrives.
-			setStarting({draftId: d.id, thread: {...pseudo, provider: d.model.provider, providerInstanceId: d.model.providerInstanceId, model: d.model.name, modelId: d.model.id, effort: d.effort, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
+			setStarting({draftId: d.id, thread: {...pseudo, provider: d.model.provider, providerInstanceId: d.model.providerInstanceId, model: d.model.name, modelId: d.model.id, effort: d.effort, id: 'starting', title: text.split('\n')[0]!.slice(0, 80), status: 'working', reason: null, startedAt: now, updatedAt: now, lastWroteAt: now}, messages: [{kind: 'user', id: 'starting', text, at: now}]});
 			awaiting.current = 'starting';
 			setCurrentId(null);
 			act(

@@ -20,6 +20,7 @@ const tests = [
 	'context-menu-test.tsx',
 	'programs-test.mts',
 	'settle-guard-test.tsx',
+	'search-test.tsx',
 	'kitty-keys-test.tsx',
 	'tapir-test.tsx',
 	'update-policy-test.mts',

@@ -5,7 +5,7 @@ import {copy} from './copy.ts';
 import type {SearchHit, Thread} from './model.ts';
 import {ago, elapsed, useBackend} from './backend.tsx';
 import {POPUP, isChord, useKeys, useTick} from './keys.tsx';
-import {navOrder} from './Sidebar.tsx';
+import {navSections} from './Sidebar.tsx';
 import {EntryList, moveSel, useLine, type Entry} from './dialogs.tsx';
 import {SEARCH_BOX_ROWS, SearchBox, fuzzy, glyphFor, matchRank, sectionOf, type Section} from './ui.tsx';
 
@@ -14,8 +14,11 @@ import {SEARCH_BOX_ROWS, SearchBox, fuzzy, glyphFor, matchRank, sectionOf, type 
 // What you type filters titles, projects and machines at once, and from two
 // letters on T3 on every connected machine also searches the messages
 // themselves. With nothing typed it lists every thread, so it is a way to
-// browse them too.
+// browse them too. The threads you wrote in most recently come first.
 export const SEARCH_MAX_WIDTH = 100;
+
+// The thread you wrote in last first; one you never wrote in goes after the rest.
+const newestFirst = (a: Thread, b: Thread) => (b.lastWroteAt ?? 0) - (a.lastWroteAt ?? 0) || (a.id < b.id ? -1 : 1);
 
 export const SearchScreen = ({
 	width,
@@ -66,26 +69,38 @@ export const SearchScreen = ({
 	}, [query, backend]);
 
 	const now = Date.now();
+	// The project, the machine, and how long the thread has been working or how
+	// long ago you last wrote in it, left out if you never have.
+	const whereAndWhen = (t: Thread) => {
+		const when = sectionOf(t) === 'working' ? elapsed(t.startedAt, now) : t.lastWroteAt === null ? null : ago(t.lastWroteAt, now);
+		return [t.projectName, t.machineName, ...(when === null ? [] : [when])].join(` ${g.dot} `);
+	};
 	const detailOf = (t: Thread) => {
-		const s = sectionOf(t);
 		const {glyph, color} = glyphFor(t, tick);
-		const when = s === 'working' ? elapsed(t.startedAt, now) : ago(t.updatedAt, now);
 		return (
 			<>
 				<Text color={color}>{glyph}</Text>
-				<Text color={c.muted}>{` ${t.projectName} ${g.dot} ${t.machineName} ${g.dot} ${when}`}</Text>
+				<Text color={c.muted}>{` ${whereAndWhen(t)}`}</Text>
 			</>
 		);
 	};
-	const titled = navOrder(threads)
+	// With nothing typed the sections keep their order. A search puts threads
+	// that hold what you typed before those that only have its letters somewhere
+	// in that order, which for a short word is most of them.
+	const place = (t: Thread) =>
+		query ? Number(Math.min(matchRank(query, t.title, `${t.projectName} ${t.machineName}`), matchRank(query, t.projectName, t.title)) > 2) : navSections.indexOf(sectionOf(t));
+	const titled = threads
 		.filter(t => fuzzy(query, `${t.projectName} ${t.title} ${t.machineName}`))
-		.map((t, i) => ({t, i, r: Math.min(matchRank(query, t.title, `${t.projectName} ${t.machineName}`), matchRank(query, t.projectName, t.title))}))
-		.sort((a, b) => a.r - b.r || a.i - b.i)
+		.map(t => ({t, p: place(t)}))
+		.sort((a, b) => a.p - b.p || newestFirst(a.t, b.t))
 		.map(x => x.t);
-	const byMessage = (hits ?? []).filter(h => !titled.some(t => t.id === h.threadId)).flatMap(h => {
-		const t = threads.find(x => x.id === h.threadId);
-		return t ? [{t, h}] : [];
-	});
+	const byMessage = (hits ?? [])
+		.filter(h => !titled.some(t => t.id === h.threadId))
+		.flatMap(h => {
+			const t = threads.find(x => x.id === h.threadId);
+			return t ? [{t, h}] : [];
+		})
+		.sort((a, b) => newestFirst(a.t, b.t));
 	const entries: Entry[] = [
 		...titled.map(t => ({key: t.id, group: query ? null : copy.sections[sectionOf(t) as Section], label: t.title, detail: detailOf(t)})),
 		...byMessage.map(({t, h}) => ({
@@ -94,7 +109,7 @@ export const SearchScreen = ({
 			label: t.title,
 			detail: (
 				<>
-					<Text color={c.muted}>{`${t.projectName} ${g.dot} ${t.machineName} ${g.dot} …${h.before.replace(/^…/, '').replace(/\s+/g, ' ').slice(-30)}`}</Text>
+					<Text color={c.muted}>{`${whereAndWhen(t)} ${g.dot} …${h.before.replace(/^…/, '').replace(/\s+/g, ' ').slice(-30)}`}</Text>
 					<Text color={c.highlight} bold>
 						{h.match}
 					</Text>

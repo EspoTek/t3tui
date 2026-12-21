@@ -56,6 +56,7 @@ const thread = (id: string, m: Machine, title: string): Thread => ({
 	reason: 'finished',
 	shelved: false,
 	updatedAt: Date.now(),
+	lastWroteAt: Date.now(),
 	startedAt: null,
 	branch: 't3/work',
 	worktree: '/w',

@@ -177,6 +177,9 @@ export type Thread = {
 	reason: AttentionReason | null;
 	shelved: boolean;
 	updatedAt: number;
+	// When you last wrote in the thread, or null if you never have. T3 also
+	// moves updatedAt for changes that aren't yours.
+	lastWroteAt: number | null;
 	startedAt: number | null;
 	branch: string | null;
 	worktree: string | null;

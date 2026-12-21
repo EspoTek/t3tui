@@ -50,6 +50,7 @@ const THREAD: Thread = {
 	reason: null,
 	shelved: false,
 	updatedAt: Date.now(),
+	lastWroteAt: Date.now(),
 	startedAt: Date.now(),
 	branch: null,
 	worktree: null,

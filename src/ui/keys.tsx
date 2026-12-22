@@ -179,6 +179,25 @@ export const useTick = (ms: number, running = true) => {
 	return n;
 };
 
+// The same once a second, for elapsed times. It keeps to the clock's own
+// seconds, so a time counted from any moment goes up by one at each tick, and
+// the views that count are drawn together.
+export const useEverySecond = (running = true) => {
+	const [, setN] = useState(0);
+	useEffect(() => {
+		if (!running) return;
+		let timer: NodeJS.Timeout;
+		const next = () => {
+			timer = setTimeout(() => {
+				setN(x => x + 1);
+				next();
+			}, 1005 - (Date.now() % 1000));
+		};
+		next();
+		return () => clearTimeout(timer);
+	}, [running]);
+};
+
 export const isCtrl = (input: string, key: Key, letter: string) => key.ctrl && input.toLowerCase() === letter;
 
 // A key that types text rather than moving, editing or being a shortcut.

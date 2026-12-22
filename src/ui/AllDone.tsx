@@ -60,7 +60,7 @@ export const AllDone = ({
 	const rest = waiting.length ? copy.done.otherwise : null;
 	const next: Next[] = [
 		...waiting.map(t => {
-			const {glyph, color} = glyphFor(t, 0);
+			const {glyph, color} = glyphFor(t);
 			return {
 				key: t.id,
 				group: copy.sections.attention,

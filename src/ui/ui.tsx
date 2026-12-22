@@ -2,6 +2,7 @@ import type {ReactNode} from 'react';
 import {homedir} from 'node:os';
 import {Box, Text} from 'ink';
 import {c, g} from './theme.ts';
+import {SPINNER} from './spinners.ts';
 import {copy} from './copy.ts';
 import type {PullRequest, Thread} from './model.ts';
 import {DOCK} from '../app/launch.ts';
@@ -50,11 +51,11 @@ export const sectionColor: Record<Section, string | undefined> = {
 	settled: c.settled,
 };
 
-export const glyphFor = (t: Thread, tick: number): {glyph: string; color?: string} => {
+export const glyphFor = (t: Thread): {glyph: string; color?: string} => {
 	const s = sectionOf(t);
 	if (s === 'shelved') return {glyph: g.shelved, color: c.shelved};
 	if (s === 'settled') return {glyph: g.settled, color: c.settled};
-	if (s === 'working') return {glyph: g.spinner[tick % g.spinner.length]!, color: c.working};
+	if (s === 'working') return {glyph: SPINNER.list, color: c.working};
 	if (t.reason === 'error') return {glyph: g.cross, color: c.err};
 	return {glyph: g.attention, color: c.attention};
 };

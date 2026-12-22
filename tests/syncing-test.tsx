@@ -7,7 +7,8 @@
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
-import {render, type Instance} from 'ink';
+import {type Instance} from 'ink';
+import {render} from '../src/ui/spinners.ts';
 import xterm from '@xterm/headless';
 import type {Backend, Machine, Project, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import {acted} from './acted.mts';

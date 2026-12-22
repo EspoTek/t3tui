@@ -4,7 +4,7 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {Thread} from './model.ts';
 import {ago, elapsed} from './backend.tsx';
-import {useTick} from './keys.tsx';
+import {useEverySecond, useTick} from './keys.tsx';
 import {glyphFor, pad, padStart, prParts, sectionColor, sectionOf, type Section} from './ui.tsx';
 
 // The thread list, down the whole left side of the window. Needs attention is
@@ -120,11 +120,12 @@ export const Sidebar = ({
 	// right-click on a row (see ContextMenu.tsx).
 	rowIds: {current: (string | undefined)[]};
 }) => {
-	// The list keeps its own time: the spinners turn and the elapsed times count
-	// while something is working, and "4m ago" moves on every half minute.
+	// The list keeps its own time: the elapsed times count while something is
+	// working, and "4m ago" moves on every half minute. (spinners.ts turns the
+	// spinners.)
 	const working = list.some(s => s.rows.some(r => r.kind === 'thread' && r.thread.status === 'working'));
-	const tick = useTick(120, working);
-	useTick(working ? 1000 : 30_000);
+	useEverySecond(working);
+	useTick(30_000, !working);
 	const now = Date.now();
 
 	// A row's left edge: its number key if it has one, grey like the rest of
@@ -174,7 +175,7 @@ export const Sidebar = ({
 	};
 
 	const rows = (t: Thread, n: number | null, twoLine: boolean): Line[] => {
-		const {glyph, color} = glyphFor(t, tick);
+		const {glyph, color} = glyphFor(t);
 		const isCurrent = t.id === cursor;
 		const flashing = t.id === flashId;
 		// The arrival flash and the focused cursor are the two things here that shout.

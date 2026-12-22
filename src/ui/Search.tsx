@@ -4,7 +4,7 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import type {SearchHit, Thread} from './model.ts';
 import {ago, elapsed, useBackend} from './backend.tsx';
-import {POPUP, isChord, useKeys, useTick} from './keys.tsx';
+import {POPUP, isChord, useEverySecond, useKeys} from './keys.tsx';
 import {navSections} from './Sidebar.tsx';
 import {EntryList, moveSel, useLine, type Entry} from './dialogs.tsx';
 import {SEARCH_BOX_ROWS, SearchBox, fuzzy, glyphFor, matchRank, sectionOf, type Section} from './ui.tsx';
@@ -43,7 +43,7 @@ export const SearchScreen = ({
 	onOther: (input: string, key: Key) => void;
 }) => {
 	const backend = useBackend();
-	const tick = useTick(120, threads.some(t => t.status === 'working'));
+	useEverySecond(threads.some(t => t.status === 'working'));
 	const q = useLine();
 	const [hits, setHits] = useState<SearchHit[] | null>([]);
 	const [error, setError] = useState<string | null>(null);
@@ -76,7 +76,7 @@ export const SearchScreen = ({
 		return [t.projectName, t.machineName, ...(when === null ? [] : [when])].join(` ${g.dot} `);
 	};
 	const detailOf = (t: Thread) => {
-		const {glyph, color} = glyphFor(t, tick);
+		const {glyph, color} = glyphFor(t);
 		return (
 			<>
 				<Text color={color}>{glyph}</Text>

@@ -7,7 +7,8 @@
 //   npx tsx tests/model-refresh-test.tsx
 import {PassThrough} from 'node:stream';
 import {useState} from 'react';
-import {render, type Instance, type Key} from 'ink';
+import {type Instance, type Key} from 'ink';
+import {render} from '../src/ui/spinners.ts';
 import xterm from '@xterm/headless';
 import type {Backend, ModelChoice, ModellessAgent, ModelOffer} from '../src/ui/model.ts';
 import {ModelDialog} from '../src/ui/dialogs.tsx';

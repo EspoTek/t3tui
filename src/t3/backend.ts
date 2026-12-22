@@ -2076,11 +2076,16 @@ export const createT3Backend = (): Backend => {
 		if ((shellThread(threadId).tags ?? []).includes(SHELVED_TAG)) await dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: false});
 	};
 
+	// T3 sends more of a thread than t3tui reads: every item a second time
+	// (turnItems), and the records of its own graph. For the threads kept in
+	// memory that was over a third of what they took.
+	const UNREAD = ['turnItems', 'nodes', 'subagents', 'contextHandoffs', 'contextTransfers'];
+	const lean = (p: Projection): Projection => Object.fromEntries(Object.entries(p).filter(([k]) => !UNREAD.includes(k))) as Projection;
 	const readThread = async (threadId: string): Promise<Projection> => {
 		const env = envOfThread(threadId);
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
 		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
-		return 'projection' in r ? r.projection : r;
+		return lean('projection' in r ? r.projection : r);
 	};
 	// The session a move carries: the one the thread is on, which has to be one
 	// t3tui can carry (see move.ts). It can't carry Neon's (agy's) yet.
@@ -2147,7 +2152,7 @@ export const createT3Backend = (): Backend => {
 		watched.set(threadId, w);
 		w.stop = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
 			for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
-				if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), v.projection));
+				if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), lean(v.projection)));
 				else if (v.kind === 'event' && v.event) {
 					w.events++;
 					const now = projections.get(threadId);
@@ -2172,6 +2177,18 @@ export const createT3Backend = (): Backend => {
 			rereadFailed.delete(id);
 		}
 		for (const [id, env] of wanted) if (!watched.has(id)) watch(env, id);
+	};
+
+	// The threads opened last stay in memory, so going back to one shows it at
+	// once, as it was, while T3 sends it again. The rest are let go, and show
+	// that they are loading until T3 has sent them.
+	const KEPT_THREADS = 12;
+	let lastOpened: string[] = [];
+	const forgetOlder = (threadId: string) => {
+		lastOpened = [threadId, ...lastOpened.filter(id => id !== threadId)].slice(0, KEPT_THREADS);
+		const stays = new Set([...lastOpened, ...(aside ? [aside.threadId] : [])]);
+		for (const id of projections.keys()) if (!stays.has(id)) projections.delete(id);
+		for (const key of outputs.keys()) if (!stays.has(key.split('\0')[0]!)) outputs.delete(key);
 	};
 
 	// PR check summaries for threads that have a PR, refreshed every two minutes.
@@ -2368,6 +2385,7 @@ export const createT3Backend = (): Backend => {
 			openThreadId = threadId;
 			openThreadEnv = env;
 			syncWatched();
+			forgetOlder(threadId);
 			// The thread left may have been listed only while it was open.
 			changed();
 		},

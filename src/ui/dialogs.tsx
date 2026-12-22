@@ -6,7 +6,8 @@ import {windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOf
 import type {DefaultMachine, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {defaultModelOf, localModels} from './defaults.ts';
-import {POPUP, isChord, isCtrl, isText, useKeys, useTick} from './keys.tsx';
+import {POPUP, isChord, isCtrl, isText, useEverySecond, useKeys} from './keys.tsx';
+import {SPINNER} from './spinners.ts';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
 import {CelebrationPlayer} from './celebrations/Player.tsx';
 import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
@@ -500,7 +501,7 @@ const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - s
 // cancelled.
 export const settleCheckRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
 export const SettleCheckPanel = ({width, thread, settling, since, onQuickSettle, onCancel}: {width: number; thread: string; settling: boolean; since: number; onQuickSettle: () => void; onCancel: () => void}) => {
-	const tick = useTick(120);
+	useEverySecond();
 	useKeys((input, key) => {
 		if (settling) return;
 		if (key.escape) return onCancel();
@@ -509,7 +510,7 @@ export const SettleCheckPanel = ({width, thread, settling, since, onQuickSettle,
 	return (
 		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.checkingFooter}>
 			<Text>
-				<Text color={c.claude}>{`  ${g.star[tick % g.star.length]}`}</Text>
+				<Text color={c.claude}>{`  ${SPINNER.star}`}</Text>
 				<Text color={c.shimmer}>{` ${settling ? copy.settleCheck.settling : copy.settleCheck.reading}`}</Text>
 				<Text color={c.muted}>{` (${elapsedText(since)})`}</Text>
 			</Text>
@@ -702,7 +703,7 @@ export const ModelDialog = ({
 	const [refresh, setRefresh] = useState<Refresh>({state: 'idle'});
 	const failed = (e: Error) => setRefresh({state: 'failed', message: e.message});
 	// The spinner the settle check and a working agent show, while a refresh runs.
-	const tick = useTick(120, refresh.state === 'running');
+	useEverySecond(refresh.state === 'running');
 	useEffect(() => void backend.refreshModelCatalog(machineId).catch(failed), [backend, machineId]);
 	// A refresh can add models above the chosen one, so the choice follows the
 	// model rather than its place in the list: it is noted when the choice
@@ -785,7 +786,7 @@ export const ModelDialog = ({
 			{refresh.state === 'running' ? (
 				<Box marginTop={1}>
 					<Text wrap="truncate-end">
-						<Text color={c.claude}>{`  ${g.star[tick % g.star.length]}`}</Text>
+						<Text color={c.claude}>{`  ${SPINNER.star}`}</Text>
 						<Text color={c.shimmer}>{` ${copy.model.refreshing}`}</Text>
 						<Text color={c.muted}>{` (${elapsedText(refresh.since)})`}</Text>
 					</Text>

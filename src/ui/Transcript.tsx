@@ -6,7 +6,8 @@ import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import {outputKey, type Msg, type OutputRef, type Thread, type ToolOutput} from './model.ts';
 import {assetLink} from './links.ts';
-import {useTick} from './keys.tsx';
+import {useEverySecond} from './keys.tsx';
+import {SPINNER} from './spinners.ts';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
 import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
@@ -412,15 +413,15 @@ export const RowView = memo(({row}: {row: Row}) => (
 ));
 
 // While the agent works: Claude Code's growing star, a verb, and the time so
-// far. It keeps its own clock, so the conversation around it doesn't redraw
-// eight times a second.
+// far. It keeps its own clock, so the conversation around it isn't worked out
+// again every second.
 export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}) => {
-	const tick = useTick(120);
+	useEverySecond();
 	const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
 	return (
 		<Box flexShrink={0} marginTop={1}>
 			<Text>
-				<Text color={c.claude}>{g.star[tick % g.star.length]}</Text>
+				<Text color={c.claude}>{SPINNER.star}</Text>
 				<Text color={c.shimmer}>{` ${copy.working(verbFor(seed)[0])}`}</Text>
 				<Text color={c.muted}>{` (${duration(seconds)})`}</Text>
 			</Text>
@@ -430,19 +431,15 @@ export const WorkingLine = ({seed, startedAt}: {seed: string; startedAt: number}
 
 // While a thread's conversation is on its way (from another machine, often
 // over a slow link): the thread list's spinner and what is being waited on,
-// under the header where the conversation will start. Like WorkingLine it
-// keeps its own clock.
-export const LoadingLine = ({text}: {text: string}) => {
-	const tick = useTick(80);
-	return (
-		<Box flexShrink={0} marginTop={1}>
-			<Text>
-				<Text color={c.working}>{`  ${g.spinner[tick % g.spinner.length]}`}</Text>
-				<Text color={c.muted}>{` ${text}`}</Text>
-			</Text>
-		</Box>
-	);
-};
+// under the header where the conversation will start.
+export const LoadingLine = ({text}: {text: string}) => (
+	<Box flexShrink={0} marginTop={1}>
+		<Text>
+			<Text color={c.working}>{`  ${SPINNER.loading}`}</Text>
+			<Text color={c.muted}>{` ${text}`}</Text>
+		</Text>
+	</Box>
+);
 
 // A plan in its box, as the conversation draws it, for the prompt that asks
 // about it: at most `maxRows` of it, and a line saying how much more there is.

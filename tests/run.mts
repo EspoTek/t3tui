@@ -23,6 +23,7 @@ const tests = [
 	'search-test.tsx',
 	'kitty-keys-test.tsx',
 	'tapir-test.tsx',
+	'spinners-test.tsx',
 	'update-policy-test.mts',
 	'update-test.mts',
 	'install-self-test.mts',

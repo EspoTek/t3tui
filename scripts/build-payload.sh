@@ -71,10 +71,12 @@ echo "build-payload: bundling t3tui"
 # the CommonJS packages inside the bundle the require() they expect. Ink
 # loads React's devtools only when DEV is set, which a release never is, so
 # scripts/no-devtools.js stands in for that package (which isn't installed).
+# NODE_ENV is fixed here because React picks its slower development build
+# whenever it isn't "production", and nothing sets it on the machines t3tui runs on.
 "$ROOT/node_modules/.bin/esbuild" "$ROOT/src/app/main.tsx" --bundle --platform=node --format=esm --target=node26 \
 	--outfile="$OUT/t3tui.mjs" --log-level=warning \
 	--define:__T3TUI_COMMIT__="\"$COMMIT\"" --define:__T3TUI_BUILD__="$BUILD" \
-	--define:process.env.DEV='"false"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
+	--define:process.env.DEV='"false"' --define:process.env.NODE_ENV='"production"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
 	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
 cp "$ROOT/scripts/ptybridge.py" "$OUT/ptybridge.py"
 cp "$ROOT/scripts/launcher.sh" "$OUT/bin/t3tui"

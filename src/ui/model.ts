@@ -466,6 +466,9 @@ export type Backend = {
 	// Code's "Resume thread" does. Rejects, saying why, when there is nothing
 	// to carry on.
 	continueThread: (threadId: string) => Promise<void>;
+	// Compacts the conversation, behind the running turn if there is one, then
+	// tells the agent to carry on.
+	compactAndContinue: (threadId: string) => Promise<void>;
 	// The Claude Code session behind a Claude thread, and the folder it runs in.
 	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.

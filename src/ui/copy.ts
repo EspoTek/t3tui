@@ -416,6 +416,7 @@ export const copy = {
 		commands: [
 			{name: '/btw', description: 'Ask a side question while the agent keeps working (/btw your question)'},
 			{name: '/clear', description: 'Start a new thread in this project with the same model'},
+			{name: '/compact-and-continue', description: 'Compact the conversation, then have the agent continue where it left off'},
 			{name: '/continue', description: 'Carry on a turn that was stopped, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread, or name one: /effort high'},
 			{name: '/exit', description: 'Quit t3tui'},

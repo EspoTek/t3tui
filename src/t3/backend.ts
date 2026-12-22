@@ -856,6 +856,9 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 // records the turn as "Resumed thread", and the agent picks the turn up in
 // its own session or, when it can't, is sent these words.
 export const CONTINUE_TEXT = 'Continue where you left off.';
+// A message of exactly this is T3's own command to compact the conversation,
+// whichever agent the thread is on.
+export const COMPACT_TEXT = '/compact';
 
 // Where a rewind to a message goes back to, by T3 Code 0.1.15's own rule for
 // its "Edit from here" button: the checkpoint T3 took as the run before that
@@ -2279,9 +2282,19 @@ export const createT3Backend = (): Backend => {
 			}),
 		);
 
+	// How T3 is to deliver a message. `typed` is how T3 Code's own client sends
+	// one: T3 starts a turn when none is running, steers the message into the
+	// running one when its agent takes messages mid-turn, and queues it otherwise
+	// (while the turn is still starting, for a slash command, or for an agent
+	// that can't take one), never interrupting the turn to deliver it. `last`
+	// goes behind everything running and queued, and is never steered in.
+	const DELIVERY = {
+		typed: {dispatchMode: {type: 'start_immediately'}, deliveryIntent: 'auto'},
+		last: {dispatchMode: {type: 'queue_after_active'}},
+	};
 	// Sends a message as typed in the thread, with its pasted images and
 	// `extra` fields for T3 (such as the plan it carries out).
-	const sendMessage = (threadId: string, text: string, images: PastedImage[], extra: Record<string, unknown>): Promise<void> => {
+	const sendMessage = (threadId: string, text: string, images: PastedImage[], extra: Record<string, unknown>, delivery: keyof typeof DELIVERY = 'typed'): Promise<void> => {
 		const t = shellThread(threadId);
 		const env = envOfThread(threadId);
 		const messageId = randomUUID();
@@ -2289,7 +2302,7 @@ export const createT3Backend = (): Backend => {
 		// start one. Drawn in the queue until T3 records it: T3 steers it into the
 		// running turn when the agent can take it there (Claude Code reads it after
 		// the tool call it is on), and otherwise queues it.
-		const queued = WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
+		const queued = delivery === 'last' || WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
 		const sent = (async () => {
 			await unshelve(threadId);
 			const attachments = await uploadImages(env, images);
@@ -2302,13 +2315,7 @@ export const createT3Backend = (): Backend => {
 				text,
 				context: sentFromContext(thisClient()),
 				attachments,
-				// As T3 Code's own client sends a message: T3 starts a turn when
-				// none is running, steers the message into the running one when its
-				// agent takes messages mid-turn, and queues it otherwise (while the
-				// turn is still starting, for a slash command, or for an agent that
-				// can't take one), never interrupting the turn to deliver it.
-				dispatchMode: {type: 'start_immediately'},
-				deliveryIntent: 'auto',
+				...DELIVERY[delivery],
 				...extra,
 			});
 		})();
@@ -2678,6 +2685,14 @@ export const createT3Backend = (): Backend => {
 					await unshelve(threadId);
 					await dispatch(envOfThread(threadId), {type: 'queue.resume', threadId});
 				});
+		},
+		// The order T3 Code's client sends them in when it compacts a thread
+		// before a message. T3 has to have the /compact first, and the message
+		// goes behind it: typed, it would be steered into a turn still running,
+		// ahead of the compaction.
+		compactAndContinue: async threadId => {
+			await sendMessage(threadId, COMPACT_TEXT, [], {});
+			await sendMessage(threadId, CONTINUE_TEXT, [], {}, 'last');
 		},
 		claudeSession: async threadId => {
 			const latest = claudeConversationOf(await readThread(threadId));

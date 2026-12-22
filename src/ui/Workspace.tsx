@@ -1004,7 +1004,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft
-			? ['/new', '/btw', '/clear', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/btw', '/clear', '/compact-and-continue', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
 					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
@@ -1135,6 +1135,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				// To the end of the conversation, where the turn carries on.
 				setScroll(null);
 				act(backend.continueThread(current.id));
+				return;
+			case '/compact-and-continue':
+				if (!current) return;
+				setScroll(null);
+				act(backend.compactAndContinue(current.id));
 				return;
 			case '/feedback':
 				if (current) feedback(current, '');

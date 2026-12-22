@@ -36,6 +36,7 @@ const tests = [
 	'continue-test.mts',
 	'conversation-test.mts',
 	'sent-from-test.mts',
+	'compact-and-continue-test.tsx',
 	'rewind-test.mts',
 	'activity-test.mts',
 	'defaults-test.mts',

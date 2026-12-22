@@ -888,7 +888,11 @@ export const slashMatches = (value: string, agent: AgentCommand[], hidden: Set<s
 	if (!q) return all;
 	const prefix = all.filter(cmd => cmd.name.slice(1).toLowerCase().startsWith(q));
 	const inside = all.filter(cmd => !prefix.includes(cmd) && cmd.name.toLowerCase().includes(q));
-	return [...prefix, ...inside];
+	// A t3tui command named after one of the agent's comes right after it, so
+	// that /compact and Enter compacts, and isn't /compact-and-continue.
+	const follows = (cmd: SlashItem, base: SlashItem) => !cmd.agent && base.agent && cmd.name.startsWith(`${base.name}-`);
+	const ordered = prefix.filter(cmd => !prefix.some(base => follows(cmd, base))).flatMap(base => [base, ...prefix.filter(cmd => follows(cmd, base))]);
+	return [...ordered, ...inside];
 };
 
 // Rows the menu takes: each command is one line, or two when its description

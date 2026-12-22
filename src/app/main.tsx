@@ -40,6 +40,8 @@ Usage: t3tui            open t3tui
                         progress to end
        t3tui update --install-schedule
                         run \`t3tui update\` at 03:00 every night
+       t3tui whereami   for an agent in a T3 thread: print the machine your last
+                        message there was sent from, and when
        t3tui --version  print the commit this build was made from
        t3tui --build    print the build number (increases with each build)
 
@@ -106,6 +108,17 @@ if (process.argv[2] === 'link') {
 	const {link} = await import('./link.ts');
 	await link();
 	process.exit();
+}
+
+if (process.argv[2] === 'whereami') {
+	const {whereami} = await import('./whereami.ts');
+	try {
+		await whereami();
+		process.exit(0);
+	} catch (error) {
+		console.error(`t3tui whereami: ${(error as Error).message}`);
+		process.exit(1);
+	}
 }
 
 if (process.argv[2] === 'update') {

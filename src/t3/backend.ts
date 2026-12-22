@@ -23,6 +23,7 @@ import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './r
 import {newSessionId, PACK, readRecords, readSession, RECORDS_READ, RECORDS_WRITE, runScript, SESSION_READ, SESSION_WRITE, TIPS, UNPACK, type Agent, type Shell} from './move.ts';
 import {SSH_OPTIONS, sshHostOf} from './ssh.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
+import {sentFromContext, thisClient} from './sent-from.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
@@ -174,7 +175,7 @@ type Run = {
 type RunAttempt = {id: string; runId: string; attemptOrdinal: number; reason: string};
 // T3's own follow-ups (a delegated task finishing, a notification) are
 // messages too, and are marked as such.
-type ThreadMessage = {id: string; text?: string; context?: {guest?: {text?: string}}; delegatedCompletion?: unknown; notification?: unknown};
+type ThreadMessage = {id: string; role: string; createdBy: string; createdAt: string; text?: string; context?: {guest?: {text?: string}; records?: {kind: string; payload?: unknown}[]}; delegatedCompletion?: unknown; notification?: unknown};
 // What the agent waits on. Only a `live` request can still be answered; a
 // `message` one is a question the agent asked and kept working past.
 export type RuntimeRequest = {
@@ -1259,6 +1260,12 @@ export const localConnection = (token: string): RpcConnection => {
 	);
 };
 
+// A thread as T3 has it now: its newest part, when it is a long one.
+export const readProjection = async (conn: RpcConnection, threadId: string): Promise<Projection> => {
+	const r = await conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
+	return 'projection' in r ? r.projection : r;
+};
+
 // Tokens for the other machines, minted there (by `t3tui link`, or by t3tui
 // itself when a machine has none or refuses the one saved) and kept in a
 // file only you can read: {environmentId: {label, url, token}}.
@@ -2075,8 +2082,7 @@ export const createT3Backend = (): Backend => {
 	const readThread = async (threadId: string): Promise<Projection> => {
 		const env = envOfThread(threadId);
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
-		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
-		return 'projection' in r ? r.projection : r;
+		return readProjection(env.conn, threadId);
 	};
 	// The session a move carries: the one the thread is on, which has to be one
 	// t3tui can carry (see move.ts). It can't carry Neon's (agy's) yet.
@@ -2299,6 +2305,7 @@ export const createT3Backend = (): Backend => {
 				threadId,
 				messageId,
 				text,
+				context: sentFromContext(thisClient()),
 				attachments,
 				// As T3 Code's own client sends a message: T3 starts a turn when
 				// none is running, steers the message into the running one when its
@@ -2833,7 +2840,7 @@ export const createT3Backend = (): Backend => {
 				runtimeMode: t.mode === 'plan' ? 'auto' : t.mode,
 				interactionMode: t.mode === 'plan' ? 'plan' : 'default',
 				workspaceStrategy: t.worktree && !scratch ? {type: 'worktree', baseRef: 'HEAD'} : {type: 'root'},
-				initialMessage: {messageId: randomUUID(), text: t.text, attachments},
+				initialMessage: {messageId: randomUUID(), text: t.text, context: sentFromContext(thisClient()), attachments},
 			});
 			return result.threadId;
 		},

@@ -194,7 +194,9 @@ type GuestShare = {guestName: string | null; messages: {id: string; text: string
 // back to; T3 marks one `stale` once it no longer counts.
 type Checkpoint = {id: string; scopeId: string; runId: string | null; ordinalWithinScope: number; appRunOrdinal: number | null; status: string; conversationOnly?: boolean};
 export type Projection = {
-	thread: ShellThread & {guestShare?: GuestShare | null};
+	// `activeProviderThreadId` is the agent conversation the thread is on, null
+	// until it has one.
+	thread: ShellThread & {guestShare?: GuestShare | null; activeProviderThreadId: string | null};
 	runs: Run[];
 	messages: ThreadMessage[];
 	checkpoints: Checkpoint[];
@@ -209,9 +211,12 @@ export type Projection = {
 	// is carried out or replaced.
 	plans: {id: string; kind: string; status: string}[];
 	// The agent conversations behind the thread; one handed between agents has
-	// several. For Claude, nativeId is the Claude Code session id.
-	// lastRunOrdinal is null for a session T3 imported and hasn't run yet.
-	providerThreads: {id: string; driver: string; providerSessionId: string | null; lastRunOrdinal: number | null; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
+	// several. Its subagents' conversations are here too, and `appThreadId` is
+	// the thread each belongs to. For Claude, nativeId is the Claude Code
+	// session id. lastRunOrdinal counts the runs of the conversation's own
+	// thread, so a subagent's says nothing next to this thread's; it is null for
+	// a session T3 imported and hasn't run yet.
+	providerThreads: {id: string; appThreadId: string | null; driver: string; providerSessionId: string | null; lastRunOrdinal: number | null; nativeThreadRef: {nativeId: string} | null; contextUsage: TokenUsage | null; updatedAt: string}[];
 	// One per turn the agent took; a turn reports its token use once the agent
 	// has answered. `promptDropped`: the message never reached the agent.
 	providerTurns: {providerThreadId: string; runAttemptId: string | null; promptDropped?: boolean; ordinal: number; tokenUsage?: TokenUsage | null}[];
@@ -932,9 +937,16 @@ const neverReachedAgent = (p: Pick<Projection, 'runs' | 'attempts' | 'providerTu
 	return false;
 };
 
-// A thread's agent sessions, the one its latest run used first. A session T3
-// imported and hasn't run yet has no run, and comes after those that have.
-const newestFirst = <T extends {lastRunOrdinal: number | null}>(list: T[]): T[] => [...list].sort((a, b) => (b.lastRunOrdinal ?? -1) - (a.lastRunOrdinal ?? -1));
+type Conversations = Pick<Projection, 'providerThreads'> & {thread: Pick<Projection['thread'], 'id' | 'activeProviderThreadId'>};
+// The agent conversation the thread is on; undefined until it has one.
+export const conversationOf = (p: Conversations) => p.providerThreads.find(pt => pt.id === p.thread.activeProviderThreadId);
+// The thread's own Claude conversation that ran last, which it may since have
+// handed to another agent; undefined when Claude never started one. One T3
+// imported and hasn't run yet comes after those that have.
+export const claudeConversationOf = (p: Conversations) =>
+	p.providerThreads
+		.filter(pt => pt.appThreadId === p.thread.id && pt.driver === 'claudeAgent' && pt.nativeThreadRef)
+		.sort((a, b) => (b.lastRunOrdinal ?? -1) - (a.lastRunOrdinal ?? -1))[0];
 
 // How much of its context window the thread's agent has used, from the two
 // places T3's own meter reads, in its order (T3 Code 0.1.12's web client,
@@ -944,8 +956,8 @@ const newestFirst = <T extends {lastRunOrdinal: number | null}>(list: T[]): T[] 
 // agent has reported one. After the conversation is compacted the old figure
 // no longer holds, so it is null until the next report; T3's meter shows the
 // compaction's own after-count there, which t3tui doesn't read.
-const contextOf = (p: Projection): ThreadDetail['context'] => {
-	const conversation = newestFirst(p.providerThreads)[0];
+export const contextOf = (p: Conversations & Pick<Projection, 'providerTurns' | 'visibleTurnItems'>): ThreadDetail['context'] => {
+	const conversation = conversationOf(p);
 	if (!conversation) return null;
 	const reported = p.providerTurns
 		.flatMap(t => (t.providerThreadId === conversation.id && t.tokenUsage ? [t.tokenUsage] : []))
@@ -2066,16 +2078,15 @@ export const createT3Backend = (): Backend => {
 		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
 		return 'projection' in r ? r.projection : r;
 	};
-	// The session a move carries: the one the thread's latest run used, which
-	// has to be one t3tui can carry (see move.ts). It can't carry Neon's (agy's)
-	// yet.
+	// The session a move carries: the one the thread is on, which has to be one
+	// t3tui can carry (see move.ts). It can't carry Neon's (agy's) yet.
 	const MOVABLE: Record<string, Agent> = {claudeAgent: 'claude', codex: 'codex'};
 	const sessionToMove = async (threadId: string): Promise<{driver: string; agent: Agent; sessionId: string}> => {
-		const latest = newestFirst((await readThread(threadId)).providerThreads.filter(pt => pt.nativeThreadRef))[0];
-		if (!latest) throw new Error(copy.move.noSession);
-		const agent = MOVABLE[latest.driver];
-		if (!agent) throw new Error(copy.move.unsupported(providerOf(latest.driver)));
-		return {driver: latest.driver, agent, sessionId: latest.nativeThreadRef!.nativeId};
+		const conversation = conversationOf(await readThread(threadId));
+		if (!conversation?.nativeThreadRef) throw new Error(copy.move.noSession);
+		const agent = MOVABLE[conversation.driver];
+		if (!agent) throw new Error(copy.move.unsupported(providerOf(conversation.driver)));
+		return {driver: conversation.driver, agent, sessionId: conversation.nativeThreadRef.nativeId};
 	};
 	// A machine's shell: this machine's own, or another's over ssh at the
 	// address t3tui is linked to it by.
@@ -2667,9 +2678,7 @@ export const createT3Backend = (): Backend => {
 				});
 		},
 		claudeSession: async threadId => {
-			const p = await readThread(threadId);
-			// The Claude session the conversation reached last.
-			const latest = newestFirst(p.providerThreads.filter(pt => pt.driver === 'claudeAgent' && pt.nativeThreadRef))[0];
+			const latest = claudeConversationOf(await readThread(threadId));
 			if (!latest) throw new Error("This thread hasn't started a Claude Code session yet, so there is nothing to send feedback about");
 			return {sessionId: latest.nativeThreadRef!.nativeId, cwd: threadFolder(threadId)};
 		},

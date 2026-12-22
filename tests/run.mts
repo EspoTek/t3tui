@@ -34,6 +34,7 @@ const tests = [
 	'thread-history-test.tsx',
 	'listed-test.mts',
 	'continue-test.mts',
+	'conversation-test.mts',
 	'rewind-test.mts',
 	'activity-test.mts',
 	'defaults-test.mts',

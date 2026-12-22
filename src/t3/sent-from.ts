@@ -19,14 +19,14 @@ export const sentFromContext = (from: SentFrom) => ({
 	records: [{version: 1, kind: KIND, contextId: KIND, label: `t3tui on ${from.host}`, payload: from}],
 });
 
-type Message = {role: string; createdBy: string; createdAt: string; context?: {records?: {kind: string; payload?: unknown}[]}};
+export type Message = {role: string; createdBy: string; createdAt: string; context?: {records?: {kind: string; payload?: unknown}[]}};
 
 // Where your last message in a thread came from, as `t3tui whereami` prints
 // it. A message sent from anything else, or by a t3tui from before it said
 // so, carries no record, and then this fails rather than name an earlier one.
 export const describeSender = (messages: Message[]): string => {
 	const last = messages.filter(m => m.role === 'user' && m.createdBy === 'user').sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
-	if (!last) throw new Error('the part of this thread T3 returned has no message from the user');
+	if (!last) throw new Error('this thread has no message from the user');
 	const record = last.context?.records?.find(r => r.kind === KIND);
 	if (!record) throw new Error(`the user's last message (${last.createdAt}) doesn't say where it was sent from: it came from another T3 app or an older t3tui`);
 	const {host, overSsh} = record.payload as SentFrom;

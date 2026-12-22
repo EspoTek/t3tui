@@ -30,6 +30,6 @@ eq(
 	`failed: the user's last message (${at(2)}) doesn't say where it was sent from: it came from another T3 app or an older t3tui`,
 );
 eq('so does one with other context only', said([user(2, {version: 1, records: [{kind: 'mention'}]})]).slice(0, 7), 'failed:');
-eq('and a thread with no message from the user', said([]), 'failed: the part of this thread T3 returned has no message from the user');
+eq('and a thread with no message from the user', said([]), 'failed: this thread has no message from the user');
 
 process.exit(failures ? 1 : 0);

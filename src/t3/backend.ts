@@ -175,7 +175,7 @@ type Run = {
 type RunAttempt = {id: string; runId: string; attemptOrdinal: number; reason: string};
 // T3's own follow-ups (a delegated task finishing, a notification) are
 // messages too, and are marked as such.
-type ThreadMessage = {id: string; role: string; createdBy: string; createdAt: string; text?: string; context?: {guest?: {text?: string}; records?: {kind: string; payload?: unknown}[]}; delegatedCompletion?: unknown; notification?: unknown};
+type ThreadMessage = {id: string; text?: string; context?: {guest?: {text?: string}}; delegatedCompletion?: unknown; notification?: unknown};
 // What the agent waits on. Only a `live` request can still be answered; a
 // `message` one is a question the agent asked and kept working past.
 export type RuntimeRequest = {
@@ -1260,12 +1260,6 @@ export const localConnection = (token: string): RpcConnection => {
 	);
 };
 
-// A thread as T3 has it now: its newest part, when it is a long one.
-export const readProjection = async (conn: RpcConnection, threadId: string): Promise<Projection> => {
-	const r = await conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
-	return 'projection' in r ? r.projection : r;
-};
-
 // Tokens for the other machines, minted there (by `t3tui link`, or by t3tui
 // itself when a machine has none or refuses the one saved) and kept in a
 // file only you can read: {environmentId: {label, url, token}}.
@@ -2082,7 +2076,8 @@ export const createT3Backend = (): Backend => {
 	const readThread = async (threadId: string): Promise<Projection> => {
 		const env = envOfThread(threadId);
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
-		return readProjection(env.conn, threadId);
+		const r = await env.conn.call<{projection: Projection} | Projection>('orchestration.getThreadProjection', {threadId});
+		return 'projection' in r ? r.projection : r;
 	};
 	// The session a move carries: the one the thread is on, which has to be one
 	// t3tui can carry (see move.ts). It can't carry Neon's (agy's) yet.

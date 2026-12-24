@@ -17,6 +17,7 @@ import {dirname, join, posix, relative} from 'node:path';
 import {promisify} from 'node:util';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
 import {readSettings} from '../app/settings.ts';
+import {log} from '../app/log.ts';
 import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
@@ -782,6 +783,9 @@ const upsert = <T extends {id: string}>(list: T[], value: T): T[] => {
 // applied this way (a record removed, or a kind the screen doesn't draw); the
 // thread is read again shortly after every event, which picks those up.
 type ThreadEvent = {type: string; payload?: {id?: unknown}};
+// What a thread's stream (subscribeThread) sends: the thread whole, each event
+// after that, and, once it is up to date, "synchronized".
+type ThreadItem = {kind: 'snapshot'; snapshotSequence: number; projection: Projection} | {kind: 'event'; sequence: number; event: ThreadEvent} | {kind: 'synchronized'};
 const applyEvent = (p: Projection, event: ThreadEvent): Projection | null => {
 	const kind = /^(.+)\.(created|updated)$/.exec(event.type)?.[1];
 	const payload = event.payload;
@@ -1304,6 +1308,10 @@ export const createT3Backend = (): Backend => {
 	const listeners = new Set<() => void>();
 	const envs = new Map<string, Env>();
 	const projections = new Map<string, Projection>();
+	// How far through its machine's events each of those is, so that T3 can be
+	// asked for only what came after. A moved thread keeps its id, and each
+	// machine numbers its own events.
+	const heldAt = new Map<string, {env: Env; sequence: number}>();
 	const prChecks = new Map<string, {passed: number; total: number; checks: PullRequest['checks']}>();
 	let cached: Snapshot | null = null;
 	let connection: Snapshot['connection'] = {state: 'connecting', detail: null};
@@ -1313,9 +1321,13 @@ export const createT3Backend = (): Backend => {
 	let openThreadId: string | null = null;
 	let openThreadEnv: Env | null = null;
 	let aside: {threadId: string; parentId: string; env: Env} | null = null;
-	// The threads t3tui follows every change of (those two): each one's stream
-	// from its machine, how many events it has had, and its re-read (reread).
-	type Watch = {env: Env; stop: () => void; events: number; timer: NodeJS.Timeout | null};
+	const onScreen = (threadId: string) => threadId === openThreadId || threadId === aside?.threadId;
+	// The threads t3tui follows every change of (those two, and the ones it
+	// keeps ready, see inBackground): each one's stream from its machine,
+	// whether that has caught up with T3, how many events it has had, whether
+	// any came since the thread was last read whole or again, and its re-read
+	// (reread).
+	type Watch = {env: Env; stop: () => void; caughtUp: boolean; events: number; behind: boolean; timer: NodeJS.Timeout | null};
 	const watched = new Map<string, Watch>();
 	// A followed thread's re-read that failed for a reason other than its
 	// machine's connection dropping, by thread.
@@ -1431,7 +1443,7 @@ export const createT3Backend = (): Backend => {
 				if (state.state === 'ready') {
 					lookForRepos(env);
 					reportActivity();
-				}
+				} else if (state.state === 'error') stopDownloads(env);
 				changed();
 			},
 		);
@@ -1465,7 +1477,7 @@ export const createT3Backend = (): Backend => {
 		const onStart = () => {
 			fresh = {threads: new Map(), projects: new Map()};
 		};
-		conn.stream('orchestration.subscribeShell', {requestCompletionMarker: true}, values => {
+		conn.stream('orchestration.subscribeShell', () => ({requestCompletionMarker: true}), values => {
 			for (const v of values as ShellItem[]) {
 				if (v.kind === 'snapshot') {
 					const into = fresh ?? env;
@@ -1488,6 +1500,7 @@ export const createT3Backend = (): Backend => {
 			}
 			changed();
 			releaseModes();
+			syncWatched();
 		}, undefined, onStart);
 		const refreshConfig = () =>
 			readConfig(env, conn).then(
@@ -2106,27 +2119,30 @@ export const createT3Backend = (): Backend => {
 		return {label: env.label, ssh: sshHostOf(saved.url)};
 	};
 	// A newer version of a thread: your own sends that T3 now has are dropped.
+	// One that isn't on screen changes nothing there, so nothing is redrawn.
 	const hold = (threadId: string, p: Projection) => {
 		projections.set(threadId, p);
 		pendingSends = pendingSends.filter(s => s.threadId !== threadId || !arrived(p, s));
-		changed();
+		if (onScreen(threadId)) changed();
 	};
 
-	// A followed thread (the open one, or the side chat) arrives whole when its
-	// stream starts, and again whenever the stream is re-requested after a
-	// reconnect. After that, events only add or replace records. What they
-	// can't say (a queued message cancelled, a rewind) comes from reading the
-	// thread again once it has been quiet for a moment; that read has only the
-	// newest part of a long thread, and settled keeps the rest. A read that
-	// newer events overtook is dropped, because those events have already asked
-	// for another. A read lost with its machine's connection is left to the
-	// reconnect, while the thread says its machine is down (detailOf). Any
-	// other failure is said on the thread and tried again. A thread t3tui has
-	// stopped following isn't read.
+	// A followed thread that t3tui has no copy of arrives whole when its stream
+	// starts. With a copy, the stream carries on from it, as it does after a
+	// reconnect, and T3 sends the events since, or the whole thread again when
+	// there are more than it replays (128 in T3 Code 0.1.17). After that, events
+	// only add or replace records. What they can't say (a queued message
+	// cancelled, a rewind) comes from reading the thread again once it has been
+	// quiet for a moment; that read has only the newest part of a long thread,
+	// and settled keeps the rest. A read that newer events overtook is dropped,
+	// because those events have already asked for another. A read lost with its
+	// machine's connection is made once the stream has caught up again, while
+	// the thread says its machine is down (detailOf). Any other failure is said
+	// on the thread and tried again. Only a thread on screen is read again; one
+	// kept ready is when you open it, if it has had events.
 	const QUIET_MS = 600;
 	const reread = (threadId: string, after = QUIET_MS) => {
 		const w = watched.get(threadId);
-		if (!w) return;
+		if (!w || !onScreen(threadId)) return;
 		if (w.timer) clearTimeout(w.timer);
 		w.timer = setTimeout(() => {
 			w.timer = null;
@@ -2135,11 +2151,13 @@ export const createT3Backend = (): Backend => {
 				p => {
 					if (watched.get(threadId) !== w) return;
 					const recovered = rereadFailed.delete(threadId);
-					if (w.events === seen) hold(threadId, settled(projections.get(threadId), p));
-					else if (recovered) changed();
+					if (w.events === seen) {
+						w.behind = false;
+						hold(threadId, settled(projections.get(threadId), p));
+					} else if (recovered) changed();
 				},
 				(e: Error) => {
-					if (e instanceof ConnectionLost || watched.get(threadId) !== w) return;
+					if (e instanceof ConnectionLost || watched.get(threadId) !== w || !onScreen(threadId)) return;
 					rereadFailed.set(threadId, e.message);
 					changed();
 					reread(threadId, RETRY_MS);
@@ -2147,47 +2165,148 @@ export const createT3Backend = (): Backend => {
 			);
 		}, after);
 	};
+	const holds = (env: Env, threadId: string) => heldAt.get(threadId)?.env === env;
 	const watch = (env: Env, threadId: string) => {
-		const w: Watch = {env, stop: () => {}, events: 0, timer: null};
+		const w: Watch = {env, stop: () => {}, caughtUp: false, events: 0, behind: false, timer: null};
 		watched.set(threadId, w);
-		w.stop = env.conn!.stream('orchestration.subscribeThread', {threadId, requestCompletionMarker: true}, values => {
-			for (const v of values as {kind: string; projection?: Projection; event?: ThreadEvent}[]) {
-				if (v.kind === 'snapshot' && v.projection) hold(threadId, settled(projections.get(threadId), lean(v.projection)));
-				else if (v.kind === 'event' && v.event) {
-					w.events++;
-					const now = projections.get(threadId);
-					const next = now ? applyEvent(now, v.event) : null;
-					if (next) hold(threadId, next);
-					reread(threadId);
+		w.stop = env.conn!.stream(
+			'orchestration.subscribeThread',
+			() => ({threadId, requestCompletionMarker: true, ...(holds(env, threadId) ? {afterSequence: heldAt.get(threadId)!.sequence} : {})}),
+			values => {
+				for (const v of values as ThreadItem[]) {
+					if (v.kind === 'snapshot') {
+						heldAt.set(threadId, {env, sequence: v.snapshotSequence});
+						w.behind = false;
+						hold(threadId, settled(projections.get(threadId), lean(v.projection)));
+					} else if (v.kind === 'event') {
+						w.events++;
+						w.behind = true;
+						const now = projections.get(threadId);
+						if (now) heldAt.set(threadId, {env, sequence: v.sequence});
+						const next = now ? applyEvent(now, v.event) : null;
+						if (next) hold(threadId, next);
+						reread(threadId);
+					} else if (v.kind === 'synchronized') {
+						w.caughtUp = true;
+						if (w.behind) reread(threadId);
+						syncWatched();
+					}
 				}
-			}
-		});
+			},
+			// T3 has ended the stream (a dropped connection only pauses it). The
+			// thread is followed again when its machine next reports a change, or
+			// when you open it.
+			error => {
+				if (watched.get(threadId) !== w) return;
+				unwatch(threadId, w);
+				giveUp(env, threadId, error ? error.message : 'T3 ended its stream');
+			},
+			() => {
+				w.caughtUp = false;
+			},
+		);
 	};
-	// Follows the open thread and the side chat, each on its machine, and
-	// stops following the threads that are neither any more.
+	const unwatch = (threadId: string, w: Watch) => {
+		w.stop();
+		if (w.timer) clearTimeout(w.timer);
+		watched.delete(threadId);
+		rereadFailed.delete(threadId);
+	};
+
+	// The threads on other machines that aren't settled are kept ready, so that
+	// opening one shows it at once: a long thread is many megabytes, which T3
+	// takes a while to send. Each is downloaded once and then followed, since T3
+	// would send a thread at work whole again after a few minutes unfollowed.
+	// The ones you are likeliest to open come first: those not kicked, newest
+	// first.
+	const inBackground = (): {env: Env; id: string}[] =>
+		[...envs.values()]
+			.filter(env => !env.local && env.listed)
+			.flatMap(env => [...env.threads.values()].map(t => ({env, t: reportedThread(env, t)})))
+			.flatMap(({env, t}) => (t && t.status !== 'settled' ? [{env, id: t.id, shelved: t.shelved, updatedAt: t.updatedAt}] : []))
+			.sort((a, b) => Number(a.shelved) - Number(b.shelved) || b.updatedAt - a.updatedAt);
+	// They are downloaded over HTTP, as T3's own client loads a thread before
+	// it follows it. On the machine's socket a thread is a single message, and
+	// everything else there would wait behind it: what you send, the thread you
+	// open, and the answers to t3tui's pings, without which it takes the
+	// connection for dead. Few at a time, and none started while a thread on
+	// screen is loading from that machine, so that they don't slow it down.
+	const DOWNLOADS_AT_ONCE = 4;
+	const downloads = new Map<string, {env: Env; abort: AbortController}>();
+	// Threads that couldn't be downloaded or followed, with their updatedAt at
+	// the time: they are left until they change or their machine reconnects.
+	const givenUp = new Map<string, {env: Env; updatedAt: string | undefined}>();
+	const giveUp = (env: Env, threadId: string, why: string) => {
+		givenUp.set(threadId, {env, updatedAt: env.threads.get(threadId)?.updatedAt});
+		log(`couldn't keep thread ${threadId} on ${env.label} synced: ${why}`);
+	};
+	const hasGivenUp = (env: Env, threadId: string) => {
+		const at = givenUp.get(threadId);
+		return at !== undefined && at.env === env && at.updatedAt === env.threads.get(threadId)?.updatedAt;
+	};
+	const stopDownloads = (env: Env) => {
+		for (const d of downloads.values()) if (d.env === env) d.abort.abort();
+		for (const [id, at] of givenUp) if (at.env === env) givenUp.delete(id);
+	};
+	const downloadThread = async (env: Env, threadId: string) => {
+		const abort = new AbortController();
+		downloads.set(threadId, {env, abort});
+		try {
+			const res = await fetch(`${env.origin!()}/api/orchestration/threads/${encodeURIComponent(threadId)}`, {
+				headers: {authorization: `Bearer ${env.token}`, 'x-t3-orchestration-protocol': '2'},
+				signal: abort.signal,
+			});
+			if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+			const {snapshotSequence, projection} = (await res.json()) as {snapshotSequence: number; projection: Projection};
+			heldAt.set(threadId, {env, sequence: snapshotSequence});
+			hold(threadId, settled(projections.get(threadId), lean(projection)));
+		} catch (e) {
+			// Stopped because the machine's connection dropped, which starts it again.
+			if (!abort.signal.aborted) giveUp(env, threadId, (e as Error).message);
+		} finally {
+			downloads.delete(threadId);
+			syncWatched();
+		}
+	};
+
+	// Follows the open thread and the side chat, each on its machine, and the
+	// threads kept ready that have been downloaded, stops following the rest,
+	// and downloads the next of those still to come.
 	const syncWatched = () => {
 		const wanted = new Map<string, Env>();
 		if (openThreadId && openThreadEnv) wanted.set(openThreadId, openThreadEnv);
 		if (aside) wanted.set(aside.threadId, aside.env);
+		const background = inBackground().filter(b => !wanted.has(b.id));
+		for (const {env, id} of background) if (holds(env, id) && !hasGivenUp(env, id)) wanted.set(id, env);
 		for (const [id, w] of watched) {
-			if (wanted.get(id) === w.env) continue;
-			w.stop();
-			if (w.timer) clearTimeout(w.timer);
-			watched.delete(id);
-			rereadFailed.delete(id);
+			if (wanted.get(id) !== w.env) unwatch(id, w);
+			else if (!onScreen(id)) rereadFailed.delete(id);
 		}
-		for (const [id, env] of wanted) if (!watched.has(id)) watch(env, id);
+		// One opened while it is being downloaded is followed once that is done.
+		for (const [id, env] of wanted) if (!watched.has(id) && downloads.get(id)?.env !== env) watch(env, id);
+
+		const loading = new Set([...watched].filter(([id, w]) => onScreen(id) && !w.caughtUp).map(([, w]) => w.env));
+		for (const {env, id} of background) {
+			if (env.state.state !== 'ready' || loading.has(env) || holds(env, id) || downloads.has(id) || hasGivenUp(env, id)) continue;
+			if ([...downloads.values()].filter(d => d.env === env).length < DOWNLOADS_AT_ONCE) void downloadThread(env, id);
+		}
+
+		const stays = new Set([...lastOpened, ...wanted.keys(), ...background.map(b => b.id)]);
+		for (const id of projections.keys()) {
+			if (stays.has(id)) continue;
+			projections.delete(id);
+			heldAt.delete(id);
+		}
 	};
 
-	// The threads opened last stay in memory, so going back to one shows it at
-	// once, as it was, while T3 sends it again. The rest are let go, and show
-	// that they are loading until T3 has sent them.
+	// The threads opened last stay in memory too, wherever they are, so going
+	// back to one shows it at once, as it was, while T3 sends what has changed.
+	// The rest are let go, and show that they are loading until T3 has sent them.
 	const KEPT_THREADS = 12;
 	let lastOpened: string[] = [];
-	const forgetOlder = (threadId: string) => {
+	const keepOpened = (threadId: string) => {
 		lastOpened = [threadId, ...lastOpened.filter(id => id !== threadId)].slice(0, KEPT_THREADS);
 		const stays = new Set([...lastOpened, ...(aside ? [aside.threadId] : [])]);
-		for (const id of projections.keys()) if (!stays.has(id)) projections.delete(id);
 		for (const key of outputs.keys()) if (!stays.has(key.split('\0')[0]!)) outputs.delete(key);
 	};
 
@@ -2384,8 +2503,10 @@ export const createT3Backend = (): Backend => {
 			if (openThreadId === threadId && openThreadEnv === env) return;
 			openThreadId = threadId;
 			openThreadEnv = env;
+			keepOpened(threadId);
 			syncWatched();
-			forgetOlder(threadId);
+			// One kept ready may have changed in ways its events don't say.
+			if (watched.get(threadId)?.behind) reread(threadId, 0);
 			// The thread left may have been listed only while it was open.
 			changed();
 		},
@@ -2642,7 +2763,7 @@ export const createT3Backend = (): Backend => {
 		// itself only when the browser runs on that machine, which t3tui
 		// can't know of the browser you open the page in.
 		followSignIn: (machineId, providerInstanceId, onState) =>
-			readyEnv(machineId).conn.stream('provider.auth.subscribe', {instanceId: providerInstanceId}, values => {
+			readyEnv(machineId).conn.stream('provider.auth.subscribe', () => ({instanceId: providerInstanceId}), values => {
 				for (const v of values as ServerSignIn[]) onState(signInOf(v));
 			}),
 		startSignIn: async (machineId, providerInstanceId) => {
@@ -2949,7 +3070,7 @@ export const createT3Backend = (): Backend => {
 			};
 			const stop = conn.stream(
 				'subscribeProjectClones',
-				{},
+				() => ({}),
 				values => {
 					clones = values.at(-1) as Clone[];
 					check();
@@ -3006,7 +3127,7 @@ export const createT3Backend = (): Backend => {
 			if (kind === 'command') await env.conn.call('terminal.close', {threadId, terminalId});
 			const opened = await env.conn.call<{cwd: string}>('terminal.open', {threadId, terminalId, cwd, ...(onThreadsMachine && t.worktreePath ? {worktreePath: t.worktreePath} : {}), cols, rows});
 			const listeners = new Set<(d: string) => void>();
-			const cancel = env.conn.stream('terminal.attach', {threadId, terminalId, cols, rows, restartIfNotRunning: true}, values => {
+			const cancel = env.conn.stream('terminal.attach', () => ({threadId, terminalId, cols, rows, restartIfNotRunning: true}), values => {
 				for (const v of values as {type: string; data?: string; snapshot?: {history?: string}}[]) {
 					const data = v.type === 'output' ? v.data : v.type === 'snapshot' || v.type === 'restarted' ? v.snapshot?.history : v.type === 'exited' ? '\r\n[process exited]\r\n' : undefined;
 					if (data) listeners.forEach(fn => fn(data));

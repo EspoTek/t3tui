@@ -47,7 +47,7 @@ const connect = (label: string) => {
 	const conn = new RpcConnection(label, async () => url, s => states.push({...s}));
 	const seen: number[] = [];
 	let starts = 0;
-	conn.stream('orchestration.subscribeShell', {}, values => seen.push(...(values as {n: number}[]).map(v => v.n)), undefined, () => starts++);
+	conn.stream('orchestration.subscribeShell', () => ({}), values => seen.push(...(values as {n: number}[]).map(v => v.n)), undefined, () => starts++);
 	return {conn, states, seen, starts: () => starts};
 };
 

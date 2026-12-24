@@ -142,7 +142,7 @@ const busyThreads = (token: string): Promise<string[]> =>
 		const timer = setTimeout(() => done(() => reject(new Error(`T3 didn't list its threads within ${LOOK_MS / 1000} seconds`))), LOOK_MS);
 		conn.stream(
 			'orchestration.subscribeShell',
-			{requestCompletionMarker: true},
+			() => ({requestCompletionMarker: true}),
 			values => {
 				for (const v of values as ShellItem[]) {
 					if (v.kind === 'snapshot') threads.push(...v.snapshot!.threads);

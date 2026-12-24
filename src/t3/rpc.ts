@@ -5,8 +5,9 @@
 //   <- {"_tag":"Chunk","requestId":"2","values":[...]}   (streams; must be Acked)
 //
 // The server pauses a stream after 8 un-acknowledged chunks, so every Chunk is
-// Acked as it arrives. Streams are re-requested after a reconnect; their
-// handlers see a fresh snapshot, as on first connect.
+// Acked as it arrives. Streams are re-requested after a reconnect, with their
+// payload asked for again: their handlers see a fresh snapshot, as on first
+// connect, unless that payload says where to carry on from.
 //
 // A connection can stop carrying anything without closing: a laptop that
 // slept, or a machine that dropped off the tailnet for a while. The socket
@@ -49,7 +50,7 @@ const describeFailure = (cause: unknown): string => {
 };
 
 type Pending = {method: string; resolve: (v: unknown) => void; reject: (e: Error) => void; onChunk?: (values: unknown[]) => void};
-type StreamSpec = {method: string; payload: unknown; onChunk: (values: unknown[]) => void; onEnd: (error: Error | null) => void; onStart: () => void; id: string | null};
+type StreamSpec = {method: string; payload: () => unknown; onChunk: (values: unknown[]) => void; onEnd: (error: Error | null) => void; onStart: () => void; id: string | null};
 
 export type ConnectionState = {state: 'connecting' | 'ready' | 'error'; detail: string | null};
 
@@ -183,7 +184,7 @@ export class RpcConnection {
 				}
 			},
 		});
-		this.raw({_tag: 'Request', id, tag: s.method, payload: s.payload, headers: []});
+		this.raw({_tag: 'Request', id, tag: s.method, payload: s.payload(), headers: []});
 	}
 
 	// For a method that streams its progress and then ends (a git action, say),
@@ -204,7 +205,7 @@ export class RpcConnection {
 	// so a handler can start collecting a fresh snapshot.
 	stream(
 		method: string,
-		payload: unknown,
+		payload: () => unknown,
 		onChunk: (values: unknown[]) => void,
 		onEnd: (error: Error | null) => void = () => {},
 		onStart: () => void = () => {},

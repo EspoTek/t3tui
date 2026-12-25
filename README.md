@@ -195,7 +195,7 @@ Selecting text works as it does in Terminal.app, except that a selection stays i
 
 The selection stays until you click somewhere, and `⌘C` copies it (`⌥C` in Terminal.app, where `⌘C` never reaches t3tui). Letting go of the mouse copies nothing. A press and release without moving is a click, so links still open.
 
-What is copied is the text itself. The thread list beside it, the bullets and gutters at the left, and the padding at the ends of lines are left out, and a paragraph that was wrapped to fit the pane is copied as one line. A selection that runs past the end of a line takes its line break too, as Terminal.app's does. A selection stays on its text when its pane scrolls, and it goes away once that text changes.
+What is copied is the text itself. The thread list beside it, the bullets and gutters at the left, and the padding at the ends of lines are left out, and a paragraph or a line of code that was wrapped to fit the pane is copied as one line. A selection that runs past the end of a line takes its line break too, as Terminal.app's does. A selection stays on its text when its pane scrolls, and it goes away once that text changes.
 
 On a Mac the text goes to the clipboard through `pbcopy`, and on Linux through `wl-copy`, as plain text. When t3tui runs on another machine over SSH, it is sent to your terminal as an OSC 52 sequence, which puts it on the clipboard of the machine you are sitting at; Alacritty (and so the t3tui app) accepts that, and Terminal.app does not.
 

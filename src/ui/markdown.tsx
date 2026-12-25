@@ -1,6 +1,7 @@
 import {Lexer, type MarkedToken, type Token, type Tokens} from 'marked';
 import {common, createLowlight} from 'lowlight';
 import {decodeHTMLStrict} from 'entities/decode';
+import stringWidth from 'string-width';
 import {c, reply, syntax} from './theme.ts';
 import {wrapText} from './ui.tsx';
 import {markdownOpens} from './links.ts';
@@ -205,19 +206,6 @@ const spansOf = (text: string, look: Look[]): Span[] => {
 const wrappedRows = ({text, look}: Styled, width: number): Row[] => wrapMarked(text, look, width).map(l => wrapping(spansOf(l.text, l.mark), l.wrap));
 const plainRows = (text: string, width: number, look: Look): Row[] => wrappedRows({text, look: new Array<Look>(text.length).fill(look)}, width);
 
-// Spans cut to a width, ending in … when they don't fit.
-const cut = (spans: Span[], width: number): Span[] => {
-	if (spans.reduce((n, s) => n + s.text.length, 0) <= width) return spans;
-	const out: Span[] = [];
-	let room = width - 1;
-	for (const s of spans) {
-		if (room <= 0) break;
-		out.push({...s, text: s.text.slice(0, room)});
-		room -= s.text.length;
-	}
-	return width > 0 ? [...out, {text: '…', color: reply.muted}] : [];
-};
-
 // ---- what a paragraph is for
 
 // The words a run of inline tokens shows, without code: enough to judge
@@ -322,11 +310,49 @@ const highlightedLines = (code: string, language: string): Row[] => {
 	return lines;
 };
 
+const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+
+// A line of code wrapped to a width in terminal columns, so a command you are
+// meant to run is there to the end. It breaks at the last space that fits, or
+// mid-word where there is none. Unlike wrapText it keeps every other space,
+// since an indent or a run of spaces is part of the code: the one space a break
+// takes out is in the row's wrap mark, so a copy gives the line back exactly.
+// Copying trims the blanks before such a space, so a space after another blank
+// is no place to break.
+const wrappedCode = (line: Row, width: number): Row[] => {
+	if (line.reduce((n, s) => n + stringWidth(s.text), 0) <= width) return [line];
+	const cells = line.flatMap(({text, ...look}) => [...graphemes.segment(text)].map(({segment}) => ({text: segment, look, width: stringWidth(segment)})));
+	// Blanks that pad a line out past the edge would wrap onto an empty row.
+	while (cells.length && /^\s+$/.test(cells.at(-1)!.text)) cells.pop();
+	const rows: Row[] = [];
+	const push = (from: number, to: number, wrap: string | undefined) => {
+		const row = cells.slice(from, to);
+		rows.push(wrapping(spansOf(row.map(c => c.text).join(''), row.flatMap(c => new Array<Look>(c.text.length).fill(c.look))), wrap));
+	};
+	let start = 0;
+	let space = -1;
+	let used = 0;
+	for (let i = 0; i < cells.length; i++) {
+		if (i > start && cells[i]!.text === ' ' && /\S/.test(cells[i - 1]!.text)) space = i;
+		used += cells[i]!.width;
+		if (used <= width || i === start) continue;
+		const at = space === -1 ? i : space;
+		push(start, at, space === -1 ? '' : ' ');
+		start = space === -1 ? at : at + 1;
+		// Measured again from the new row's first cell.
+		i = start - 1;
+		space = -1;
+		used = 0;
+	}
+	push(start, cells.length, undefined);
+	return rows;
+};
+
 // A fenced block: with a language highlight.js knows, coloured as Claude Code
 // colours it; with one it doesn't, in the code's own foreground; with none,
 // all in the colour of `code` in a sentence. Each line sits behind a
-// two-column gutter and is cut with … at the edge. Tabs are expanded first, so
-// a tab-indented line that is too long is cut like any other.
+// two-column gutter and wraps at the edge. Tabs are expanded first, so a
+// tab-indented line is measured as wide as it is drawn.
 const codeRows = (code: Tokens.Code, width: number): Row[] => {
 	const lang = code.lang ?? '';
 	const word = /^[\w.+#-]+/.exec(lang)?.[0] ?? '';
@@ -334,7 +360,7 @@ const codeRows = (code: Tokens.Code, width: number): Row[] => {
 		!lang && code.codeBlockStyle !== 'indented'
 			? code.text.split('\n').map((line): Row => (line ? [{text: line, color: reply.code}] : []))
 			: highlightedLines(code.text, lowlight.registered(lang) ? lang : lowlight.registered(word) ? word : 'plaintext');
-	return lines.map((line): Row => [{text: '  ', chrome: true, code: code.text}, ...cut(expandRowTabs(line), width - 2)]);
+	return lines.flatMap(line => wrappedCode(expandRowTabs(line), width - 2).map((row): Row => [{text: '  ', chrome: true, code: code.text}, ...row]));
 };
 
 // ---- lists

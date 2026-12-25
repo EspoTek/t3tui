@@ -3,6 +3,7 @@
 // aside), code coloured in Claude Code's colours, lists, tables, entities,
 // and what a copy of each gives.
 //   npx tsx tests/markdown-test.mts
+import stringWidth from 'string-width';
 import {markdownRows} from '../src/ui/markdown.tsx';
 import {textOf, type Line} from '../src/ui/selection.ts';
 import {reply, syntax} from '../src/ui/theme.ts';
@@ -85,6 +86,24 @@ eq('a block with no language is in the colour of code', markdownRows('```\nplain
 eq('code with an unknown language is in the code foreground', markdownRows('```nosuchlang\nplain\n```', 80)[0]?.[1]?.color, syntax.text);
 eq('a comment over several lines keeps its colour on each', markdownRows('```js\n/* one\ntwo */\n```', 80).map(r => r[1]?.color), [syntax.scopes['comment'], syntax.scopes['comment']]);
 eq('a block still being written is drawn as code', shown(markdownRows('```py\nprint(1)', 80)), ['  print(1)']);
+
+// A command to run, longer than the transcript is wide, as an agent writes one.
+const command = "cd ~/.scratch/2026-01-02-look-into-the-drive-0a1b2c3d && ssh me@192.0.2.7 'mkdir -p ~/fix' && scp drive install.sh me@192.0.2.7:fix/ && ssh -t me@192.0.2.7 'sudo bash ~/fix/install.sh'";
+const fenced = (code: string, lang = '') => `\`\`\`${lang}\n${code}\n\`\`\``;
+eq('a line of code too long for the width wraps at its spaces', shown(markdownRows(fenced('scp one.sh two.sh host:'), 14)), ['  scp one.sh', '  two.sh host:']);
+eq('and mid-word where a word is longer than the width', shown(markdownRows(fenced('cd /a/long/path/here'), 10)), ['  cd', '  /a/long/', '  path/her', '  e']);
+for (const lang of ['', 'sh', 'nosuchlang'])
+	for (const w of [12, 24, 40, 79, 120]) {
+		const rows = markdownRows(fenced(command, lang), w);
+		eq(`a long command (${lang || 'no language'}, ${w} wide) copies whole and fits`, [copied(rows), rows.every(r => width(r) <= w)], [command + '\n', true]);
+	}
+eq('every row of a wrapped line knows its whole block, for Copy code', markdownRows(fenced(command), 40).every(r => r[0]?.code === command), true);
+const spaced = "    printf  '%s   %s'   a  b   #   aligned    comment";
+for (const w of [6, 9, 13, 20, 31]) eq(`indents and runs of spaces survive the wrap (${w} wide)`, copied(markdownRows(fenced(spaced), w)), spaced + '\n');
+eq('blanks padding a line past the edge take no row of their own', shown(markdownRows(fenced(`ab${' '.repeat(30)}\n${' '.repeat(30)}\ncd`), 12)), ['  ab', '', '  cd']);
+const cjk = markdownRows(fenced('echo 日本語日本語日本語 done'), 12);
+eq('wide characters are measured in columns', [cjk.every(r => stringWidth(r.map(s => s.text).join('')) <= 12), copied(cjk)], [true, 'echo 日本語日本語日本語 done\n']);
+eq('a long command in a list item copies whole', copied(markdownRows(`- run\n  \`\`\`\n  ${command}\n  \`\`\``, 40)).replace(/\s+/g, ' ').includes(command), true);
 
 // ---- lists ---------------------------------------------------------------------------
 eq('nested lists are indented under their item, numbered 1, a, i as in Claude Code', shown(markdownRows('1. one\n   1. two\n      1. three', 80)), ['1. one', '   a. two', '      i. three']);

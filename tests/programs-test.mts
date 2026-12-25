@@ -29,6 +29,9 @@ const ended = (run: Promise<void>) => run.then(() => 'done', (e: Error) => e.mes
 // The files a run keeps what its program writes in; none may be left behind.
 const kept = () => readdirSync(tmpdir()).filter(name => name.startsWith('t3tui-said-')).length;
 const before = kept();
+// A script names its process in a file once it has got that far, which on a
+// busy machine can be after runProgram has stopped waiting for it.
+const named = (pidFile: string) => until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').endsWith('\n'));
 const stop = (pidFile: string) => process.kill(Number(readFileSync(pidFile, 'utf8')));
 
 same('a program that does its job resolves', await ended(runProgram(script('ok', 'exit 0'), [])), 'done');
@@ -44,6 +47,7 @@ same('one that ends without reading its input is judged by its status', await en
 const stays = join(dir, 'stays.pid');
 const lingering = runProgram(script('stays', `echo $$ > "${stays}"; echo "chatter from the app" >&2; exec sleep 600`), [], {lingers: 200});
 same('a program that stays for as long as the app it started resolves once it has lingered', await ended(lingering), 'done');
+await named(stays);
 check('and is left running', (() => {
 	try {
 		return process.kill(Number(readFileSync(stays, 'utf8')), 0);
@@ -59,7 +63,7 @@ same('one that fails before it has lingered still rejects', await ended(runProgr
 const behind = join(dir, 'behind.pid');
 const left = runProgram(script('leaves', `cat > /dev/null; (echo $$ > /dev/null; sleep 600 & echo $! > "${behind}")`), [], {input: 'text'});
 same('a program that leaves a copy of itself behind resolves when it ends itself', await ended(left), 'done');
-check('and what it left behind is still there', await until(() => existsSync(behind), 5000));
+check('and what it left behind is still there', await named(behind));
 stop(behind);
 
 same('no file a program wrote to is left behind', kept(), before);

@@ -858,7 +858,8 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 
 // The message T3 Code's client sends with a stopped run it carries on. T3
 // records the turn as "Resumed thread", and the agent picks the turn up in
-// its own session or, when it can't, is sent these words.
+// its own session or, when it can't, is sent these words. After a turn that
+// failed, they go as an ordinary message.
 export const CONTINUE_TEXT = 'Continue where you left off.';
 // A message of exactly this is T3's own command to compact the conversation,
 // whichever agent the thread is on.
@@ -894,13 +895,19 @@ export const rewindPoint = (p: Pick<Projection, 'runs' | 'checkpoints' | 'checkp
 // is the run that ran last, when it was stopped (Esc and /stop both interrupt
 // it); `resumable` says whether T3 can carry it on; `heldQueue` whether T3 is
 // holding back queued messages, which T3's button releases as well.
-export type Continuation = {stopped: string | null; resumable: boolean; heldQueue: boolean};
+// `failed` is for the run that ran last having failed (the agent was signed
+// out, the network dropped, a usage limit ran out), which T3's button doesn't
+// cover and its server refuses to carry on as a stopped run: `heard` when the
+// message behind it reached the agent, whose session then holds it, so that an
+// ordinary message carries on from there; `unheard` when it never did.
+export type Continuation = {stopped: string | null; resumable: boolean; failed: 'heard' | 'unheard' | null; heldQueue: boolean};
 export const toContinue = (p: Pick<Projection, 'runs' | 'attempts' | 'providerThreads' | 'providerSessions' | 'providerTurns'>): Continuation => {
 	const last = lastRun(p.runs);
 	const stopped = last?.status === 'interrupted' ? last : null;
 	return {
 		stopped: stopped?.id ?? null,
 		resumable: stopped !== null && (resumesNatively(p, stopped) || neverReachedAgent(p, stopped.id)),
+		failed: last?.status !== 'failed' ? null : neverReachedAgent(p, last.id) ? 'unheard' : 'heard',
 		heldQueue: p.runs.some(r => r.status === 'queued' && r.queueHeld === true),
 	};
 };
@@ -923,10 +930,10 @@ const resumesNatively = (p: Pick<Projection, 'providerThreads' | 'providerSessio
 	const session = sessionId == null ? p.providerSessions.findLast(s => s.providerInstanceId === run.providerInstanceId) : p.providerSessions.find(s => s.id === sessionId);
 	return session?.capabilities.turns.supportsNativeResume !== false;
 };
-// Whether the message behind a stopped run never reached the agent, so that
-// T3 can send it again: following the run, and the runs it carried on in
-// turn, back to one that never reached the agent or was restarted by a steer
-// since it last did. (T3's unsentManualContinuationSource.)
+// Whether the message behind a run never reached the agent, so that T3 can
+// send it again if the run was stopped: following the run, and the runs it
+// carried on in turn, back to one that never reached the agent or was
+// restarted by a steer since it last did. (T3's unsentManualContinuationSource.)
 const neverReachedAgent = (p: Pick<Projection, 'runs' | 'attempts' | 'providerTurns'>, runId: string): boolean => {
 	const runs = new Map(p.runs.map(r => [r.id, r]));
 	const delivered = new Set(p.providerTurns.filter(t => t.promptDropped !== true).map(t => t.runAttemptId));
@@ -2811,14 +2818,16 @@ export const createT3Backend = (): Backend => {
 		},
 		stop: threadId => dispatch(envOfThread(threadId), {type: 'thread.stop', threadId, reason: 'Stopped from t3tui', stopDelegatedTasks: true}),
 		// What T3 Code's "Resume thread" button does: the stopped run carries
-		// on, then T3 sends the queued messages it held back. Read from T3 now,
+		// on, then T3 sends the queued messages it held back. A failed run, which
+		// T3 won't carry on that way, gets an ordinary message. Read from T3 now,
 		// as T3 checks it again against what it has.
 		continueThread: async threadId => {
 			const p = await readThread(threadId);
-			const {stopped, resumable, heldQueue} = toContinue(p);
-			if (!resumable && !heldQueue) throw new Error(stopped === null ? copy.continueThread.nothing : copy.continueThread.cantResume);
-			if (resumable && p.runtimeRequests.some(r => r.status === 'pending')) throw new Error(copy.continueThread.waiting);
-			if (resumable) await sendMessage(threadId, CONTINUE_TEXT, [], {manualContinuationOfRunId: stopped});
+			const {stopped, resumable, failed, heldQueue} = toContinue(p);
+			const carriesOn = resumable || failed === 'heard';
+			if (!carriesOn && !heldQueue) throw new Error(failed === 'unheard' ? copy.continueThread.unheard : stopped === null ? copy.continueThread.nothing : copy.continueThread.cantResume);
+			if (carriesOn && p.runtimeRequests.some(r => r.status === 'pending')) throw new Error(copy.continueThread.waiting);
+			if (carriesOn) await sendMessage(threadId, CONTINUE_TEXT, [], resumable ? {manualContinuationOfRunId: stopped} : {});
 			if (heldQueue)
 				await expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: Date.now()}, async () => {
 					await unshelve(threadId);

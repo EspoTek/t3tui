@@ -417,7 +417,7 @@ export const copy = {
 			{name: '/btw', description: 'Ask a side question while the agent keeps working (/btw your question)'},
 			{name: '/clear', description: 'Start a new thread in this project with the same model'},
 			{name: '/compact-and-continue', description: 'Compact the conversation, then have the agent continue where it left off'},
-			{name: '/continue', description: 'Carry on a turn that was stopped, from where it was cut off'},
+			{name: '/continue', description: 'Carry on a turn that was stopped or failed, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread, or name one: /effort high'},
 			{name: '/exit', description: 'Quit t3tui'},
 			{name: '/feedback', description: 'Send feedback about this thread to Anthropic using Claude Code’s form in the terminal'},
@@ -467,10 +467,11 @@ export const copy = {
 		installed: 'Nightly updates are on; `t3tui update` will run at 03:00 every night',
 		declined: 'You won’t be asked again; to turn nightly updates on later, run `t3tui update --install-schedule`',
 	},
-	// /continue, when there is no stopped turn for T3 to carry on.
+	// /continue, when there is no stopped or failed turn to carry on.
 	continueThread: {
-		nothing: "This thread's last turn wasn't stopped, so there is nothing to continue",
+		nothing: "This thread's last turn wasn't stopped and didn't fail, so there is nothing to continue",
 		cantResume: "This thread's agent can't pick up a stopped turn where it left off, so send it a message to carry on",
+		unheard: 'The last turn failed before your message reached the agent, so send the message again',
 		waiting: 'The agent is waiting on an answer from you, so answer it before continuing',
 	},
 	// /feedback opens Claude Code's own feedback form on a copy of the thread's

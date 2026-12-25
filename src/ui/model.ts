@@ -463,8 +463,8 @@ export type Backend = {
 	// Stops the running turn and every task the thread delegated.
 	stop: (threadId: string) => Promise<void>;
 	// Carries on a turn that was stopped, from where it was cut off, as T3
-	// Code's "Resume thread" does. Rejects, saying why, when there is nothing
-	// to carry on.
+	// Code's "Resume thread" does, or one that failed, with a message. Rejects,
+	// saying why, when there is nothing to carry on.
 	continueThread: (threadId: string) => Promise<void>;
 	// Compacts the conversation, behind the running turn if there is one, then
 	// tells the agent to carry on.

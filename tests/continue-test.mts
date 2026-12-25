@@ -2,6 +2,8 @@
 // "Resume thread" button: the run that ran last, when it was interrupted, and
 // only when its agent can pick the turn up again or the message behind it
 // never reached the agent. Queued messages T3 held back are released with it.
+// A turn that failed carries on with an ordinary message instead, when the
+// agent heard the one behind it.
 import {toContinue, type Continuation, type Projection} from '../src/t3/backend.ts';
 
 let failures = 0;
@@ -38,13 +40,18 @@ const thread = (runs: Run[], nativeResume: boolean | undefined, reached: Run[] =
 		providerSessions: [{id: 'session', providerInstanceId: 'claudeAgent', capabilities: {turns: nativeResume === undefined ? {} : {supportsNativeResume: nativeResume}}}],
 	}) as unknown as Projection;
 
-const nothing: Continuation = {stopped: null, resumable: false, heldQueue: false};
-const carriesOn = (id: string, heldQueue = false): Continuation => ({stopped: id, resumable: true, heldQueue});
+const nothing: Continuation = {stopped: null, resumable: false, failed: null, heldQueue: false};
+const carriesOn = (id: string, heldQueue = false): Continuation => ({stopped: id, resumable: true, failed: null, heldQueue});
 
 eq('a turn interrupted on Claude carries on', toContinue(thread([run(1, 'completed', 0, 1), run(2, 'interrupted', 2, 3)], true)), carriesOn('run-2'));
 eq('so does one whose session says nothing about resuming, as T3 reads it', toContinue(thread([run(1, 'interrupted', 0, 1)], undefined)), carriesOn('run-1'));
 eq('a finished turn has nothing to carry on', toContinue(thread([run(1, 'interrupted', 0, 1), run(2, 'completed', 2, 3)], true)), nothing);
-eq('nor does a failed one', toContinue(thread([run(1, 'failed', 0, 1)], true)), nothing);
+// As when Claude's sign-in had expired: T3 0.1.17 records the failed run with
+// a provider turn, and Claude's session holds the message.
+eq('a failed turn the agent heard carries on with a message', toContinue(thread([run(1, 'failed', 0, 1)], true)), {...nothing, failed: 'heard'});
+eq('on an agent that can\'t resume a stopped turn as well', toContinue(thread([run(1, 'failed', 0, 1)], false)), {...nothing, failed: 'heard'});
+eq('a failed turn whose message never reached the agent does not', toContinue(thread([run(1, 'failed', 0, 1)], true, [])), {...nothing, failed: 'unheard'});
+eq('nor does an earlier failure count once a later turn finished', toContinue(thread([run(1, 'failed', 0, 1), run(2, 'completed', 2, 3)], true)), nothing);
 eq('nor a thread still at work after being stopped earlier', toContinue(thread([run(1, 'interrupted', 0, 1), run(2, 'running', 2, null)], true)), nothing);
 eq('a queued message has not run, so the stopped turn is still the last', toContinue(thread([run(1, 'interrupted', 0, 1), run(2, 'queued', null, null)], true)), carriesOn('run-1'));
 eq('nor has one cancelled before it started', toContinue(thread([run(1, 'interrupted', 0, 1), run(2, 'cancelled', null, 2)], true)), carriesOn('run-1'));
@@ -58,12 +65,12 @@ eq(
 eq(
 	'and are released on their own when there is no turn to carry on',
 	toContinue(thread([run(1, 'completed', 0, 1), run(2, 'queued', null, null, {queueHeld: true})], true)),
-	{stopped: null, resumable: false, heldQueue: true},
+	{...nothing, heldQueue: true},
 );
 
 // Antigravity's sessions can't pick up a stopped turn.
 const stoppedOnAgy = run(1, 'interrupted', 0, 1);
-eq('an agent that can\'t resume leaves a turn it heard stopped', toContinue(thread([stoppedOnAgy], false)), {stopped: 'run-1', resumable: false, heldQueue: false});
+eq('an agent that can\'t resume leaves a turn it heard stopped', toContinue(thread([stoppedOnAgy], false)), {...nothing, stopped: 'run-1'});
 eq('but T3 sends again a message that never reached it', toContinue(thread([stoppedOnAgy], false, [])), carriesOn('run-1'));
 eq(
 	'or one that reached it only before a steer restarted the run',
@@ -80,7 +87,7 @@ const continued = run(2, 'interrupted', 2, 3, {manualContinuationOfRunId: 'run-1
 eq(
 	'a continuation stopped before it reached the agent goes back to the turn it carried on, which the agent heard',
 	toContinue(thread([run(1, 'interrupted', 0, 1), continued], false, [run(1, 'interrupted', 0, 1)])),
-	{stopped: 'run-2', resumable: false, heldQueue: false},
+	{...nothing, stopped: 'run-2'},
 );
 eq('and to its message, when that never reached the agent either', toContinue(thread([run(1, 'interrupted', 0, 1), continued], false, [])), carriesOn('run-2'));
 eq(
@@ -98,7 +105,7 @@ eq(
 			{id: 'new', providerInstanceId: 'claudeAgent', capabilities: {turns: {supportsNativeResume: false}}},
 		],
 	} as Projection),
-	{stopped: 'run-1', resumable: false, heldQueue: false},
+	{...nothing, stopped: 'run-1'},
 );
 
 process.exit(failures ? 1 : 0);

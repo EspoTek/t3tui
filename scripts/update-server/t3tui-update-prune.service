@@ -1,0 +1,22 @@
+# Deletes old builds of t3tui (prune.sh), started by t3tui-update-prune.path.
+# Installed by install.sh.
+[Unit]
+Description=Clear out old builds of t3tui on the update server
+
+[Service]
+Type=oneshot
+# The web server's user, which owns what CI uploads.
+User=www-data
+Group=www-data
+ExecStart=/usr/local/lib/t3tui-updates/prune.sh /var/www/updates/t3tui
+ProtectSystem=strict
+ReadWritePaths=/var/www/updates/t3tui
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

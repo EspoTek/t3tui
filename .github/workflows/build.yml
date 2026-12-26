@@ -1,7 +1,8 @@
 # Checks every push and pull request, builds the two releases of t3tui, and on
-# master publishes them to the "continuous" release, where scripts/install.sh
-# and t3tui's own updater (src/update) get them. Then it installs what it
-# published on a fresh Linux and macOS machine, the way a user would.
+# master publishes them to the update server (scripts/setup-update-server.sh),
+# where scripts/install.sh and t3tui's own updater (src/update) get them. Then
+# it installs what it published on a fresh Linux and macOS machine, the way a
+# user would.
 #
 # Every action is pinned to a commit, so a tag moved upstream can't change
 # what runs beside the signing key.
@@ -149,21 +150,16 @@ jobs:
   # Only for master, and only once everything above has passed. Pull requests
   # get no signing key and publish nothing.
   publish:
-    name: publish the continuous release
+    name: publish to the update server
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     needs: [test, macos, linux]
     runs-on: ubuntu-latest
     # One at a time, so two pushes can't interleave their uploads.
     concurrency:
-      group: publish-continuous
+      group: publish
       cancel-in-progress: false
-    permissions:
-      contents: write
     outputs:
       published: ${{ steps.head.outputs.current }}
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -193,7 +189,7 @@ jobs:
       # the commit, the build number, the SHA-512 of each artifact (for each
       # kind of release: the whole release, the slim one and the runtime
       # listing), and an Ed25519 signature over every byte before the
-      # signature line. Clients trust the signature, not the release page.
+      # signature line. Clients trust the signature, not the server.
       - name: Sign the manifest
         if: steps.head.outputs.current == 'true'
         env:
@@ -230,54 +226,30 @@ jobs:
 
       # The artifacts go up first and the manifest last, so a client never
       # reads a manifest whose files aren't there yet. Their names carry the
-      # commit, so the manifest still up names the previous build's files
-      # until the new one replaces it. (Replacing latest.txt takes it away
-      # for a few seconds; a check in that gap fails and says why.)
-      - name: Upload the artifacts
+      # commit, so the manifest still up names the previous build's files until
+      # the new one replaces it, which the server does in one step. The server
+      # keeps those files too, and clears out the ones before them
+      # (scripts/update-server/prune.sh).
+      - name: Upload the artifacts, then the manifest
         if: steps.head.outputs.current == 'true'
+        env:
+          UPDATE_UPLOAD_KEY: ${{ secrets.UPDATE_UPLOAD_KEY }}
         run: |
           set -euo pipefail
-          if ! gh release view continuous >/dev/null 2>&1; then
-            gh release create continuous --target "$GITHUB_SHA" --title "Continuous build" --notes "Being published."
-          fi
-          for f in artifacts/*; do
-            echo "uploading $(basename "$f") ($(du -h "$f" | cut -f1))"
-          done
-          # In one call, gh sends five at a time.
-          gh release upload continuous artifacts/* --clobber
-
-      - name: Upload the manifest
-        if: steps.head.outputs.current == 'true'
-        run: |
-          set -euo pipefail
-          gh release upload continuous latest.txt --clobber
+          base="$(sed -n "s|^export const MANIFEST_URL = '\(https://.*\)/latest.txt';\$|\1|p" src/app/build.ts)"
+          [ -n "$base" ]
+          export base
+          upload() {
+            echo "uploading $(basename "$1") ($(du -h "$1" | cut -f1))"
+            curl -fsS -o /dev/null --retry 3 --retry-all-errors -T "$1" -H "X-Api-Key: $UPDATE_UPLOAD_KEY" \
+              -w "uploaded $(basename "$1") in %{time_total}s\n" "$base/$(basename "$1")"
+          }
+          export -f upload
+          # xargs fails if any of them does.
+          printf '%s\0' artifacts/* | xargs -0 -P 6 -I {} bash -euo pipefail -c 'upload "$1"' _ {}
+          upload latest.txt
+          curl -fsS "$base/latest.txt" | cmp - latest.txt
           echo "published $GITHUB_SHA as build $T3TUI_BUILD_NUMBER"
-
-      # With the new manifest up, nothing names the older builds' files.
-      - name: Remove older builds and point the release at this commit
-        if: steps.head.outputs.current == 'true'
-        run: |
-          set -euo pipefail
-          gh release view continuous --json assets --jq '.assets[].name' | while read -r name; do
-            case "$name" in
-              latest.txt | \
-                "t3tui-macos-arm64-$GITHUB_SHA.zip" | "t3tui-macos-arm64-$GITHUB_SHA-slim.zip" | "t3tui-macos-arm64-$GITHUB_SHA-runtime.txt" | \
-                "t3tui-linux-x64-$GITHUB_SHA.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-slim.tar.gz" | "t3tui-linux-x64-$GITHUB_SHA-runtime.txt") ;;
-              *) echo "$name" ;;
-            esac
-          done > older.txt
-          sed 's/^/removing /' older.txt
-          # Each is its own request, so they go together; any that fails fails the step.
-          xargs -r -d '\n' -P 8 -I {} gh release delete-asset continuous {} --yes < older.txt
-          git tag -f continuous "$GITHUB_SHA"
-          git push -f origin refs/tags/continuous
-          gh release edit continuous --title "Continuous build" --latest --notes "The newest build of master: build ${T3TUI_BUILD_NUMBER}, at ${GITHUB_SHA}.
-
-          Install it with \`curl -fsSL https://raw.githubusercontent.com/EspoTek/t3tui/master/scripts/install.sh | bash\`. An installed t3tui updates itself from here with \`/update\`.
-
-          - **macOS (Apple Silicon)**: t3tui-macos-arm64-${GITHUB_SHA}.zip, holding t3tui.app
-          - **Linux (x86-64)**: t3tui-linux-x64-${GITHUB_SHA}.tar.gz
-          - **latest.txt**: the signed manifest of these and of the files \`/update\` uses: for each, a \`-slim\` archive without the Node (and Alacritty) it carries, which \`/update\` takes from the installed copy when it is unchanged, and the \`-runtime.txt\` listing of those files"
 
   # What was just published, installed the way a user installs it: the real
   # bootstrap from this commit, on a machine that has never had t3tui. This is

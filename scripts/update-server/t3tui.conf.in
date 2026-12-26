@@ -1,0 +1,24 @@
+# <domain>/t3tui/: t3tui's releases, for scripts/install.sh and the updater.
+# install.sh (beside this file) renders it into /etc/nginx/<domain>.d/t3tui.conf,
+# which the domain's vhost includes inside its server block. That vhost is not
+# t3tui's; it must send Cache-Control: no-store, so that nobody is handed an
+# old latest.txt from a cache.
+#
+# Anyone may read: the source is public, and the first install is a plain
+# curl. Only the upload key (the Actions secret UPDATE_UPLOAD_KEY) may PUT, and
+# nothing may delete. What makes an update safe to run is the signature on
+# latest.txt, which this server cannot make.
+location /t3tui/ {
+	set $t3tui_ok 0;
+	set $t3tui_auth "$request_method:$http_x_api_key";
+	if ($request_method = GET) { set $t3tui_ok 1; }
+	if ($request_method = HEAD) { set $t3tui_ok 1; }
+	if ($t3tui_auth = "PUT:@UPLOAD_KEY@") { set $t3tui_ok 1; }
+	if ($t3tui_ok = 0) { return 401; }
+	root /var/www/updates;
+	# A PUT is written beside the web root and renamed into place, so a file
+	# that is being replaced is served whole, as the old one or the new.
+	dav_methods PUT;
+	dav_access user:rw group:r all:r;
+	client_max_body_size 100m; # Cloudflare's limit on an upload; a release is about 50 MB
+}

@@ -13,7 +13,9 @@ export const RELEASE: Build | null = typeof __T3TUI_COMMIT__ === 'string' && typ
 
 // The signed manifest of the newest build of master, which
 // .github/workflows/build.yml publishes; the artifacts are beside it.
-export const MANIFEST_URL = 'https://github.com/EspoTek/t3tui/releases/download/continuous/latest.txt';
+// scripts/install.sh has the same address, and CI and
+// scripts/setup-update-server.sh read it from here.
+export const MANIFEST_URL = 'https://updates.56bits.com.au/t3tui/latest.txt';
 
 // The public half of the Ed25519 key CI signs the manifest with (the
 // UPDATE_SIGNING_KEY secret). Releases install nothing this key didn't sign,

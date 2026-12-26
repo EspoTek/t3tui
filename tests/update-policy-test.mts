@@ -145,7 +145,7 @@ check('no scheduled check while an update is under way', !mayCheckInBackground('
 	const newer = afterCheckOk(checking(failed), manifest(Y, 12, 'b'), BUILD);
 	check('a newer build replaces the one on offer, hashes and all', newer.available && newer.latest?.commit === Y && newer.latest.sha512.get('t3tui-test.bin') === 'b'.repeat(128));
 	const withdrawn = afterCheckOk(checking(newer), manifest(X, 9), BUILD);
-	check('the offer goes when the release page serves an older build', !withdrawn.available);
+	check('the offer goes when the update server serves an older build', !withdrawn.available);
 }
 {
 	const failed = afterCheckFailed(checking(initialState));

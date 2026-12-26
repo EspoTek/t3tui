@@ -18,16 +18,16 @@
 # copy it replaced to restart as the new build, which reopens where it was
 # with everything typed and not sent.
 #
-# What this trusts: GitHub. The manifest is signed, and /update checks that
-# signature before it installs anything (src/update/manifest.ts), but this
-# script does not. macOS's own openssl (LibreSSL) can't verify an Ed25519
-# signature, and this script comes from GitHub like the release does, so a
-# check made here would rest on the same host anyway. The SHA-512 catches a
-# download that was cut short or damaged, not one that was replaced along
-# with its manifest.
+# What this trusts: GitHub for this script, and the update server for the
+# release. The manifest is signed, and /update checks that signature before it
+# installs anything (src/update/manifest.ts), but this script does not:
+# macOS's own openssl (LibreSSL) can't verify an Ed25519 signature. The
+# SHA-512 catches a download that was cut short or damaged, not one that was
+# replaced along with its manifest.
 set -euo pipefail
 
-BASE=https://github.com/EspoTek/t3tui/releases/download/continuous
+# Where CI publishes: MANIFEST_URL in src/app/build.ts, without the file name.
+BASE=https://updates.56bits.com.au/t3tui
 
 say() { echo "install: $*"; }
 die() { echo "install: $*" >&2; exit 1; }

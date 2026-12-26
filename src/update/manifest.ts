@@ -6,7 +6,7 @@ import {createReadStream} from 'node:fs';
 // public half is a constant in the source (src/app/build.ts), and it carries
 // the SHA-512 of every artifact and the build's number. Nothing is installed
 // by /update unless the signature and the hash both pass and the number is
-// higher than the running build's. So whoever controls the release page can
+// higher than the running build's. So whoever controls the update server can
 // withhold an update, or go on serving an old manifest, which a build that
 // is already newer ignores; they cannot ship code or roll a copy back.
 // (scripts/install.sh, which makes the first install, can't check the

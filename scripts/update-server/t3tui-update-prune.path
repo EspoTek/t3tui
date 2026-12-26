@@ -1,0 +1,10 @@
+# Starts t3tui-update-prune.service when CI has published a build of t3tui.
+# Installed by install.sh.
+[Unit]
+Description=Clear out old builds of t3tui on the update server
+
+[Path]
+PathChanged=/var/www/updates/t3tui/latest.txt
+
+[Install]
+WantedBy=multi-user.target

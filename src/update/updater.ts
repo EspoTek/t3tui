@@ -50,16 +50,10 @@ const MANIFEST_MAX_BYTES = 64 * 1024;
 const STALL_MS = 60_000;
 const ARTIFACT_MAX_BYTES = 1024 * 1024 * 1024;
 
-// What /update says when latest.txt isn't on the release page.
-export const MANIFEST_MISSING = 'the release page has no manifest at the moment, which happens briefly while a new build is being published; try /update again in a minute';
-
 const clocks = (): Clocks => ({mono: performance.now() / 1000, wall: Date.now() / 1000});
 
 const fetchManifest = async (config: Config): Promise<Manifest> => {
 	const res = await fetch(config.manifestUrl, {redirect: 'follow', cache: 'no-store', signal: AbortSignal.timeout(MANIFEST_TIMEOUT_MS)});
-	// CI replaces latest.txt by deleting it and uploading the new one, so for
-	// a few seconds of each publish it isn't there.
-	if (res.status === 404) throw new Error(MANIFEST_MISSING);
 	if (!res.ok) throw new Error(`${config.manifestUrl} answered ${res.status}`);
 	if (!res.body) throw new Error(`${config.manifestUrl} answered with nothing`);
 	const tooLarge = (size: string) => new Error(`the update manifest is ${size}, which is too large to be one`);

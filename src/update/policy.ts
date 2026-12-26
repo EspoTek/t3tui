@@ -121,7 +121,7 @@ const requireChecking = (s: State, what: string) => {
 
 // A check fetched `found`, whose signature has already verified. `build` is
 // this build's number. Only a higher number is an update: a manifest of this
-// build or of an older one (a release page serving an old manifest, or two
+// build or of an older one (an update server serving an old manifest, or two
 // publishes that finished out of order) offers nothing.
 export const afterCheckOk = (s: State, found: Manifest, build: number): State => {
 	requireChecking(s, 'a check');

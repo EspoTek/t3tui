@@ -7,6 +7,7 @@
 import {spawn, spawnSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
+import {MANIFEST_URL} from '../src/app/build.ts';
 import {LINUX, MACOS, bundleOf, installSelf, platformOf, previousPath, readRelease, type Build, type Platform} from '../src/update/install.ts';
 import {ROOT, TSX, check, failed, makeCopy, makeScratch, manifestBody, pack, packRelease, refused, startServer} from './releases.mts';
 
@@ -128,6 +129,7 @@ if (process.platform === 'darwin') await installing(MACOS, 'app');
 		if (script.match(new RegExp(line.source, 'gm'))?.length !== 1) throw new Error('scripts/install.sh must set BASE on exactly one line');
 		return script.replace(line, `BASE=${base}`);
 	};
+	check('bootstrap: it installs from where /update looks', `${/^BASE=(.*)$/m.exec(readFileSync(join(ROOT, 'scripts/install.sh'), 'utf8'))?.[1]}/latest.txt` === MANIFEST_URL);
 	// As `curl … | bash` runs it: the script on standard input. Not
 	// spawnSync, which would stop this process from serving the release.
 	const bootstrap = () =>

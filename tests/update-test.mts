@@ -9,7 +9,7 @@ import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync
 import {dirname, join} from 'node:path';
 import {parseSignedManifest, requireAsset} from '../src/update/manifest.ts';
 import {LINUX, MACOS, MARKER, RUNTIME, alive, preflight, previousPath, readRelease, readRuntime, removeLeftovers, runtimeListingOf, type Build, type Platform} from '../src/update/install.ts';
-import {MANIFEST_MISSING, createUpdater, download, type Progress} from '../src/update/updater.ts';
+import {createUpdater, download, type Progress} from '../src/update/updater.ts';
 import {check, failed, failure, fileSha512, keyPair, makeCopy, makeScratch, manifestBody, buildLine, pack, packRelease, refused, sha512, signedBy, startServer, type CopyOptions} from './releases.mts';
 import {until} from './until.mts';
 
@@ -143,7 +143,7 @@ const endToEnd = async (platform: Platform, label: string) => {
 		check(`${label}: a build already installed by another window is not downloaded again`, (await r.updater().update(nothing)) === 'installed' && requests.join() === '/latest.txt', requests.join());
 	}
 	{
-		// The release page serves an older signed build: a manifest that was
+		// The update server serves an older signed build: a manifest that was
 		// current once, or one published out of order.
 		const r = round(platform, label);
 		r.publish({commit: C, build: 9});
@@ -187,7 +187,7 @@ const endToEnd = async (platform: Platform, label: string) => {
 		const r = round(platform, label);
 		r.publish(NEW);
 		const manifest = join(r.served, 'latest.txt');
-		// Someone with the release page points the manifest at an artifact of their own.
+		// Someone with the update server points the manifest at an artifact of their own.
 		const theirs = join(r.dir, 'theirs', platform.inner);
 		makeCopy(scratch, theirs, platform, NEW);
 		writeFileSync(join(theirs, platform.payload, 'theirs'), 'not what CI built');
@@ -339,9 +339,8 @@ const endToEnd = async (platform: Platform, label: string) => {
 		none.start();
 		await settled(none);
 		none.stop();
-		check(`${label}: a check that fails in the background is logged and offers nothing`, !none.snapshot().available && r.logged.length === 1 && r.logged[0]!.includes(MANIFEST_MISSING), r.logged.join());
-		// CI takes latest.txt away for a moment as it replaces it.
-		await refused(`${label}: /update while the manifest is missing says that it is`, () => r.updater().update(nothing), 'the release page has no manifest at the moment');
+		check(`${label}: a check that fails in the background is logged and offers nothing`, !none.snapshot().available && r.logged.length === 1 && r.logged[0]!.includes('/latest.txt answered 404'), r.logged.join());
+		await refused(`${label}: /update without a manifest to read says what the server answered`, () => r.updater().update(nothing), '/latest.txt answered 404');
 		r.publish(NEW);
 		const u = r.updater();
 		u.start();

@@ -140,7 +140,7 @@ export const packRelease = (served: string, platform: Platform, commit: string, 
 	return {full, slim, listing, lines};
 };
 
-// ---- a release page on 127.0.0.1
+// ---- an update server on 127.0.0.1
 
 // Serves the files of whatever folder `serve()` was last given, and keeps the
 // paths asked for. `route` answers a path itself.

@@ -1778,16 +1778,16 @@ export const createT3Backend = (): Backend => {
 	// finished. Only delegates on connected machines are known about. A thread
 	// that waits on you is never at work.
 	const atWork = (env: Env, t: ShellThread): boolean => !waitsOnYou(env, t) && (busy(t) || delegatesOf(env, t).some(d => atWork(d.env, d.thread)));
-	// Whether changing a thread's runtime mode now would end something. A
-	// Claude session can't switch mode in place, so T3 drops the live session
-	// and starts a new one on the next turn. While a turn is in progress,
-	// waiting on your answer to a question or an approval included, that ends
-	// the turn: it fails with "The provider event stream closed unexpectedly".
-	// While the session runs a subagent or a background task, T3 refuses the
-	// change instead ("still running background agents or commands"). T3's own
-	// client never meets either: it keeps the mode with the draft and sends it
-	// with the next message. Plan is T3's interaction mode, which it changes
-	// in place at any time.
+	// Whether changing a thread's mode now would end something. A Claude
+	// session can't switch mode in place, so T3 drops the live session and
+	// starts a new one on the next turn. While a turn is in progress, waiting
+	// on your answer to a question or an approval included, that ends the turn:
+	// it fails with "The provider event stream closed unexpectedly". While the
+	// session runs a subagent or a background task, T3 refuses the change
+	// instead ("still running background agents or commands"). Plan needs a new
+	// session as much as the others do, but it is T3's interaction mode, which
+	// T3 takes at any time without a word: it then refuses every message you
+	// send until the background work ends.
 	const modeHeld = (env: Env, t: ShellThread) => providerOf(t.modelSelection.instanceId) === 'claude' && (busy(t) || subagentsOf(env, t.id).some(busy));
 
 	// Whether t3tui shows a thread, in the list and as the open thread, with
@@ -2758,7 +2758,7 @@ export const createT3Backend = (): Backend => {
 			return askIfFinished(tail, readSettings().settleModels, modelsOf(local.config, Date.now()), signal);
 		},
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
-		// A mode T3 would refuse now (see modeHeld) waits instead, shown as the
+		// A mode T3 can't switch to now (see modeHeld) waits instead, shown as the
 		// thread's mode, and the promise settles once releaseModes has sent it.
 		// A later choice replaces a waiting one, whose promise then resolves.
 		setMode: (threadId, mode) => {
@@ -2769,7 +2769,7 @@ export const createT3Backend = (): Backend => {
 				changed();
 			}
 			const t = shellThread(threadId);
-			if (mode === 'plan' || !modeHeld(envOfThread(threadId), t)) return applyMode(threadId, mode);
+			if (!modeHeld(envOfThread(threadId), t)) return applyMode(threadId, mode);
 			// Back to the mode T3 has, or is about to have: nothing to wait for.
 			if (mode === (optimistic.get(threadId)?.patch.mode ?? modeOf(t))) return Promise.resolve();
 			return new Promise<void>((resolve, reject) => {

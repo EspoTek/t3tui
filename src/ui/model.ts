@@ -425,7 +425,7 @@ export type Backend = {
 	checkFinished: (threadId: string, signal: AbortSignal) => Promise<FinishedCheck>;
 	rename: (threadId: string, title: string) => Promise<void>;
 	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
-	// A runtime mode T3 can't take yet waits (see Thread.modeWaits), and the
+	// A mode T3 can't switch to yet waits (see Thread.modeWaits), and the
 	// promise settles once it has been sent.
 	setMode: (threadId: string, mode: string) => Promise<void>;
 	// What T3's own model picker asks for as it opens: T3 fetches its list of

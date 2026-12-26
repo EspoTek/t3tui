@@ -55,6 +55,7 @@ const tests = [
 	'nightly-dialog-test.tsx',
 	'liveness-test.mts',
 	'keep-ready-test.mts',
+	'mode-test.mts',
 	'usage-view-test.tsx',
 	'usage-test.mts',
 	'usage-windows-test.mts',

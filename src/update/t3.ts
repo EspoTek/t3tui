@@ -52,7 +52,7 @@ export const updateT3 = async (w: T3World) => {
 	const was = w.runningOrNull();
 	if (was === null) throw new Error('no T3 server is running on this machine, so there is nothing to restart into the new version');
 	if (was.version === want) return w.say(`T3 is up to date (${want})`);
-	if (!was.serviceManaged) throw new Error(`T3 ${want} is installed, but the server running here (${was.version}) was started by hand rather than by T3's background service, so t3tui can't restart it; stop it and start it again`);
+	if (!was.serviceManaged) throw new Error(`T3 ${want} is installed, but the server running here (${was.version}) isn't run by T3's background service, so t3tui can't restart it. If you started it with \`t3 serve\`, stop it and start it again`);
 
 	const start = w.now();
 	for (;;) {
@@ -217,9 +217,9 @@ export const realT3World = (home: string, kind: Platform['kind'], say: (line: st
 	// One login for each version of the server, minted the first time it is
 	// needed, rather than one a minute while turns run.
 	const tokens = new Map<string, string>();
-	const tokenFor = (version: string) => {
-		const token = tokens.get(version) ?? localToken(version);
-		tokens.set(version, token);
+	const tokenFor = (running: Running) => {
+		const token = tokens.get(running.version) ?? localToken(running);
+		tokens.set(running.version, token);
 		return token;
 	};
 	return {
@@ -229,7 +229,7 @@ export const realT3World = (home: string, kind: Platform['kind'], say: (line: st
 		busy: () => {
 			const running = runningOrNull();
 			if (running === null) throw new Error('no T3 server is running on this machine to ask about its threads');
-			return busyThreads(tokenFor(running.version));
+			return busyThreads(tokenFor(running));
 		},
 		restart: async () => {
 			if (kind === 'macos-arm64') await unloadLaunchAgent(launchctl, process.getuid!(), say, sleep, now);

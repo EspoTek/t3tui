@@ -6,10 +6,11 @@
 // change would end them." Shift+Tab passes plan on its way to bypass.
 //   npx tsx tests/mode-test.mts
 import {createServer} from 'node:http';
-import {chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {WebSocketServer, type WebSocket} from 'ws';
+import {fakeT3Process} from './fake-t3.mts';
 import {until} from './until.mts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-mode-'));
@@ -76,12 +77,9 @@ new WebSocketServer({server}).on('connection', ws =>
 );
 await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
 
-const t3 = join(dir, 't3/runtime/versions/0.1.17/t3');
-mkdirSync(join(t3, '..'), {recursive: true});
+const t3 = await fakeT3Process(dir);
 mkdirSync(join(dir, 't3/userdata'), {recursive: true});
-writeFileSync(t3, '#!/bin/sh\necho login\n');
-chmodSync(t3, 0o755);
-writeFileSync(join(dir, 't3/userdata/server-runtime.json'), JSON.stringify({origin: `http://127.0.0.1:${(server.address() as {port: number}).port}`, serverVersion: '0.1.17', serviceManaged: true}));
+writeFileSync(join(dir, 't3/userdata/server-runtime.json'), JSON.stringify({origin: `http://127.0.0.1:${(server.address() as {port: number}).port}`, pid: t3.pid, serverVersion: '0.1.17', serviceManaged: true}));
 
 const {createT3Backend} = await import('../src/t3/backend.ts');
 const {MODES} = await import('../src/ui/ui.tsx');

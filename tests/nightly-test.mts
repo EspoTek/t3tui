@@ -4,12 +4,13 @@
 // when turns are running, when they outlast the wait, and when the restart
 // doesn't bring the new version up. No T3, no network, no sleeps.
 //   npx tsx tests/nightly-test.mts
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {NIGHTLY_HOUR, commandOf, declineNightly, declinedFile, nightlyState, scheduleFiles} from '../src/update/nightly.ts';
 import {CHECK_EVERY_MS, COME_BACK_MS, TURN_WAIT_MINUTES, UNLOAD_MS, parseT3Version, unloadLaunchAgent, updateT3, type Launchctl, type T3World} from '../src/update/t3.ts';
-import {parseRunning, serverT3, type Running} from '../src/t3/backend.ts';
+import {localToken, parseRunning, serverT3, type Running} from '../src/t3/backend.ts';
+import {fakeT3Process} from './fake-t3.mts';
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail = '') => {
@@ -85,11 +86,25 @@ check('anything else from t3 --version is refused', (() => {
 same(
 	'server-runtime.json is read',
 	parseRunning('{"version":1,"pid":1181,"port":3773,"origin":"http://127.0.0.1:3773","startedAt":"2026-12-07T07:01:02.955Z","serviceManaged":true,"serverVersion":"0.1.12","managedPolicy":null,"ownerId":"x"}\n', 'f'),
-	{version: '0.1.12', serviceManaged: true},
+	{version: '0.1.12', pid: 1181, serviceManaged: true},
 );
+// As T3 0.1.17 wrote it for `t3 serve`, and 0.1.12 (the desktop app's) likewise.
+same(
+	"a server T3's service doesn't run: serviceManaged is left out, and means no",
+	parseRunning('{"version":1,"pid":98256,"host":"127.0.0.1","port":3999,"origin":"http://127.0.0.1:3999","startedAt":"2026-12-25T23:13:33.535Z","serverVersion":"0.1.17","managedPolicy":null,"ownerId":"x"}\n', 'f'),
+	{version: '0.1.17', pid: 98256, serviceManaged: false},
+);
+check('a serviceManaged that is neither true nor false is refused', (() => {
+	try {
+		parseRunning('{"pid":1,"serverVersion":"0.1.17","serviceManaged":null}', 'f');
+		return false;
+	} catch {
+		return true;
+	}
+})());
 check('a server-runtime.json without the version is refused', (() => {
 	try {
-		parseRunning('{"serviceManaged":true}', 'f');
+		parseRunning('{"pid":1,"serviceManaged":true}', 'f');
 		return false;
 	} catch {
 		return true;
@@ -98,7 +113,21 @@ check('a server-runtime.json without the version is refused', (() => {
 
 // Once `t3 update` has moved the t3 command on, only the running version's t3
 // can log in to the server (found on the Air, 0.1.12 serving and 0.1.15 installed).
-same("the login is minted by the t3 of the server's version, in T3's runtime folder", serverT3('/home/x/.t3', '0.1.12'), '/home/x/.t3/runtime/versions/0.1.12/t3');
+// Which one that is, the system says, of a real process: T3's folder needn't hold it.
+{
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 't3tui-server-t3-')));
+	const server = await fakeT3Process(dir);
+	const running: Running = {version: '0.1.17', pid: server.pid, serviceManaged: false};
+	same("the login is minted by the t3 the server's process runs", serverT3(server.pid), server.program);
+	same('and is what that t3 prints', localToken(running), 'login');
+	await server.stop();
+	const gone = await rejects(async () => localToken(running));
+	check('a server that crashed and left its file: said to have stopped', gone !== null && gone.includes('has stopped') && gone.includes(String(server.pid)), String(gone));
+	rmSync(dir, {recursive: true});
+	// The desktop app's server is the app; here, the node running this test.
+	const other = await rejects(async () => localToken({...running, pid: process.pid}));
+	check("a server that isn't run by t3 is refused, not run", other !== null && other.includes("desktop app's own server isn't supported") && other.includes(realpathSync(process.execPath)), String(other));
+}
 
 // ---- unloading T3's launch agent on a Mac, against a made-up launchctl
 // whose answers are launchctl's own, recorded on macOS 15.5 and 27.2.1.
@@ -155,7 +184,7 @@ const unload = async (l: ReturnType<typeof fakeLaunchctl>) => {
 // `restartsInto` (null: nothing comes back).
 const world = (o: {from: string; to: string; serviceManaged?: boolean; busyAt?: (n: number) => string[]; restartsInto?: string | null}) => {
 	let clock = 0;
-	let running: Running | null = {version: o.from, serviceManaged: o.serviceManaged ?? true};
+	let running: Running | null = {version: o.from, pid: 1, serviceManaged: o.serviceManaged ?? true};
 	let installed = o.from;
 	const said: string[] = [];
 	const did: string[] = [];
@@ -171,7 +200,7 @@ const world = (o: {from: string; to: string; serviceManaged?: boolean; busyAt?: 
 		restart: async () => {
 			did.push('restart');
 			const into = o.restartsInto === undefined ? o.to : o.restartsInto;
-			running = into === null ? null : {version: into, serviceManaged: true};
+			running = into === null ? null : {version: into, pid: 2, serviceManaged: true};
 		},
 		sleep: async ms => void (clock += ms),
 		now: () => clock,
@@ -210,7 +239,7 @@ const world = (o: {from: string; to: string; serviceManaged?: boolean; busyAt?: 
 {
 	const t = world({from: '0.1.12', to: '0.1.15', serviceManaged: false});
 	const why = await rejects(() => updateT3(t.w));
-	check('a server started by hand: refused, not restarted', why !== null && why.includes('started by hand') && !t.did.includes('restart'), String(why));
+	check('a server the service does not run: refused, not restarted', why !== null && why.includes("isn't run by T3's background service") && !t.did.includes('restart'), String(why));
 }
 {
 	const t = world({from: '0.1.12', to: '0.1.15', restartsInto: '0.1.12'});

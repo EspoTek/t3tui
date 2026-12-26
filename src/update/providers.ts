@@ -1,5 +1,5 @@
 import {execFile, spawn} from 'node:child_process';
-import {localConnection, localToken, runningVersion} from '../t3/backend.ts';
+import {localConnection, localToken, runningServer} from '../t3/backend.ts';
 import type {Platform} from './install.ts';
 
 // `t3tui update`'s third part: bringing the agents T3 runs (Codex, Claude
@@ -185,7 +185,7 @@ export const realProvidersWorld = (kind: Kind, user: string, say: (line: string)
 	// Asked for when it is used: `t3tui update` may have restarted T3 into a
 	// new version just before, and only that version's t3 can log in.
 	const config = async () => {
-		const conn = localConnection(localToken(runningVersion()));
+		const conn = localConnection(localToken(runningServer()));
 		try {
 			return await conn.call<{providers: ServerProvider[]}>('server.getConfig', {});
 		} finally {
@@ -199,7 +199,7 @@ export const realProvidersWorld = (kind: Kind, user: string, say: (line: string)
 		installedOrNull: pkg => installedOrNull(kind, pkg),
 		upgrade: packages => upgrade(kind, packages, say),
 		recheck: async instanceIds => {
-			const conn = localConnection(localToken(runningVersion()));
+			const conn = localConnection(localToken(runningServer()));
 			try {
 				// One call per agent, all at once, as /model's refresh does.
 				await Promise.all(instanceIds.map(instanceId => conn.call('server.refreshProviders', {instanceId, refreshModels: true})));

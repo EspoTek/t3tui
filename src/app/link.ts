@@ -10,7 +10,7 @@
 // (readable only by you). Tokens are never printed. Revoke one on its machine
 // with `t3 auth session list` and `t3 auth session revoke <id>`.
 
-import {TOKENS_FILE, localConnection, localToken, mintPeerToken, readTokens, runningVersion, saveToken} from '../t3/backend.ts';
+import {TOKENS_FILE, localConnection, localToken, mintPeerToken, readTokens, runningServer, saveToken} from '../t3/backend.ts';
 import {sshHostOf} from '../t3/ssh.ts';
 
 type PeerLink = {environmentId: string; label: string; urls: string[]};
@@ -23,7 +23,7 @@ const accepts = async (url: string, token: string): Promise<boolean> => {
 };
 
 export const link = async () => {
-	const conn = localConnection(localToken(runningVersion()));
+	const conn = localConnection(localToken(runningServer()));
 	const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
 	conn.close();
 	if (!links.length) {

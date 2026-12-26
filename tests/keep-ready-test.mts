@@ -4,10 +4,11 @@
 // that carries on from the event the client says it has.
 //   npx tsx tests/keep-ready-test.mts
 import {createServer, type ServerResponse} from 'node:http';
-import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {WebSocketServer, type WebSocket} from 'ws';
+import {fakeT3Process} from './fake-t3.mts';
 import {until} from './until.mts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-keep-ready-'));
@@ -139,12 +140,9 @@ const air = await fakeT3(
 );
 const mini = await fakeT3('env-mini', 'Mini', [thread('here', 60)], [{environmentId: 'env-air', label: 'Air', status: 'linked', urls: [air.origin]}]);
 
-const t3 = join(dir, 't3/runtime/versions/0.1.17/t3');
-mkdirSync(join(t3, '..'), {recursive: true});
+const server = await fakeT3Process(dir);
 mkdirSync(join(dir, 't3/userdata'), {recursive: true});
-writeFileSync(t3, '#!/bin/sh\necho login\n');
-chmodSync(t3, 0o755);
-writeFileSync(join(dir, 't3/userdata/server-runtime.json'), JSON.stringify({origin: mini.origin, serverVersion: '0.1.17', serviceManaged: true}));
+writeFileSync(join(dir, 't3/userdata/server-runtime.json'), JSON.stringify({origin: mini.origin, pid: server.pid, serverVersion: '0.1.17', serviceManaged: true}));
 writeFileSync(join(dir, 'tokens.json'), JSON.stringify({'env-air': {label: 'Air', url: air.origin, token: 'login'}}));
 
 const {kicked, createT3Backend} = await import('../src/t3/backend.ts');

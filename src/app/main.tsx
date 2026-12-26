@@ -46,8 +46,8 @@ Usage: t3tui            open t3tui
        t3tui --version  print the commit this build was made from
        t3tui --build    print the build number (increases with each build)
 
-Needs a running T3 Code server on this machine (the desktop app, \`t3 serve\` or
-the background service from \`t3 up\`). Inside t3tui, press ? for shortcuts.`);
+Needs a running T3 Code server on this machine (the background
+service from \`t3 up\`, or \`t3 serve\`). Inside t3tui, press ? for shortcuts.`);
 	process.exit(0);
 }
 

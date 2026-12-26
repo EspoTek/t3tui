@@ -30,7 +30,7 @@ import {loadUsageCache, saveUsageCache} from '../usage/cache.ts';
 import * as U from '../usage/model.ts';
 import type {SourceProgress, UsageReport} from '../usage/types.ts';
 import {UsageView, type KeptUsage} from './UsageView.tsx';
-import {LoginsDialog, loginWarning} from './Logins.tsx';
+import {LoginsDialog, endingWarning, loginWarning} from './Logins.tsx';
 import {linkTarget, openOnThisMachine, revealOnThisMachine, threadLinkText} from './links.ts';
 import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} from './NewThread.tsx';
 import {recordSent, sentIn} from './history.ts';
@@ -1702,7 +1702,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// An agent signed out on a machine t3tui is connected to: said there too,
 	// first, until it is signed in again (⌘L, /login).
 	const loginNote = loginWarning(snap);
-	const rightNotes = [loginNote, updateNote, badge].filter(Boolean);
+	// And one that runs out within a week.
+	const endingNote = endingWarning(snap, Date.now());
+	const rightNotes = [loginNote, endingNote, updateNote, badge].filter(Boolean);
 	const bottomRight = rightNotes.reduce((n, t) => n + t.length, 0) + 2 * Math.max(0, rightNotes.length - 1);
 
 	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
@@ -2530,7 +2532,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						</>
 					)}
 					<Text color={c.err}>{loginNote}</Text>
-					{loginNote && (updateNote || badge) ? '  ' : null}
+					{loginNote && (endingNote || updateNote || badge) ? '  ' : null}
+					<Text color={c.warn}>{endingNote}</Text>
+					{endingNote && (updateNote || badge) ? '  ' : null}
 					<Text color={c.accent}>{updateNote}</Text>
 					{updateNote && badge ? '  ' : null}
 					<Text color={c.attention}>{badge}</Text>

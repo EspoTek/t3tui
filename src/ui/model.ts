@@ -251,6 +251,9 @@ export type ModellessAgent = {provider: Provider; providerInstanceId: string; me
 // asked). `message` is what T3 says about
 // an agent that is signed out. `canSignIn`/`canSignOut` follow T3's own
 // settings page: whether it offers to sign in from its window, and to sign out.
+// `end` is when the sign-in runs out, or why that couldn't be read; null when
+// nothing says: an agent or a sign-in that gives no end, or one not read yet.
+export type LoginEnd = {at: number} | {error: string};
 export type Login = {
 	provider: Provider;
 	providerInstanceId: string;
@@ -258,6 +261,7 @@ export type Login = {
 	status: 'authenticated' | 'unauthenticated' | 'unknown';
 	account: string | null;
 	message: string | null;
+	end: LoginEnd | null;
 	canSignIn: boolean;
 	canSignOut: boolean;
 };

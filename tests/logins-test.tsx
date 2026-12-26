@@ -29,7 +29,7 @@ const {BackendContext} = await import('../src/ui/backend.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
 const {initialState} = await import('../src/update/policy.ts');
 const {copy} = await import('../src/ui/copy.ts');
-const {loginWarning} = await import('../src/ui/Logins.tsx');
+const {endingWarning, loginWarning} = await import('../src/ui/Logins.tsx');
 const {mouseStdin} = await import('../src/ui/mouse.ts');
 const {signInOf} = await import('../src/t3/backend.ts');
 type ServerSignIn = import('../src/t3/backend.ts').ServerSignIn;
@@ -54,6 +54,7 @@ const login = (provider: Login['provider'], providerInstanceId: string, name: st
 	status,
 	account,
 	message: status === 'unauthenticated' ? 'Claude Code is not signed in.' : null,
+	end: null,
 	canSignIn: true,
 	canSignOut: status === 'authenticated',
 });
@@ -168,6 +169,43 @@ same('two signed out say how many', loginWarning({...snap, logins: {local: signe
 {
 	const s = await screenWhen(x => x.includes('Claude is signed out on Laptop'));
 	check('the warning shows on the bottom line', s.split('\n').some(l => l.includes(copy.logins.warning('Claude', 'Laptop'))), s);
+}
+
+// The warning for a sign-in that runs out within a week.
+{
+	const DAY = 24 * 60 * 60_000;
+	const now = new Date(2027, 0, 10, 12).getTime();
+	const claude = signedIn[0]!;
+	const ending = (local: Login['end'], pro: Login['end']) => endingWarning({...snap, logins: {local: [{...claude, end: local}, signedIn[1]!], pro: [{...claude, end: pro}]}}, now);
+	same('a sign-in with more than a week left isn’t warned of', ending({at: now + 8 * DAY}, null), '');
+	same('one with less is, by its date', ending({at: now + 8 * DAY}, {at: now + 6 * DAY}), copy.logins.ending('Claude', 'Laptop', '16 Jan'));
+	same('two say how many and the first date', ending({at: now + 6 * DAY}, {at: now + 2 * DAY}), copy.logins.endingMany(2, '12 Jan'));
+	same('an end that couldn’t be read isn’t warned of', ending({error: 'no claude there'}, null), '');
+	same('nor is one on a machine that isn’t connected', endingWarning({...snap, logins: {}}, now), '');
+}
+// On screen, beside the signed-out warning and in Logins.
+{
+	const before = snap;
+	const at = Date.now() + 2 * 24 * 60 * 60_000;
+	const day = new Date(at).toLocaleDateString('en-AU', {day: 'numeric', month: 'short'});
+	await acted(() => {
+		snap = {...snap, logins: {local: [{...signedIn[0]!, end: {at}}, signedIn[1]!], pro: [{...signedIn[0]!, end: {error: 'made-up reason'}}, {...proLogins[0]!, providerInstanceId: 'codex', name: 'Codex'}]}};
+		listeners.forEach(fn => fn());
+	});
+	const warning = copy.logins.ending('Claude', 'Mini', day);
+	const s = await screenWhen(x => x.includes(warning));
+	check('both warnings share the bottom line', s.split('\n').some(l => l.includes(`${copy.logins.warning('Codex', 'Laptop')}  ${warning}`)), s);
+	await press('opt+l');
+	const l = await screenWhen(x => x.includes(copy.logins.subtitle));
+	check('Logins gives the date', l.includes(`signed in · Claude Max Subscription · ${copy.logins.runsOut(day)}`), l);
+	check('and why one couldn’t be read', l.includes(copy.logins.endUnread('made-up reason')), l);
+	await press('esc');
+	await screenWhen(x => !x.includes(copy.logins.subtitle));
+	await acted(() => {
+		snap = before;
+		listeners.forEach(fn => fn());
+	});
+	await screenWhen(x => !x.includes(warning));
 }
 
 // ⌥L (⌘L in the app) opens Logins, on the first signed-out agent.

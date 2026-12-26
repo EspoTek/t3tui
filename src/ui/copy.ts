@@ -1004,6 +1004,12 @@ export const copy = {
 		// The bottom line, while an agent on a connected machine is signed out.
 		warning: (agent: string, machine: string) => `${agent} is signed out on ${machine} · ${M}+l`,
 		warningMany: (n: number) => `${n} agents are signed out · ${M}+l`,
+		// The bottom line, in the last week of a sign-in. Claude Code says a
+		// sign-in ends within three days before the date it gives, so "by".
+		ending: (agent: string, machine: string, day: string) => `${agent}’s sign-in on ${machine} runs out by ${day} · ${M}+l`,
+		endingMany: (n: number, day: string) => `${n} sign-ins run out soon, the first by ${day} · ${M}+l`,
+		runsOut: (day: string) => `runs out by ${day}`,
+		endUnread: (why: string) => `couldn’t read when it runs out: ${why}`,
 		cantSignIn: (agent: string, machine: string) => `T3 can’t sign ${agent} in from its window on ${machine}, so follow ${agent}’s own setup there`,
 		cantSignOut: (agent: string) => `T3 can’t sign ${agent} out`,
 		confirmSignOut: (agent: string, machine: string) => `Sign out of ${agent} on ${machine}? Threads running there that share this sign-in stop, and their history is kept. y signs out, any other key keeps it.`,

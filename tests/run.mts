@@ -44,6 +44,7 @@ const tests = [
 	'settings-test.tsx',
 	'syncing-test.tsx',
 	'logins-test.tsx',
+	'login-end-test.mts',
 	'find-test.mts',
 	'find-bar-test.tsx',
 	'btw-test.tsx',

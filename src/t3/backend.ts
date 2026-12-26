@@ -25,6 +25,7 @@ import {newSessionId, PACK, readRecords, readSession, RECORDS_READ, RECORDS_WRIT
 import {SSH_OPTIONS, sshHostOf} from './ssh.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
 import {sentFromContext, thisClient} from './sent-from.ts';
+import {readLoginEnd} from './login-end.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
@@ -39,6 +40,7 @@ import type {
 	LinkCandidate,
 	LinkRequest,
 	Login,
+	LoginEnd,
 	OutputRef,
 	Machine,
 	ModelOffer,
@@ -300,6 +302,7 @@ type SlashCommandInfo = {name: string; description?: string; input?: {hint?: str
 type ServerConfig = {
 	providers: ServerProvider[];
 	settings: {projectSettingsOverrides: Record<string, {providerInstances?: Record<string, {enabled?: boolean}>}>};
+	homeDirectory: string;
 	scratchWorkspaceRoot?: string;
 	newProjectsRoot?: string;
 	directEndpoints?: {httpBaseUrl: string}[] | null;
@@ -1192,6 +1195,9 @@ type Env = {
 	projects: Map<string, ShellProject>;
 	threads: Map<string, ShellThread>;
 	config: ServerConfig | null;
+	// When each signed-in Claude's sign-in there runs out, by agent, with when
+	// that was last asked (readLoginEnds).
+	loginEnds: Map<string, {askedAt: number; end: LoginEnd | null}>;
 	// The git repos in the machine's ~/git, from the last look there that
 	// finished, and the look under way, if any.
 	repos: {state: 'done'; repos: {name: string; root: string}[]} | {state: 'error'; message: string} | null;
@@ -1310,6 +1316,8 @@ export const mintPeerToken = async (url: string): Promise<string> => {
 const CLIENT_ID = randomUUID();
 const LEASE_MS = 45_000;
 const REPORT_EVERY_MS = 25_000;
+// How often each machine is asked when its Claude sign-ins run out.
+const LOGIN_END_EVERY_MS = 15 * 60_000;
 
 export const createT3Backend = (): Backend => {
 	const listeners = new Set<() => void>();
@@ -1369,7 +1377,38 @@ export const createT3Backend = (): Backend => {
 	// Reads a machine's config (its agents, their models and usage) again.
 	const readConfig = async (env: Env, conn: RpcConnection) => {
 		env.config = await conn.call<ServerConfig>('server.getConfig', {});
+		readLoginEnds(env, conn, env.config);
 		changed();
+	};
+	// Asks a machine when each Claude signed in there runs out, once every
+	// LOGIN_END_EVERY_MS, since you can also sign in again there without t3tui.
+	// It goes on by itself, and the answer is shown once it comes.
+	const readLoginEnds = (env: Env, conn: RpcConnection, config: ServerConfig) => {
+		for (const p of agentsOf(config)) {
+			if (p.driver !== 'claudeAgent') continue;
+			if (p.auth.status !== 'authenticated') {
+				env.loginEnds.delete(p.instanceId);
+				continue;
+			}
+			const last = env.loginEnds.get(p.instanceId);
+			if (last && Date.now() - last.askedAt < LOGIN_END_EVERY_MS) continue;
+			const asked = {askedAt: Date.now(), end: last?.end ?? null};
+			env.loginEnds.set(p.instanceId, asked);
+			const answer = (end: LoginEnd | null) => {
+				// An answer about a sign-in that has since changed is dropped.
+				if (env.loginEnds.get(p.instanceId) !== asked) return;
+				asked.end = end;
+				changed();
+			};
+			readLoginEnd(conn, p.instanceId, config.homeDirectory).then(
+				at => answer(at === null ? null : {at}),
+				(e: Error) => {
+					// Asked again with the next config, once it has reconnected.
+					if (!(e instanceof ConnectionLost)) answer({error: e.message});
+					else if (env.loginEnds.get(p.instanceId) === asked) env.loginEnds.delete(p.instanceId);
+				},
+			);
+		}
 	};
 	const changed = () => {
 		cached = null;
@@ -1524,7 +1563,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	const origin = runtimeOrigin();
-	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, repos: null, looking: null, listed: false};
+	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, loginEnds: new Map(), repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
 	// This machine's login lasts a day and t3tui runs for longer, so a new
 	// one is minted for each connect.
@@ -1556,6 +1595,7 @@ export const createT3Backend = (): Backend => {
 				projects: new Map(),
 				threads: new Map(),
 				config: null,
+				loginEnds: new Map(),
 				repos: null,
 				looking: null,
 				listed: false,
@@ -1616,7 +1656,7 @@ export const createT3Backend = (): Backend => {
 
 	// The sign-ins of the agents t3tui starts threads with. Sign-out is offered
 	// as T3's settings page offers it: when signed in, and the agent can.
-	const loginsOf = (config: ServerConfig): Login[] =>
+	const loginsOf = (env: Env, config: ServerConfig): Login[] =>
 		agentsOf(config).map(p => {
 			const canSignIn = p.setup?.canAuthenticate !== false;
 			return {
@@ -1626,6 +1666,7 @@ export const createT3Backend = (): Backend => {
 				status: p.auth.status,
 				account: p.auth.label ?? null,
 				message: p.auth.status === 'unauthenticated' ? (p.message ?? null) : null,
+				end: env.loginEnds.get(p.instanceId)?.end ?? null,
 				canSignIn,
 				canSignOut: p.auth.status === 'authenticated' && (p.auth.canLogout ?? canSignIn),
 			};
@@ -1994,7 +2035,7 @@ export const createT3Backend = (): Backend => {
 			const known = new Set([...e.projects.values()].map(p => p.workspaceRoot.replace(/\/+$/, '')));
 			repos[e.id] = {state: 'done', repos: e.repos.repos.filter(r => !known.has(r.root)).map(r => ({machineId: e.id, name: r.name, path: `~/git/${r.name}`, root: r.root}))};
 		}
-		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config, Date.now())]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), logins: Object.fromEntries([...envs.values()].flatMap(e => (e.config && e.state.state === 'ready' ? [[e.id, loginsOf(e.config)]] : []))), outputs: new Map(outputs), repos};
+		return {connection, machines, machinesListed: linksListed, projects, threads, details, aside: asideView(), usage, models: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modelsOf(e.config, Date.now())]] : []))), modelless: Object.fromEntries([...envs.values()].flatMap(e => (e.config ? [[e.id, modellessOf(e.config)]] : []))), logins: Object.fromEntries([...envs.values()].flatMap(e => (e.config && e.state.state === 'ready' ? [[e.id, loginsOf(e, e.config)]] : []))), outputs: new Map(outputs), repos};
 	};
 
 	// ---- helpers ----
@@ -2793,6 +2834,8 @@ export const createT3Backend = (): Backend => {
 		checkLogin: async (machineId, providerInstanceId) => {
 			const env = readyEnv(machineId);
 			await env.conn.call('server.refreshProviders', {instanceId: providerInstanceId});
+			// Called once its sign-in has changed, so the end known is the old one's.
+			env.loginEnds.delete(providerInstanceId);
 			await readConfig(env, env.conn);
 		},
 		signOut: async (machineId, providerInstanceId) => {

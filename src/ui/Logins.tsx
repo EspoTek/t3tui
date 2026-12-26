@@ -2,7 +2,7 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Login, Machine, SignIn, Snapshot} from './model.ts';
+import type {Login, LoginEnd, Machine, SignIn, Snapshot} from './model.ts';
 import {useBackend} from './backend.tsx';
 import {POPUP, isCtrl, useKeys} from './keys.tsx';
 import {Dialog, dialogChrome, pad, windowAround, wrapText} from './ui.tsx';
@@ -30,6 +30,22 @@ export const loginWarning = (snap: Snapshot): string => {
 	const out = signedOut(snap);
 	if (out.length === 0) return '';
 	return out.length === 1 ? copy.logins.warning(out[0]!.agent, out[0]!.machine) : copy.logins.warningMany(out.length);
+};
+
+// The sign-ins on those machines that run out within a week, soonest first.
+// Claude Code itself warns from three days before the date it gives, but it
+// also says the sign-in can end at any time in those three days.
+const WARN_BEFORE_MS = 7 * 24 * 60 * 60_000;
+const endsSoon = (end: LoginEnd, now: number): end is {at: number} => 'at' in end && end.at - now <= WARN_BEFORE_MS;
+const dayOf = (at: number) => new Date(at).toLocaleDateString('en-AU', {day: 'numeric', month: 'short'});
+
+export const endingWarning = (snap: Snapshot, now: number): string => {
+	const ending = snap.machines
+		.flatMap(m => (snap.logins[m.id] ?? []).flatMap(l => (l.end && endsSoon(l.end, now) ? [{agent: l.name, machine: m.name, at: l.end.at}] : [])))
+		.sort((a, b) => a.at - b.at);
+	const first = ending[0];
+	if (!first) return '';
+	return ending.length === 1 ? copy.logins.ending(first.agent, first.machine, dayOf(first.at)) : copy.logins.endingMany(ending.length, dayOf(first.at));
 };
 
 type Row = {kind: 'machine'; machine: Machine; note: string | null} | {kind: 'login'; machine: Machine; login: Login};
@@ -314,6 +330,7 @@ export const LoginsDialog = ({size, snapshot, mouse, onError, onClose}: {size: S
 						<Text color={selected ? c.accent : undefined}>{pad(l.name, nameW)}</Text>
 						<Text color={color}>{`${glyph} ${copy.logins.status[l.status]}`}</Text>
 						{l.account ? <Text color={c.muted}>{` · ${l.account}`}</Text> : null}
+						{l.end ? <Text color={endsSoon(l.end, Date.now()) ? c.warn : c.muted}>{` · ${'at' in l.end ? copy.logins.runsOut(dayOf(l.end.at)) : copy.logins.endUnread(l.end.error)}`}</Text> : null}
 					</Text>
 				);
 			})}

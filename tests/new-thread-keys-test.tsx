@@ -38,6 +38,8 @@ const drafts = (s: string) => s.split('\n').filter(l => l.slice(0, 34).includes(
 	check('nor do they open a list over a thread’s Search screen', !anyList(s) && s.includes(copy.search.footer.slice(0, 30)), s);
 	await ws.chord('f');
 	await ws.when(inAlpha);
+	// On a busy machine Search may have looked for "alp" before it was closed.
+	ws.calls.length = 0;
 
 	// ---- and a thread's keys on the new-thread screen
 	await ws.chord('n');

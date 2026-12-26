@@ -14,9 +14,16 @@ import {dirname, join} from 'node:path';
 //   {
 //     "defaultMachine": "last" | "<environment id>",
 //     "defaultProject": "last" | "none" | "<project id>",
+//     "defaultMode": "full-access",
 //     "defaultModels": [{"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}, "last"],
 //     "settleModels": [{"instanceId": "claudeAgent", "model": "haiku", "effort": null}]
 //   }
+//
+// defaultMode is the permission mode new threads start in, by T3's name for
+// it. It is left out for the mode of the thread you were in, which is also
+// what a file from before there was such a setting means: a t3tui that old
+// refuses a file with a setting it doesn't know, so one is only written once
+// you have chosen a mode.
 //
 // "last" is the machine you used last, the project you opened last and the
 // model and effort of the thread you were in, which is where and how t3tui
@@ -32,12 +39,13 @@ export const SETTINGS_FILE = process.env['T3TUI_SETTINGS'] ?? join(homedir(), '.
 
 export type DefaultMachine = {kind: 'last'} | {kind: 'machine'; environmentId: string};
 export type DefaultProject = {kind: 'last'} | {kind: 'none'} | {kind: 'project'; projectId: string};
+export type DefaultMode = {kind: 'last'} | {kind: 'mode'; mode: string};
 export type DefaultModel = {kind: 'last'} | {kind: 'model'; instanceId: string; model: string; effort: string | null};
 export type ModelList = 'defaultModels' | 'settleModels';
-export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultModels: DefaultModel[]; settleModels: DefaultModel[]};
+export type Settings = {defaultMachine: DefaultMachine; defaultProject: DefaultProject; defaultMode: DefaultMode; defaultModels: DefaultModel[]; settleModels: DefaultModel[]};
 
 // With no settings file, as before there were settings.
-export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: [{kind: 'model', instanceId: 'claudeAgent', model: 'haiku', effort: null}]};
+export const UNSET: Settings = {defaultMachine: {kind: 'last'}, defaultProject: {kind: 'last'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: [{kind: 'model', instanceId: 'claudeAgent', model: 'haiku', effort: null}]};
 
 // A settings file t3tui can't use, with what is wrong with it.
 export class SettingsError extends Error {}
@@ -83,14 +91,17 @@ export const parseSettings = (text: string, file: string): Settings => {
 	}
 	if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new SettingsError(`${file} should hold a JSON object with ${KEYS.join(' and ')}`);
 	const o = raw as Record<string, unknown>;
-	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultModel' && k !== 'defaultModels' && k !== 'settleModels');
+	const unknown = Object.keys(o).filter(k => !KEYS.includes(k) && k !== 'defaultMode' && k !== 'defaultModel' && k !== 'defaultModels' && k !== 'settleModels');
 	if (unknown.length) throw new SettingsError(`${file} has settings t3tui doesn't know: ${unknown.join(', ')}`);
 	for (const k of KEYS) if (typeof o[k] !== 'string' || !o[k]) throw new SettingsError(`${file} needs ${k} as a non-empty string`);
+	if ('defaultMode' in o && (typeof o['defaultMode'] !== 'string' || !o['defaultMode'])) throw new SettingsError(`${file} needs defaultMode as a non-empty string, or left out for the last used mode`);
+	const mode = 'defaultMode' in o ? (o['defaultMode'] as string) : 'last';
 	const machine = o['defaultMachine'] as string;
 	const project = o['defaultProject'] as string;
 	const settings: Settings = {
 		defaultMachine: machine === 'last' ? {kind: 'last'} : {kind: 'machine', environmentId: machine},
 		defaultProject: project === 'last' ? {kind: 'last'} : project === 'none' ? {kind: 'none'} : {kind: 'project', projectId: project},
+		defaultMode: mode === 'last' ? {kind: 'last'} : {kind: 'mode', mode},
 		defaultModels: parseModels(o, file, 'defaultModels'),
 		settleModels: parseModels(o, file, 'settleModels'),
 	};
@@ -105,6 +116,7 @@ export const settingsText = (s: Settings): string =>
 		{
 			defaultMachine: s.defaultMachine.kind === 'last' ? 'last' : s.defaultMachine.environmentId,
 			defaultProject: s.defaultProject.kind === 'project' ? s.defaultProject.projectId : s.defaultProject.kind,
+			...(s.defaultMode.kind === 'last' ? {} : {defaultMode: s.defaultMode.mode}),
 			defaultModels: s.defaultModels.map(savedModel),
 			settleModels: s.settleModels.map(savedModel),
 		},

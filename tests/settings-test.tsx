@@ -179,8 +179,7 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	const ws = await start(backend);
 	await omarchyNow({online: false, connecting: false, listed: false});
 	const screen = await ws.screen();
-	check('start: omarchy failing to connect starts where you worked last', screen.includes('t3tui on mini') && !screen.includes(ON_OMARCHY));
-	check('start: and says why', screen.includes('omarchy (your default) isn’t connected, so this thread starts where you worked last'));
+	check('start: omarchy failing to connect is still waited for, not swapped for where you worked last', screen.includes('Waiting for omarchy, your default machine, to connect…') && !screen.includes('t3tui on mini'));
 	ws.stop();
 }
 {
@@ -258,8 +257,22 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	await ws.press('up', 'enter', 'up', 'enter');
 	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
 	screen = await ws.screenWhen(s => /Default machine\s+mini/.test(s));
-	check('panel: the default model is the last used one to begin with', /Default model\s+Last used model/.test(screen));
+	check('panel: the default mode and model are the last used ones to begin with', /Default mode\s+Last used mode/.test(screen) && /Default model\s+Last used model/.test(screen));
 	await ws.press('down', 'down', 'enter');
+	screen = await ws.screen();
+	check('modes: the last used one first, then auto', /Last used mode[\s\S]*Auto[\s\S]*auto mode on/.test(screen) && screen.includes('Choose the permission mode new threads start in.'), screen);
+	await ws.press('down', 'down', 'down', 'down', 'down');
+	screen = await ws.screen();
+	check('modes: down to bypassing permissions, as the mode line shows it', /❯ Bypass permissions\s+.*bypass permissions on/.test(screen), screen);
+	await ws.press('up', 'up', 'up', 'up', 'enter');
+	const inAuto = {defaultMachine: 'env-mini', defaultProject: 'last', defaultMode: 'auto', defaultModels: ['last'], settleModels: [HAIKU]};
+	same('modes: auto is saved by T3’s name', await savedWhen(inAuto), inAuto);
+	await ws.screenWhen(s => /Default mode\s+Auto/.test(s));
+	await ws.press('enter', 'up', 'enter');
+	const inLast = {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]};
+	same('modes: back to the last used one, which the file leaves out', await savedWhen(inLast), inLast);
+	await ws.screenWhen(s => /Default mode\s+Last used mode/.test(s));
+	await ws.press('down', 'enter');
 	screen = await ws.screen();
 	check('models: the last used one, then T3’s models', /Last used model ✔?\s+the model and effort of the thread you were in[\s\S]*Opus[\s\S]*Opus 5\.5/.test(screen) && screen.includes('Choose the model and effort new threads start with.'));
 	await ws.press('down', 'down', 'right', 'right');

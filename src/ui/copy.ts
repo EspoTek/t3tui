@@ -322,12 +322,14 @@ export const copy = {
 		model: `${M}+m model and effort`,
 		mode: 'shift+tab to change permissions',
 		back: 'esc esc to go back',
+		// A key of the new-thread screen's, pressed in a thread, and a thread's key pressed there.
+		onlyThere: (key: string) => `${M}+${key} is for the new-thread screen, which ${M}+n opens`,
+		notStarted: {kick: 'This thread hasn’t started yet, so there is nothing to kick', settle: 'This thread hasn’t started yet, so there is nothing to settle', terminal: 'This thread hasn’t started yet, so it has no terminal'},
 		noProject: `T3 has no projects yet; press ${M}+p to create one`,
-		// At start-up, while the default machine (see /settings) connects.
-		waiting: (machine: string | null) => (machine ? `Waiting for ${machine}, your default machine, to connect…` : 'Waiting for T3 to list your machines, your default machine among them…'),
+		// Shown while the default machine (see /settings) isn't connected.
+		waiting: (machine: string | null) => (machine ? `Waiting for ${machine}, your default machine, to connect… ${M}+e picks another machine` : 'Waiting for T3 to list your machines, your default machine among them…'),
 		// When the default can't be used, so the thread starts where you worked last.
 		missed: {
-			offline: (machine: string) => `${machine} (your default) isn’t connected, so this thread starts where you worked last`,
 			unlinked: 'Your default machine isn’t linked to this one, so this thread starts where you worked last',
 			gone: (machine: string) => `Your default project has gone from ${machine}, so this thread starts where you worked last`,
 			failed: (machine: string, why: string) => `T3 couldn’t make No project on ${machine} (${why.replace(/\.$/, '')}), so this thread starts where you worked last`,
@@ -347,12 +349,13 @@ export const copy = {
 		noModels: (machine: string) => `No model is available on ${machine} to start a thread`,
 		modelNotThere: (model: string, machine: string, instead: string) => `T3 on ${machine} doesn’t offer ${model}, so this thread uses ${instead}`,
 	},
-	// /settings: where new threads start, and the model they start with.
+	// /settings: where new threads start, and the mode and model they start with.
 	settings: {
 		title: 'Settings',
 		subtitle: (file: string) => `Model priorities and defaults are saved in ${file}.`,
 		machine: 'Default machine',
 		project: 'Default project',
+		mode: 'Default mode',
 		modelRow: (list: ModelList, index: number) => {
 			if (list === 'settleModels') return index === 0 ? 'Settle check' : `Settle fallback ${index}`;
 			return index === 0 ? 'Default model' : `Fallback ${index}`;
@@ -366,6 +369,10 @@ export const copy = {
 		unknownModel: (model: string) => `${model}, which T3 here doesn’t offer`,
 		modelSubtitle: 'Choose the model and effort new threads start with.',
 		modelFooter: '↑↓ to choose · ←/→ for effort · Enter to select · r to refresh models · Esc to go back',
+		lastMode: 'Last used mode',
+		lastModeHint: 'the permission mode of the thread you were in, or of the one you worked in last',
+		modeSubtitle: 'Choose the permission mode new threads start in.',
+		modes: {auto: 'Auto', 'approval-required': 'Manual', 'auto-accept-edits': 'Accept edits', plan: 'Plan', 'full-access': 'Bypass permissions'} as Record<string, string>,
 		lastMachine: 'Last used machine',
 		lastMachineHint: 'the machine of the thread you were in, or of the one you worked in last',
 		lastProject: 'Last opened project',
@@ -415,7 +422,7 @@ export const copy = {
 		// which runs its own commands and skills (listed under these).
 		commands: [
 			{name: '/btw', description: 'Ask a side question while the agent keeps working (/btw your question)'},
-			{name: '/clear', description: 'Start a new thread in this project with the same model'},
+			{name: '/clear', description: 'Start a new thread, as /new does'},
 			{name: '/compact-and-continue', description: 'Compact the conversation, then have the agent continue where it left off'},
 			{name: '/continue', description: 'Carry on a turn that was stopped or failed, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread, or name one: /effort high'},
@@ -427,12 +434,12 @@ export const copy = {
 			{name: '/login', description: `See each agent’s sign-in on every machine, and sign in or out there (${M}+l)`},
 			{name: '/model', description: `Switch the model or effort for this thread (${M}+m), or name one: /model opus, /model neon, /model sol high`},
 			{name: '/move', description: 'Move this thread to another machine, with its conversation and uncommitted work'},
-			{name: '/new', description: `Start a new thread (${M}+n)`},
+			{name: '/new', description: `Start a new thread (${M}+n), with its message if you type one: /new fix the login bug`},
 			{name: '/rename', description: 'Rename this thread (/rename New title)'},
 			{name: '/kick', description: `Move to Kicked until you send something (${M}+k)`},
 			{name: '/resume', description: `Search for another thread and open it (${M === 'cmd' ? 'cmd+f' : 'opt+f on empty input'})`},
 			{name: '/rewind', description: 'Go back to an earlier message (esc esc)'},
-			{name: '/settings', description: 'Choose the machine, project and model new threads start with'},
+			{name: '/settings', description: 'Choose the machine, project, mode and model new threads start with'},
 			{name: '/settle', description: `Mark this thread as settled (${M}+s)`},
 			{name: '/stop', description: 'Stop the agent and every task it delegated'},
 			{name: '/terminal', description: `Show, focus or hide the terminal (${M}+t)`},
@@ -1046,8 +1053,8 @@ export const copy = {
 	},
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
-		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link to open it'],
-		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e to pick a machine`, `${M}+p to pick a project`, `${M}+w for worktree or folder`, `${M}+m for model and effort`],
-		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`, 'enter on empty input opens the newest page or image'],
+		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it'],
+		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
+		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`],
 	],
 };

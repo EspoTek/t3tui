@@ -24,7 +24,7 @@ export const RESUME_KEPT_MS = 15 * 60_000;
 
 // A thread that exists only in t3tui until its first message creates it in T3.
 // Only drafts started with defaults follow the priority list when moved.
-// Explicit picks, /clear and drafts from earlier builds keep their choice.
+// Explicit picks and drafts from earlier builds keep their choice.
 export type Draft = {id: string; project: Project; model: ModelChoice; effort: string | null; worktree: boolean; mode: string; autoModel?: true};
 
 export type Resume = {

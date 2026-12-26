@@ -3,21 +3,22 @@ import type {Machine, ModelChoice, ModelOffer, ModellessAgent, Project, Snapshot
 
 // Where a new thread starts, from the settings (see settings.ts): on the
 // default machine, or the one you used last, in the default project, No
-// project, or the project you opened last; and the model and effort it
-// starts with, the default ones or those of the thread you were in.
+// project, or the project you opened last; and the permission mode, model and
+// effort it starts with, the default ones or those of the thread you were in.
 
 export type Start =
 	| {kind: 'project'; project: Project}
 	// The machine's No project, which T3 makes the first time it is asked for.
 	| {kind: 'scratch'; machine: Machine}
-	// The default machine hasn't connected yet. Only when the new-thread screen
-	// opens by itself at start-up; `machine` is null until t3tui knows its name.
+	// The default machine isn't connected, or hasn't said what it has yet: the
+	// thread starts there once it has. `machine` is null until T3 has listed
+	// the machines, and with them its name.
 	| {kind: 'wait'; machine: string | null}
 	// T3 has no projects anywhere yet.
 	| {kind: 'nothing'};
 
 // Why the default couldn't be used, when the thread starts where you worked last instead.
-export type Missed = {kind: 'offline'; machine: string} | {kind: 'unlinked'} | {kind: 'gone'; machine: string};
+export type Missed = {kind: 'unlinked'} | {kind: 'gone'; machine: string};
 
 const latest = (projects: Project[]): Project | undefined => [...projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0];
 
@@ -37,7 +38,7 @@ export const whereYouWorked = (snap: Snapshot, from: Thread | null): Start => {
 	return project ? {kind: 'project', project} : {kind: 'nothing'};
 };
 
-export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread | null, canWait: boolean): {start: Start; missed: Missed | null} => {
+export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread | null): {start: Start; missed: Missed | null} => {
 	const {defaultMachine, defaultProject} = settings;
 	if (defaultMachine.kind === 'last') {
 		if (defaultProject.kind === 'last') return {start: whereYouWorked(snap, from), missed: null};
@@ -49,12 +50,9 @@ export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread 
 		return {start: scratchOn(snap, machine), missed: null};
 	}
 	const machine = snap.machines.find(m => m.environmentId === defaultMachine.environmentId);
-	if (!machine?.online || !machine.listed) {
-		// At start-up, a machine still connecting, or one t3tui doesn't know yet
-		// because T3 hasn't listed the machines, is waited for.
-		if (canWait && (machine ? !machine.listed && (machine.connecting || machine.online) : !snap.machinesListed)) return {start: {kind: 'wait', machine: machine?.name ?? null}, missed: null};
-		return {start: whereYouWorked(snap, from), missed: machine ? {kind: 'offline', machine: machine.name} : {kind: 'unlinked'}};
-	}
+	// A machine that will never come is the one case that isn't waited for.
+	if (!machine && snap.machinesListed) return {start: whereYouWorked(snap, from), missed: {kind: 'unlinked'}};
+	if (!machine?.online || !machine.listed) return {start: {kind: 'wait', machine: machine?.name ?? null}, missed: null};
 	if (defaultProject.kind === 'none') return {start: scratchOn(snap, machine), missed: null};
 	if (defaultProject.kind === 'last') {
 		const project = lastOpened(snap, from, machine.id);
@@ -63,6 +61,10 @@ export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread 
 	const project = snap.projects.find(p => p.id === defaultProject.projectId && p.machineId === machine.id);
 	return project ? {start: {kind: 'project', project}, missed: null} : {start: whereYouWorked(snap, from), missed: {kind: 'gone', machine: machine.name}};
 };
+
+// The permission mode a new thread starts in: the default one, or that of the
+// thread you were in.
+export const newThreadMode = (settings: Settings, from: Thread | null): string => (settings.defaultMode.kind === 'mode' ? settings.defaultMode.mode : (from?.mode ?? 'auto'));
 
 // ---- the model ------------------------------------------------------------------
 
@@ -101,8 +103,7 @@ export const defaultModelOf = (dm: DefaultModel, models: ModelOffer[]) =>
 const previousModel = (models: ModelOffer[], from: Thread | null) =>
 	from && models.find(m => m.name === from.model && m.providerInstanceId === from.providerInstanceId);
 
-// /clear keeps the model of the open thread, outside the priority list.
-export const modelOf = (models: ModelOffer[], from: Thread | null): ModelPick | null => {
+const modelOf = (models: ModelOffer[], from: Thread | null): ModelPick | null => {
 	const model = previousModel(models, from);
 	if (model) return {model, effort: from!.effort};
 	return models[0] ? {model: models[0], effort: null} : null;

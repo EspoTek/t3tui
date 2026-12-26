@@ -3,14 +3,14 @@ import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import {windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOffer, type ModellessAgent, type MovePlan, type MoveTarget, type Msg, type Project, type Snapshot, type Usage} from './model.ts';
-import type {DefaultMachine, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
+import type {DefaultMachine, DefaultMode, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {defaultModelOf, localModels} from './defaults.ts';
 import {POPUP, isChord, isCtrl, isText, useEverySecond, useKeys} from './keys.tsx';
 import {SPINNER} from './spinners.ts';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
 import {CelebrationPlayer} from './celebrations/Player.tsx';
-import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
+import {bar, shortPath, Choice, Dialog, dialogChrome, fuzzy, matchRank, MODES, modeLook, pad, pctColor, SEARCH_BOX_ROWS, SearchBox, slug, trunc, windowAround, wrapText} from './ui.tsx';
 
 // Every dialog opens at the bottom of the conversation in place of the input,
 // as Claude Code's do, and gets at most `height` rows.
@@ -288,9 +288,9 @@ export const MoveDialog = ({size, machine, list, onMove, onClose}: {size: Size; 
 
 // ---------------------------------------------------------------- settings
 
-// /settings: the machine and project new threads start on and the model they
-// start with (see settings.ts), each changed with a list of its own, which
-// goes back to the panel.
+// /settings: the machine and project new threads start on and the permission
+// mode and model they start with (see settings.ts), each changed with a list
+// of its own, which goes back to the panel.
 
 // The default machine among those t3tui knows, when the setting names one.
 export const defaultMachineOf = (s: Settings, snapshot: Snapshot): Machine | null => {
@@ -314,6 +314,8 @@ const projectShown = (s: Settings, snapshot: Snapshot): {text: string; note: str
 	return {text: m ? copy.settings.unknownProject(m.name, m.online && m.listed) : copy.settings.unlinkedProject, note: null};
 };
 
+const modeShown = (dm: DefaultMode): {text: string; note: string | null} => ({text: dm.kind === 'last' ? copy.settings.lastMode : (copy.settings.modes[dm.mode] ?? dm.mode), note: null});
+
 const modelShown = (dm: DefaultModel, snapshot: Snapshot): {text: string; note: string | null} => {
 	if (dm.kind === 'last') return {text: copy.settings.lastModel, note: null};
 	const models = localModels(snapshot);
@@ -322,9 +324,9 @@ const modelShown = (dm: DefaultModel, snapshot: Snapshot): {text: string; note: 
 	return {text: m ? m.name : models ? copy.settings.unknownModel(dm.model) : dm.model, note};
 };
 
-// The machine and project come first, then one row per preference and an
+// The machine, project and mode come first, then one row per preference and an
 // extra row for appending a model. The cursor follows a model when moved.
-export const MODEL_ROW = 2;
+export const MODEL_ROW = 3;
 export const preferenceAt = (s: Settings, row: number) => {
 	const settleRow = MODEL_ROW + s.defaultModels.length + 1;
 	const list: ModelList = row >= settleRow ? 'settleModels' : 'defaultModels';
@@ -351,6 +353,7 @@ export const SettingsDialog = ({size, snapshot, settings, file, row, onRow, onEd
 	const rows = [
 		{label: copy.settings.machine, ...machineShown(settings, snapshot)},
 		{label: copy.settings.project, ...projectShown(settings, snapshot)},
+		{label: copy.settings.mode, ...modeShown(settings.defaultMode)},
 		...modelRows('defaultModels'),
 		...modelRows('settleModels'),
 	];
@@ -413,6 +416,29 @@ export const DefaultMachineDialog = ({size, snapshot, current, onPick, onClose}:
 	return (
 		<Dialog width={size.width} title={copy.settings.machineTitle} subtitle={copy.settings.machineSubtitle} footer={`↑↓ to choose · ${copy.settings.pickFooter}`}>
 			<EntryList entries={entries} sel={s} rows={rows} />
+		</Dialog>
+	);
+};
+
+// The mode of the thread you were in, then T3's modes in the order Shift+Tab
+// goes through them, each as the mode line shows it.
+export const DefaultModeDialog = ({size, current, onPick, onClose}: {size: Size; current: DefaultMode; onPick: (mode: DefaultMode) => void; onClose: () => void}) => {
+	const choices: DefaultMode[] = [{kind: 'last'}, ...MODES.map(mode => ({kind: 'mode' as const, mode}))];
+	const [sel, setSel] = useState(() => Math.max(0, choices.findIndex(ch => (ch.kind === 'mode' ? current.kind === 'mode' && ch.mode === current.mode : current.kind === 'last'))));
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return onPick(choices[sel]!);
+		setSel(moveSel(input, key, sel, choices.length, true));
+	}, DIALOG);
+	const entries: Entry[] = choices.map(ch => {
+		if (ch.kind === 'last') return {key: 'last', group: null, label: copy.settings.lastMode, detail: <Text color={c.muted}>{copy.settings.lastModeHint}</Text>};
+		const look = modeLook(ch.mode);
+		return {key: ch.mode, group: null, label: copy.settings.modes[ch.mode]!, detail: <Text color={look.color}>{look.text}</Text>};
+	});
+	const rows = size.height - dialogChrome(copy.settings.modeSubtitle, size.width);
+	return (
+		<Dialog width={size.width} title={copy.settings.mode} subtitle={copy.settings.modeSubtitle} footer={`↑↓ to choose · ${copy.settings.pickFooter}`}>
+			<EntryList entries={entries} sel={sel} rows={rows} />
 		</Dialog>
 	);
 };

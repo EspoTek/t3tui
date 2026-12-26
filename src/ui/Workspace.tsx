@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
@@ -20,7 +20,7 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {useLine, DefaultMachineDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, preferenceAt, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
+import {useLine, DefaultMachineDialog, DefaultModeDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, preferenceAt, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -38,7 +38,7 @@ import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
-import {canClassify, defaultModelOf, localModels, modelOf, modellessOn, modelsOn, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
+import {canClassify, defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
 import {initialState as noUpdate} from '../update/policy.ts';
 
 // Where settling a thread is up to (see settleFlow in Workspace).
@@ -50,7 +50,11 @@ type SettleFlow =
 // 'search' is the search screen and 'done' the page after sending to a thread
 // in Needs attention (see AllDone.tsx), which take the whole pane; the others
 // open at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'done' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultModel' | 'nightly' | 'move';
+type Dialog = null | 'search' | 'done' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultMode' | 'defaultModel' | 'nightly' | 'move';
+// The lists of where a new thread goes, which only its own screen opens (⌘E, ⌘P).
+const NEW_THREAD_LISTS: Dialog[] = ['machine', 'project', 'newProject', 'github'];
+// The dialogs about the thread or draft on screen, which act on whichever that is.
+const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move'];
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -75,7 +79,7 @@ const HELP_ROWS = Math.max(...copy.help.map(col => col.length));
 // it in, and under this name while neither is open.
 const NOWHERE = 'nowhere';
 // Why a new thread doesn't start where the settings say (see defaults.ts).
-const missedText = (m: Missed) => (m.kind === 'offline' ? copy.newThread.missed.offline(m.machine) : m.kind === 'gone' ? copy.newThread.missed.gone(m.machine) : copy.newThread.missed.unlinked);
+const missedText = (m: Missed) => (m.kind === 'gone' ? copy.newThread.missed.gone(m.machine) : copy.newThread.missed.unlinked);
 const NEW_MAX_WIDTH = 100;
 
 const neverChanges = () => () => {};
@@ -160,8 +164,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [shownSettings, setShownSettings] = useState<Settings | null>(null);
 	const [settingsRow, setSettingsRow] = useState(0);
 	const savingSettings = useRef(false);
-	// At start-up, while the default machine connects: what the screen says meanwhile.
+	// The new-thread screen before it can open, while the machine it starts on
+	// connects: what the screen says meanwhile. No thread is on screen then, so
+	// `current` is null; the one you came from is still `opened`.
 	const [waiting, setWaiting] = useState<string | null>(null);
+	const waitingNow = useRef(waiting);
+	waitingNow.current = waiting;
 	// T3 is making a machine's No project for a new thread.
 	const makingScratch = useRef(false);
 	// ? on an empty input: the shortcuts, under the input, until the next key.
@@ -362,10 +370,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Every failed action is shown, never dropped.
 	const act = (p: Promise<unknown>) => p.catch((e: Error) => showToast(e.message, c.err, 10_000));
 
-	const current: Thread | null = snap.threads.find(t => t.id === currentId) ?? null;
+	// The thread that is open, under the new-thread screen when that is up.
+	const opened: Thread | null = snap.threads.find(t => t.id === currentId) ?? null;
+	const current = waiting === null ? opened : null;
 	// Still waiting for the thread a restart left open (see `reopening`), and
 	// the machines that haven't yet listed their threads or failed to connect.
-	const reopeningNow = reopening !== null && reopening === currentId && !current && !draft;
+	const reopeningNow = reopening !== null && reopening === currentId && !opened && !draft && waiting === null;
 	const unlisted = snap.machines.filter(m => m.connecting || (m.online && !m.listed));
 	// Where the text in the input belongs: the new-thread screen's draft, or the open thread.
 	const place = draft?.id ?? current?.id ?? NOWHERE;
@@ -392,33 +402,39 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (draft) setDrafts(ds => ds.map(d => (d.id === draft.id ? {...d, ...patch} : d)));
 	};
 
-	// Opens the new-thread screen on a new draft.
-	const addDraft = (fields: Omit<Draft, 'id'>) => {
-		leave();
-		const d: Draft = {...fields, id: `draft-${++draftCount.current}`};
-		composer.set('');
-		setDrafts(ds => [d, ...ds]);
-		setOpenDraftId(d.id);
+	// Puts away what the new-thread screen takes the place of.
+	const clearForNew = () => {
 		setDialog(now => (now === 'search' || now === 'find' || now === 'done' ? null : now));
 		setTerm({open: false, focused: false, command: null, client: false});
 		setSidebarFocused(false);
 		setScroll(null);
+	};
+	// Opens the new-thread screen on a new draft, with what was typed for it
+	// before there was one (while its machine connected, or after /new).
+	const addDraft = (fields: Omit<Draft, 'id'>) => {
+		leave();
+		const d: Draft = {...fields, id: `draft-${++draftCount.current}`};
+		unstash(NOWHERE);
+		typed.current.delete(NOWHERE);
+		setDrafts(ds => [d, ...ds]);
+		setOpenDraftId(d.id);
+		setWaiting(null);
+		clearForNew();
 	};
 	const machineName = (machineId: string): string => {
 		const machine = snap.machines.find(m => m.id === machineId);
 		if (!machine) throw new Error(`No machine ${machineId} among T3's machines`);
 		return machine.name;
 	};
-	const lastThread = () => current ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
-	// /clear passes no settings and keeps the open thread's model.
-	const draftModel = (project: Project, from: Thread | null, settings: Settings | null, notes: string[] = []) => {
+	const lastThread = () => opened ?? [...snap.threads].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
+	const draftModel = (project: Project, from: Thread | null, settings: Settings, notes: string[] = []) => {
 		const machine = machineName(project.machineId);
 		const models = modelsOn(snap, project.machineId);
 		if (!models) {
 			showToast(copy.newThread.noModelsYet(machine), c.err);
 			return null;
 		}
-		const {pick, missed} = settings ? newThreadModel(settings, models, from, project) : {pick: modelOf(models, from), missed: null};
+		const {pick, missed} = newThreadModel(settings, models, from, project);
 		if (!pick) {
 			showToast(copy.newThread.noModels(machine), c.err);
 			return null;
@@ -427,12 +443,29 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (said.length) showToast(said.join('; '), c.attention, 10_000);
 		return pick;
 	};
-	const startDraft = (project: Project, worktree: boolean, from: Thread | null, settings: Settings | null = null, notes: string[] = []) => {
+	const startDraft = (project: Project, worktree: boolean, from: Thread | null, settings: Settings, notes: string[] = []) => {
 		const pick = draftModel(project, from, settings, notes);
-		if (pick) addDraft({project, ...pick, autoModel: settings ? true : undefined, worktree: worktree && !project.scratch, mode: from?.mode ?? 'auto'});
+		if (pick) addDraft({project, ...pick, autoModel: true, worktree: worktree && !project.scratch, mode: newThreadMode(settings, from)});
 	};
 	const startDraftNow = useRef(startDraft);
 	startDraftNow.current = startDraft;
+	// The new-thread screen while the machine it starts on isn't there yet. What
+	// you type meanwhile goes into the new thread once it opens (see addDraft).
+	const waitForNew = (text: string, quiet: boolean) => {
+		if (place !== NOWHERE) {
+			leave();
+			unstash(NOWHERE);
+			setOpenDraftId(null);
+		}
+		if (!quiet) clearForNew();
+		setWaiting(text);
+	};
+	// `/new fix the login bug`: the new-thread screen with that in its input.
+	const openNewWith = (text: string) => {
+		if (place === NOWHERE) composer.set(text);
+		else typed.current.set(NOWHERE, [typed.current.get(NOWHERE), text].filter(Boolean).join('\n'));
+		openNew();
+	};
 	// The settings file, or null once what is wrong with it has been shown.
 	const settingsOrNull = (): Settings | null => {
 		try {
@@ -443,39 +476,29 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return null;
 		}
 	};
-	// A new new-thread screen: like the one you are on if you have typed in it
-	// (which then waits in Needs attention), otherwise where /settings says new
-	// threads start (see defaults.ts), which without settings is the project of
-	// the thread you were in, or with no thread open, the one you worked in
-	// last. When the default machine or project can't be used, it is that, and
-	// says why. The model is the default one, or that of the thread you were
-	// in. `quiet` is for when it opens by itself; at start-up that also waits
-	// for a default machine that is still connecting.
+	// A new new-thread screen, always where and how /settings says new threads
+	// start (see defaults.ts), whatever was on screen: without settings that is
+	// the project of the thread you were in, or with no thread open, the one
+	// you worked in last. A new-thread screen you had typed in waits in Needs
+	// attention. The default machine is waited for until it has connected and
+	// said which models it offers. When it or the default project has gone, the
+	// thread starts where you worked last, and says why. `quiet` is for when it
+	// opens by itself, at start-up or once that machine is there.
 	const openNew = (quiet = false) => {
-		if (draft && !keptOnLeaving(composer.text)) return;
-		if (draft && !draft.autoModel) return addDraft(draft);
 		if (makingScratch.current) return;
 		const settings = settingsOrNull();
 		if (!settings) return;
 		const from = lastThread();
-		if (draft) {
-			const pick = draftModel(draft.project, from, settings);
-			if (pick) addDraft({...draft, ...pick});
-			return;
-		}
-		const {start, missed} = newThreadStart(settings, snap, from, quiet);
-		// At start-up, the machine the thread starts on is waited for until it
-		// has said which models it offers, as one that is connecting is.
+		const {start, missed} = newThreadStart(settings, snap, from);
 		const on = start.kind === 'project' ? start.project.machineId : start.kind === 'scratch' ? start.machine.id : null;
-		const modelsWait = quiet && on !== null && !modelsOn(snap, on);
-		setWaiting(start.kind === 'wait' ? copy.newThread.waiting(start.machine) : modelsWait ? copy.newThread.waitingModels(machineName(on)) : null);
-		if (start.kind === 'wait' || modelsWait) return;
+		if (start.kind === 'wait') return waitForNew(copy.newThread.waiting(start.machine), quiet);
+		if (on !== null && !modelsOn(snap, on)) return waitForNew(copy.newThread.waitingModels(machineName(on)), quiet);
 		const notes = missed ? [missedText(missed)] : [];
 		if (start.kind === 'nothing') {
 			if (notes.length) showToast(notes.join('; '), c.attention, 10_000);
 			return quiet ? undefined : showToast(copy.newThread.noProject, c.err);
 		}
-		const worktree = current ? !!current.worktree : true;
+		const worktree = opened ? !!opened.worktree : true;
 		if (start.kind === 'project') return startDraft(start.project, worktree, from, settings, notes);
 		// No project on a machine that hasn't used it yet, which T3 makes now. If
 		// it can't, the thread starts where you worked last, as when the machine
@@ -519,10 +542,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			})(),
 		);
 	};
-	// The machine a new thread would go to: the new-thread screen's, the open
-	// thread's, or with neither, the one you worked on last.
+	// The machine a new thread would go to: the new-thread screen's, or with
+	// none (T3 has no projects yet, say), the one you worked on last.
 	const machineInUse = (): string =>
-		draft?.project.machineId ?? current?.machineId ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0]?.machineId ?? snap.machines.find(m => m.local)!.id;
+		draft?.project.machineId ?? [...snap.projects].sort((a, b) => b.lastUsedAt - a.lastUsedAt)[0]?.machineId ?? snap.machines.find(m => m.local)!.id;
 	// Re-evaluate the defaults on the destination machine. A manual choice
 	// stays put while the destination offers it at the selected effort.
 	const pickProject = (project: Project) => {
@@ -540,10 +563,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		updateDraft({project, worktree, ...pick, autoModel: true});
 	};
 	// Esc Esc on an empty new-thread screen: back to the thread you came from.
-	const leaveNew = () => {
+	const leaveNew = (to: Thread) => {
 		leave();
 		setOpenDraftId(null);
-		unstash(current?.id ?? NOWHERE);
+		setWaiting(null);
+		unstash(to.id);
 	};
 
 	// Restarts t3tui as the copy that is installed now, carrying over where you
@@ -596,12 +620,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// t3tui opens on the new-thread screen, and comes back to it whenever no
 	// thread is open (the one you were in was archived on another machine, say).
 	useEffect(() => {
-		if (current) {
-			if (awaiting.current === current.id) awaiting.current = null;
+		if (opened) {
+			if (awaiting.current === opened.id) awaiting.current = null;
 			if (reopening !== null) setReopening(null);
-			return;
 		}
-		if (draft || awaiting.current) return;
+		if (current || draft) return;
+		// A thread on its way comes up by itself, unless you have asked for a new one since.
+		if (awaiting.current && waiting === null) return;
 		if (reopeningNow) {
 			if (!snap.machinesListed || unlisted.length) return;
 			setReopening(null);
@@ -610,7 +635,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		// is in. The machines and their models are watched too, for a machine
 		// that is still connecting or hasn't said which models it offers.
 		if (snap.projects.length) openNew(true);
-	}, [current, draft, reopening, snap.projects.length, snap.models, snap.machines, snap.machinesListed]);
+	}, [opened, waiting, draft, reopening, snap.projects.length, snap.models, snap.machines, snap.machinesListed]);
 	useEffect(() => {
 		if (current) backend.openThread(current.id);
 	}, [current?.id, backend]);
@@ -669,9 +694,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setDialog('done');
 	}, [settleFlow]);
 
-	// Opens a stop of the thread list: a New Thread draft or a thread.
+	// Opens a stop of the thread list: a New Thread draft or a thread. Whatever
+	// dialog is up goes, so it can't be answered about a thread it wasn't opened on.
 	const select = (id: string) => {
-		setDialog(now => (now === 'search' || now === 'find' || now === 'done' ? null : now));
+		setDialog(null);
 		const toDraft = drafts.some(d => d.id === id);
 		// Already open under the search screen.
 		if (toDraft ? draft?.id === id : !draft && current?.id === id) return;
@@ -683,6 +709,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			setCurrentId(id);
 			setOpenDraftId(null);
 		}
+		setWaiting(null);
 		setScroll(null);
 		setSideScroll(null);
 		setPutOff(new Set());
@@ -816,7 +843,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// machine. Each shows and focuses its terminal, hides it when it is
 	// focused, and in place of the other one shows it instead.
 	const toggleTerminal = (client: boolean) => {
-		if (!current || draft) return;
+		if (!current || draft) return showToast(copy.newThread.notStarted.terminal);
 		setTerm(t =>
 			!t.open || t.client !== client ? {open: true, focused: true, command: null, client} : t.focused ? {open: false, focused: false, command: null, client: false} : {...t, focused: true},
 		);
@@ -882,7 +909,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (starting && detail) setStarting(null);
 	}, [starting, detail]);
 	// The thread whose conversation is drawn.
-	const view = draft ? null : (current ?? starting?.thread ?? null);
+	const view = draft || waiting !== null ? null : (current ?? starting?.thread ?? null);
+	// The thread on screen can also change by itself (a fork or a move that has
+	// finished, a thread archived elsewhere). A dialog about it goes with it,
+	// before another key can reach it, and so do the new-thread screen's lists
+	// when a thread takes its place.
+	useLayoutEffect(() => {
+		setDialog(now => (ABOUT_THREAD.includes(now) || (view && NEW_THREAD_LISTS.includes(now)) ? null : now));
+	}, [place]);
 	// What the conversation is waiting on until it arrives: this machine, or
 	// another one it is synced from, or one whose connection has dropped.
 	const loadingText = (() => {
@@ -959,17 +993,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const working = !!view && (current ? current.status === 'working' : true);
 	// Messages waiting behind the running turn are drawn after the conversation, as Claude Code draws them.
 	const queued = detail?.queued ?? [];
-	// The newest page, image or file the agent's latest turn gave you, which
-	// Enter on an empty input opens (a click opens any of them).
-	const newestOpen = (() => {
-		const list = detail?.messages ?? [];
-		for (let i = list.length - 1; i >= 0; i--) {
-			const m = list[i]!;
-			if (m.kind === 'user') return null;
-			if (m.kind === 'open') return m;
-		}
-		return null;
-	})();
 	const messages = useMemo<Msg[] | null>(
 		() => (detail ? (detail.queued.length ? [...detail.messages, ...detail.queued.map((q): Msg => ({kind: 'queued', id: `queued-${q.id}`, text: q.text}))] : detail.messages) : (starting?.messages ?? null)),
 		[detail?.messages, detail?.queued, starting],
@@ -1003,7 +1026,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Only one of each opposite pair applies to the thread on screen, and the
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
-		draft
+		draft || waiting !== null
 			? ['/new', '/btw', '/clear', '/compact-and-continue', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
 					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
@@ -1092,6 +1115,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				if (current?.shelved) toggleShelve(current);
 				return;
 			case '/new':
+			case '/clear':
 				return openNew();
 			case '/resume':
 				return setDialog('search');
@@ -1165,12 +1189,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				);
 				return;
 			}
-			case '/clear': {
-				// Claude Code's /clear: a new thread in the same project and model.
-				const project = current && snap.projects.find(p => p.id === current.projectId);
-				if (!current || !project) return openNew();
-				return startDraft(project, !!current.worktree, current);
-			}
 			case '/settings':
 				return openSettings();
 			case '/update':
@@ -1197,6 +1215,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			act(backend.rename(current.id, rest));
 			return;
 		}
+		if ((name === '/new' || name === '/clear') && rest) return openNewWith(rest);
 		if (name === '/btw' && rest && current && !draft) return startAside(current, rest);
 		if (name === '/feedback' && rest && current?.provider === 'claude' && !draft) {
 			feedback(current, rest);
@@ -1247,12 +1266,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						// T3 made no thread, so the draft is back with its message: on
 						// the new-thread screen if you were still waiting for the
 						// thread, otherwise in Needs attention.
-						const waiting = awaiting.current === 'starting';
+						const awaited = awaiting.current === 'starting';
+						if (awaited) awaiting.current = null;
 						setStarting(null);
 						typed.current.set(d.id, text);
 						setDrafts(ds => [d, ...ds]);
-						if (!waiting) throw new Error(copy.composer.refusedKept(e.message));
-						awaiting.current = null;
+						if (!awaited || placeNow.current !== NOWHERE || waitingNow.current !== null) throw new Error(copy.composer.refusedKept(e.message));
 						setOpenDraftId(d.id);
 						composer.set(text);
 						throw new Error(copy.composer.refused(e.message));
@@ -1263,7 +1282,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!current) {
 			// No thread to send to yet (a new one is still being made): keep the text.
 			composer.set(text);
-			return showToast(copy.connection.starting);
+			return showToast(waiting ?? copy.connection.starting);
 		}
 		setScroll(null);
 		act(sendTo(current.id, text));
@@ -1375,26 +1394,33 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					return true;
 				case 'k':
 					if (current && !draft) toggleShelve(current);
+					else showToast(copy.newThread.notStarted.kick);
 					return true;
 				case 's':
 					if (current && !draft) toggleSettle(current);
+					else showToast(copy.newThread.notStarted.settle);
 					return true;
 				case 'n':
 					setDialog(null);
 					openNew();
 					return true;
 				// The machine, the project, the worktree and the model of a new
-				// thread, in the order the new-thread screen lists them.
+				// thread, in the order the new-thread screen lists them. In a
+				// thread the first three only say so: ⌘N is what starts a new one.
 				case 'e':
+					if (view) return showToast(copy.newThread.onlyThere('e')), true;
 					toggleDialog('machine');
 					return true;
+				// A machine that isn't there yet has no projects to choose from.
 				case 'p':
+					if (view || waiting !== null) return showToast(waiting ?? copy.newThread.onlyThere('p')), true;
 					setListMachine(machineInUse());
 					toggleDialog('project');
 					return true;
 				case 'w':
 					if (draft?.project.scratch) showToast(copy.newThread.noWorktree);
 					else if (draft) updateDraft({worktree: !draft.worktree});
+					else showToast(waiting ?? copy.newThread.onlyThere('w'));
 					return true;
 				case 'm':
 					if (modelMachine === null) return true;
@@ -1510,7 +1536,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					setToast(null);
 					if (composer.value) return composer.clear(true);
 					// With no thread to go back to, the new-thread screen is where you stay.
-					if (draft) return current ? leaveNew() : undefined;
+					if (draft || waiting !== null) return opened ? leaveNew(opened) : undefined;
 					if (current) setDialog('rewind');
 					return;
 				}
@@ -1530,7 +1556,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				// ← on an empty input goes to the thread list, as Claude Code's goes to its agents.
 				if (key.leftArrow && !key.meta && !key.ctrl) return focusSidebar();
 				if (isCtrl(input, key, 'd')) return pressExit('Ctrl-D');
-				if (key.return && !key.shift && !key.meta && newestOpen && view) return openLink(view, newestOpen.target);
 			}
 			// ↑ from the first line reaches for the queue before the history.
 			const up = (key.upArrow && !key.shift) || isCtrl(input, key, 'p');
@@ -1707,7 +1732,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const rightNotes = [loginNote, endingNote, updateNote, badge].filter(Boolean);
 	const bottomRight = rightNotes.reduce((n, t) => n + t.length, 0) + 2 * Math.max(0, rightNotes.length - 1);
 
-	const placeholder = draft ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
+	const placeholder = draft || waiting !== null ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
 	const shown = pseudo ?? view;
 	// The pane under a cell of the screen and the cell of its content there.
@@ -1773,7 +1798,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// the pane the press was in, by what the press selected: characters (or a
 	// rectangle with ⌥), words or lines. What is selected stays when the button
 	// comes up, for ⌘C. A press and release on one cell is a click, which opens
-	// the link there, or with ⌥ held, the menu for what is there (a ⌥-click
+	// the link or the thread there, or with ⌥ held, the menu for what is there (a ⌥-click
 	// leaves the selection as it is until it turns out to be a drag, so the
 	// menu can offer it).
 	button.current = b => {
@@ -1823,6 +1848,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		stopDragScroll();
 		if (h.making && (h.dragged || moved)) return selectText({...h.making, head: cellAt(b.x, b.y, h.making.pane)!.cell});
 		if (h.alt) return moved ? undefined : menuClick.current({x: b.x, y: b.y});
+		// A click on a row of the thread list opens it. Nothing moves out from
+		// under a thread that is being settled.
+		if (sidebarOpen && b.x < sideW) {
+			const id = sideRows.current[b.y - 1];
+			if (!moved && !settleFlow && id !== undefined) select(id);
+			return;
+		}
 		// A click: the link drawn under it, in whichever pane it landed in.
 		const at = cellAt(b.x, b.y);
 		const target = at && panes[at.pane].current!.link?.(at.cell);
@@ -1964,9 +1996,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					<LoadingLine text={copy.connection.reopening(snap.machinesListed ? unlisted.map(m => m.name) : [])} />
 				) : (
 					<Text color={snap.connection.state === 'error' ? c.err : c.muted}>
-					{awaiting.current ? copy.connection.starting : snap.connection.state === 'ready' ? (waiting ?? copy.connection.empty) : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
+					{awaiting.current && waiting === null ? copy.connection.starting : snap.connection.state === 'ready' ? (waiting ?? copy.connection.empty) : snap.connection.detail ? copy.connection.failed(snap.connection.detail) : copy.connection.connecting}
 					</Text>
 				)}
+				{waiting !== null && opened ? <Text color={c.muted}>{copy.newThread.back}</Text> : null}
 			</Box>
 		);
 	}
@@ -2087,7 +2120,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				onSave={saveSettings}
 				onEdit={() => {
 					if (settingsRow >= MODEL_ROW && !localModels(snap)) return showToast(copy.newThread.noModelsYet(snap.machines.find(m => m.local)!.name), c.err);
-					setDialog(settingsRow === 0 ? 'defaultMachine' : settingsRow === 1 ? 'defaultProject' : 'defaultModel');
+					setDialog(settingsRow === 0 ? 'defaultMachine' : settingsRow === 1 ? 'defaultProject' : settingsRow === 2 ? 'defaultMode' : 'defaultModel');
 				}}
 				onClose={close}
 			/>
@@ -2120,6 +2153,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				onClose={() => (setSettingsRow(1), setDialog('settings'))}
 			/>
 		);
+	} else if (dialog === 'defaultMode' && shownSettings) {
+		const s = shownSettings;
+		overlay = <DefaultModeDialog size={dialogSize} current={s.defaultMode} onPick={m => saveSettings({...s, defaultMode: m}, 2)} onClose={() => (setSettingsRow(2), setDialog('settings'))} />;
 	} else if (dialog === 'defaultModel' && shownSettings && localModels(snap)) {
 		const s = shownSettings;
 		const {list, index, models: entries} = preferenceAt(s, settingsRow);

@@ -11,7 +11,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {SettingsError, UNSET, parseSettings, readSettings, settingsText, writeSettings, type Settings} from '../src/app/settings.ts';
 import {modelBlock} from '../src/t3/backend.ts';
-import {newThreadModel, newThreadStart} from '../src/ui/defaults.ts';
+import {newThreadMode, newThreadModel, newThreadStart} from '../src/ui/defaults.ts';
 import type {Machine, ModelOffer, Project, Snapshot, Thread} from '../src/ui/model.ts';
 
 let failures = 0;
@@ -33,8 +33,8 @@ const throws = (name: string, fn: () => unknown, says: string) => {
 
 const F = '/x/settings.json';
 same('parse: last and last', parseSettings('{"defaultMachine": "last", "defaultProject": "last"}', F), UNSET);
-same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
-same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
+same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
+same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
 const LL = '"defaultMachine": "last", "defaultProject": "last"';
 same('parse: the last used model', parseSettings(`{${LL}, "defaultModel": "last"}`, F), UNSET);
 same('parse: a model and its effort', parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}}`, F).defaultModels[0], {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'});
@@ -48,7 +48,10 @@ throws('parse: not JSON', () => parseSettings('{defaultMachine: last', F), `${F}
 throws('parse: not an object', () => parseSettings('["last"]', F), 'should hold a JSON object');
 throws('parse: a setting missing', () => parseSettings('{"defaultMachine": "last"}', F), 'needs defaultProject');
 throws('parse: an empty setting', () => parseSettings('{"defaultMachine": "", "defaultProject": "last"}', F), 'needs defaultMachine');
-throws('parse: a setting t3tui doesn’t know', () => parseSettings('{"defaultMachine": "last", "defaultProject": "last", "defaultMode": "x"}', F), 'defaultMode');
+throws('parse: a setting t3tui doesn’t know', () => parseSettings('{"defaultMachine": "last", "defaultProject": "last", "defaultColour": "x"}', F), 'defaultColour');
+same('parse: a permission mode', parseSettings(`{${LL}, "defaultMode": "full-access"}`, F).defaultMode, {kind: 'mode', mode: 'full-access'});
+same('parse: the last used mode, named', parseSettings(`{${LL}, "defaultMode": "last"}`, F), UNSET);
+throws('parse: a mode that is no name', () => parseSettings(`{${LL}, "defaultMode": null}`, F), 'needs defaultMode');
 throws('parse: a project without its machine', () => parseSettings('{"defaultMachine": "last", "defaultProject": "p-t3tui"}', F), 'has to name its machine');
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-settings-'));
@@ -59,7 +62,9 @@ await writeSettings(ours, file);
 same('write: read back as written', readSettings(file), ours);
 same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none', defaultModels: [{instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}], settleModels: [{instanceId: 'claudeAgent', model: 'haiku', effort: null}]});
 same('write: leaves nothing else in the folder', readdirSync(join(dir, 'sub')), ['settings.json']);
-for (const s of [UNSET, ours, {...UNSET, defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}, defaultModels: [{kind: 'model', instanceId: 'i', model: 'm', effort: null}]} as Settings]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
+check('write: the last used mode is left out, for a t3tui that doesn’t know the setting', !settingsText(ours).includes('defaultMode"'));
+same('write: a mode you chose', JSON.parse(settingsText({...ours, defaultMode: {kind: 'mode', mode: 'auto'}})).defaultMode, 'auto');
+for (const s of [UNSET, ours, {...ours, defaultMode: {kind: 'mode', mode: 'full-access'}} as Settings, {...UNSET, defaultMachine: {kind: 'machine', environmentId: 'e'}, defaultProject: {kind: 'project', projectId: 'p'}, defaultModels: [{kind: 'model', instanceId: 'i', model: 'm', effort: null}]} as Settings]) same(`text round trip: ${settingsText(s).replace(/\s+/g, ' ')}`, parseSettings(settingsText(s), F), s);
 writeFileSync(file, '{"defaultMachine": "last"}');
 throws('read: a broken file is refused, naming it', () => readSettings(file), file);
 rmSync(dir, {recursive: true});
@@ -78,9 +83,9 @@ const mini = machine('local', 'mini', {local: true});
 const omarchy = machine('env-omarchy', 'omarchy');
 const projects = [project('t3tui', 'local', 300), project('shop', 'local', 100), project('notes', 'env-omarchy', 200), project('scratch-o', 'env-omarchy', 50, true)];
 const inT3tui = thread('a', 'local', 't3tui', 1000);
-const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels};
-const at = (s: Settings, snap: Snapshot, from: Thread | null, canWait = false) => {
-	const {start, missed} = newThreadStart(s, snap, from, canWait);
+const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels};
+const at = (s: Settings, snap: Snapshot, from: Thread | null) => {
+	const {start, missed} = newThreadStart(s, snap, from);
 	return {start: start.kind === 'project' ? `project ${start.project.id}` : start.kind === 'scratch' ? `make No project on ${start.machine.name}` : start.kind === 'wait' ? `wait for ${start.machine}` : 'nothing', missed};
 };
 const snap = snapshot([mini, omarchy], projects);
@@ -101,17 +106,24 @@ same('omarchy/a project that has gone: where you worked, saying why', at({...onO
 same('a project of another machine with the same id is not taken', at({...onOmarchy, defaultProject: {kind: 'project', projectId: 't3tui'}}, snap, inT3tui), {start: 'project t3tui', missed: {kind: 'gone', machine: 'omarchy'}});
 
 const asleep = snapshot([mini, machine('env-omarchy', 'omarchy', {online: false, listed: false})], projects.filter(p => p.machineId === 'local'));
-same('not connected: where you worked, saying so', at(onOmarchy, asleep, inT3tui, true), {start: 'project t3tui', missed: {kind: 'offline', machine: 'omarchy'}});
+same('not connected: waited for, not started where you worked', at(onOmarchy, asleep, inT3tui), {start: 'wait for omarchy', missed: null});
 const dropped = snapshot([mini, machine('env-omarchy', 'omarchy', {online: false, connecting: true})], projects);
-same('reconnecting after it dropped: not waited for, even at start-up', at(onOmarchy, dropped, inT3tui, true), {start: 'project t3tui', missed: {kind: 'offline', machine: 'omarchy'}});
+same('reconnecting after it dropped: waited for', at(onOmarchy, dropped, inT3tui), {start: 'wait for omarchy', missed: null});
 const connecting = snapshot([mini, machine('env-omarchy', 'omarchy', {online: false, connecting: true, listed: false})], projects.filter(p => p.machineId === 'local'));
-same('connecting at start-up: waited for', at(onOmarchy, connecting, null, true), {start: 'wait for omarchy', missed: null});
-same('connecting on cmd+n: not waited for', at(onOmarchy, connecting, inT3tui), {start: 'project t3tui', missed: {kind: 'offline', machine: 'omarchy'}});
+same('connecting: waited for, with no thread open', at(onOmarchy, connecting, null), {start: 'wait for omarchy', missed: null});
+same('connecting: and from a thread', at(onOmarchy, connecting, inT3tui), {start: 'wait for omarchy', missed: null});
 const arriving = snapshot([mini, machine('env-omarchy', 'omarchy', {listed: false})], projects.filter(p => p.machineId === 'local'));
-same('connected, its projects on the way: waited for at start-up', at(onOmarchy, arriving, null, true), {start: 'wait for omarchy', missed: null});
-same('before T3 has listed the machines: waited for at start-up', at(onOmarchy, snapshot([mini], projects, false), null, true), {start: 'wait for null', missed: null});
-same('not linked to this machine: where you worked, saying so', at(onOmarchy, snapshot([mini], projects), inT3tui, true), {start: 'project t3tui', missed: {kind: 'unlinked'}});
+same('connected, its projects on the way: waited for', at(onOmarchy, arriving, null), {start: 'wait for omarchy', missed: null});
+same('before T3 has listed the machines: waited for', at(onOmarchy, snapshot([mini], projects, false), null), {start: 'wait for null', missed: null});
+same('not linked to this machine: where you worked, saying so', at(onOmarchy, snapshot([mini], projects), inT3tui), {start: 'project t3tui', missed: {kind: 'unlinked'}});
 same('the default is this machine itself', at({...UNSET, defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'shop'}}, snap, thread('b', 'env-omarchy', 'notes', 1)), {start: 'project shop', missed: null});
+
+// ---- the permission mode it starts in ----------------------------------------------
+
+const bypassing = {...inT3tui, mode: 'full-access'} as Thread;
+same('last: the mode of the thread you were in', newThreadMode(UNSET, bypassing), 'full-access');
+same('last: auto with no thread', newThreadMode(UNSET, null), 'auto');
+same('auto: whatever thread you were in', newThreadMode({...UNSET, defaultMode: {kind: 'mode', mode: 'auto'}}, bypassing), 'auto');
 
 // ---- the model it starts with -----------------------------------------------------
 

@@ -49,6 +49,8 @@ const tests = [
 	'find-bar-test.tsx',
 	'btw-test.tsx',
 	'all-done-test.tsx',
+	'new-thread-keys-test.tsx',
+	'switching-test.tsx',
 	'move-test.tsx',
 	'nightly-test.mts',
 	'providers-test.mts',

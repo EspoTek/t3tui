@@ -18,6 +18,9 @@ const check = (name: string, ok: boolean, detail = '') => {
 const same = (name: string, got: unknown, want: unknown) => check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-programs-'));
+// runProgram keeps its files in the temporary folder, which the other tests
+// npm test runs at the same time use too. This one has its own, to count in.
+process.env['TMPDIR'] = dir;
 const script = (name: string, body: string) => {
 	const file = join(dir, name);
 	writeFileSync(file, `#!/bin/sh\n${body}\n`);
@@ -28,7 +31,6 @@ const script = (name: string, body: string) => {
 const ended = (run: Promise<void>) => run.then(() => 'done', (e: Error) => e.message);
 // The files a run keeps what its program writes in; none may be left behind.
 const kept = () => readdirSync(tmpdir()).filter(name => name.startsWith('t3tui-said-')).length;
-const before = kept();
 // A script names its process in a file once it has got that far, which on a
 // busy machine can be after runProgram has stopped waiting for it.
 const named = (pidFile: string) => until(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8').endsWith('\n'));
@@ -66,7 +68,7 @@ same('a program that leaves a copy of itself behind resolves when it ends itself
 check('and what it left behind is still there', await named(behind));
 stop(behind);
 
-same('no file a program wrote to is left behind', kept(), before);
+same('no file a program wrote to is left behind', kept(), 0);
 rmSync(dir, {recursive: true});
 console.log(failures ? `\n${failures} FAILED` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

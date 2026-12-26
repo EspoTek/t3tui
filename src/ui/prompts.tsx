@@ -882,17 +882,13 @@ export type SlashItem = {name: string; description: string; agent: boolean};
 export const slashMatches = (value: string, agent: AgentCommand[], hidden: Set<string>): SlashItem[] => {
 	if (!value.startsWith('/') || value.includes(' ')) return [];
 	const own = copy.slash.commands.filter(cmd => !hidden.has(cmd.name)).map(cmd => ({...cmd, agent: false}));
-	const taken = new Set(own.map(cmd => cmd.name));
+	const taken = new Set(copy.slash.commands.map(cmd => cmd.name));
 	const all: SlashItem[] = [...own, ...agent.map(a => ({name: `/${a.name}`, description: a.description, agent: true})).filter(a => !taken.has(a.name))];
 	const q = value.slice(1).toLowerCase();
 	if (!q) return all;
 	const prefix = all.filter(cmd => cmd.name.slice(1).toLowerCase().startsWith(q));
 	const inside = all.filter(cmd => !prefix.includes(cmd) && cmd.name.toLowerCase().includes(q));
-	// A t3tui command named after one of the agent's comes right after it, so
-	// that /compact and Enter compacts, and isn't /compact-and-continue.
-	const follows = (cmd: SlashItem, base: SlashItem) => !cmd.agent && base.agent && cmd.name.startsWith(`${base.name}-`);
-	const ordered = prefix.filter(cmd => !prefix.some(base => follows(cmd, base))).flatMap(base => [base, ...prefix.filter(cmd => follows(cmd, base))]);
-	return [...ordered, ...inside];
+	return [...prefix, ...inside];
 };
 
 // Rows the menu takes: each command is one line, or two when its description

@@ -27,6 +27,12 @@ export type Project = {
 	disabledProviders?: string[];
 };
 
+// The message T3 Code's client sends with a stopped run it carries on. T3
+// records the turn as "Resumed thread", and the agent picks the turn up in
+// its own session or, when it can't, is sent these words. After a turn that
+// failed, or a compaction, they go as an ordinary message.
+export const CONTINUE_TEXT = 'Continue where you left off.';
+
 export type Msg =
 	| {kind: 'user'; id: string; text: string; at: number}
 	// A message of yours that is waiting for the running turn to end.
@@ -386,6 +392,9 @@ export type Backend = {
 	// is running, with the images pasted into it attached. Rejects if T3
 	// refuses it, and the message is taken back out.
 	send: (threadId: string, text: string, images: PastedImage[]) => Promise<void>;
+	// As send, but behind everything running and queued, where send may have the
+	// message read by a turn that is still running.
+	sendLast: (threadId: string, text: string, images: PastedImage[]) => Promise<void>;
 	// Takes every queued message back out of T3's queue, so none of them is sent.
 	cancelQueued: (threadId: string) => Promise<void>;
 	// Each request is answered the way T3's own client answers it. `feedback`
@@ -470,9 +479,6 @@ export type Backend = {
 	// Code's "Resume thread" does, or one that failed, with a message. Rejects,
 	// saying why, when there is nothing to carry on.
 	continueThread: (threadId: string) => Promise<void>;
-	// Compacts the conversation, behind the running turn if there is one, then
-	// tells the agent to carry on.
-	compactAndContinue: (threadId: string) => Promise<void>;
 	// The Claude Code session behind a Claude thread, and the folder it runs in.
 	claudeSession: (threadId: string) => Promise<{sessionId: string; cwd: string}>;
 	// A new thread that continues from this one's latest stable point; resolves to its id.

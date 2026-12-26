@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalSt
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import {windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type Project, type Thread} from './model.ts';
+import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type Project, type Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -1027,7 +1027,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft || waiting !== null
-			? ['/new', '/btw', '/clear', '/compact-and-continue', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/btw', '/clear', '/compact', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
 			: [
 					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
@@ -1160,11 +1160,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				setScroll(null);
 				act(backend.continueThread(current.id));
 				return;
-			case '/compact-and-continue':
-				if (!current) return;
-				setScroll(null);
-				act(backend.compactAndContinue(current.id));
-				return;
+			case '/compact':
+				return compact('/compact', null);
 			case '/feedback':
 				if (current) feedback(current, '');
 				return;
@@ -1207,7 +1204,39 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		throw new Error(copy.composer.refused(e.message));
 	};
 
+	// /compact, and /compact with a message to send once the conversation is
+	// compacted. T3 compacts, whichever agent the thread is on, for a message of
+	// exactly /compact, so the two go separately, in the order T3 Code's client
+	// sends them when it compacts a thread before a message: T3 has the /compact
+	// first, and the message goes behind it.
+	const compact = (typed: string, then: string | null): void => {
+		const keep = (why: string) => {
+			composer.set(typed);
+			showToast(why, c.err);
+		};
+		if (draft || waiting !== null) return keep(copy.compact.newThread);
+		if (!current) {
+			composer.set(typed);
+			return showToast(copy.connection.starting);
+		}
+		// The agent would be sent another of t3tui's commands as words, or run
+		// its own of that name.
+		const name = then?.split(/\s/)[0];
+		if (then !== '/continue' && copy.slash.commands.some(cmd => cmd.name === name)) return keep(copy.compact.cantFollow(name!));
+		const threadId = current.id;
+		setScroll(null);
+		const compacting = backend.send(threadId, '/compact', []).catch(refused(threadId, typed));
+		if (then === null) return void act(compacting);
+		// The turn that ran last is then the compaction, which leaves /continue
+		// nothing to carry on, so the agent is asked to.
+		const message = then === '/continue' ? CONTINUE_TEXT : then;
+		// Refused once the /compact is in, only the message goes back.
+		act(compacting.then(() => backend.sendLast(threadId, message, imagesIn(message)).catch(refused(threadId, message))));
+	};
+
 	const submit = (text: string): void => {
+		const compacts = /^\/compact(?:\s+([^]+))?$/.exec(text.trim());
+		if (compacts) return compact(text, compacts[1] ?? null);
 		const name = text.trim().split(' ')[0]!;
 		const rest = text.trim().slice(name.length).trim();
 		if (name === '/rename' && rest && current && !draft) {

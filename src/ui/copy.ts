@@ -423,7 +423,7 @@ export const copy = {
 		commands: [
 			{name: '/btw', description: 'Ask a side question while the agent keeps working (/btw your question)'},
 			{name: '/clear', description: 'Start a new thread, as /new does'},
-			{name: '/compact-and-continue', description: 'Compact the conversation, then have the agent continue where it left off'},
+			{name: '/compact', description: 'Compact the conversation, or compact it and then send a message: /compact your message, or /compact /continue'},
 			{name: '/continue', description: 'Carry on a turn that was stopped or failed, from where it was cut off'},
 			{name: '/effort', description: 'Set the effort level for this thread, or name one: /effort high'},
 			{name: '/exit', description: 'Quit t3tui'},
@@ -480,6 +480,10 @@ export const copy = {
 		cantResume: "This thread's agent can't pick up a stopped turn where it left off, so send it a message to carry on",
 		unheard: 'The last turn failed before your message reached the agent, so send the message again',
 		waiting: 'The agent is waiting on an answer from you, so answer it before continuing',
+	},
+	compact: {
+		newThread: 'A new thread has nothing to compact, so send the message without /compact',
+		cantFollow: (name: string) => `${name} can't follow /compact; only a message or /continue can`,
 	},
 	// /feedback opens Claude Code's own feedback form on a copy of the thread's
 	// Claude session, in the terminal on the thread's machine.

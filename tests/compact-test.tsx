@@ -1,7 +1,7 @@
-// /compact-and-continue in the real Workspace against a fake backend: it runs
-// on the thread on screen, isn't offered where there is no thread yet, and
-// leaves the agent's own /compact as what `/compact` and Enter does.
-//   npx tsx tests/compact-and-continue-test.tsx
+// /compact in the real Workspace against a fake backend: alone it only
+// compacts, a message after it is sent behind the compaction, /continue after
+// it has the agent carry on, and what T3 refuses goes back in the input.
+//   npx tsx tests/compact-test.tsx
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -9,6 +9,8 @@ import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import type {AgentCommand, Backend, Snapshot, Thread} from '../src/ui/model.ts';
 import {copy} from '../src/ui/copy.ts';
+import {CONTINUE_TEXT} from '../src/ui/model.ts';
+import {keepImage} from '../src/ui/editor.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 
@@ -31,11 +33,9 @@ const same = (name: string, got: unknown, want: unknown) => {
 const command = (name: string): AgentCommand => ({name, description: name, hint: null});
 const agent = [command('compact'), command('context')];
 const names = (typed: string, offered = agent, hidden = new Set<string>()) => slashMatches(typed, offered, hidden).map(i => i.name);
-same('/compact: the agent’s own comes first', names('/compact'), ['/compact', '/compact-and-continue']);
-same('/comp: so does it part-typed', names('/comp'), ['/compact', '/compact-and-continue']);
-same('/compact-: only t3tui’s is left', names('/compact-'), ['/compact-and-continue']);
-same('/c: other commands keep their places', names('/c').slice(0, 4), ['/clear', '/continue', '/compact', '/compact-and-continue']);
-same('/co before the agent’s commands are known', names('/co', []), ['/compact-and-continue', '/continue']);
+same('/compact is listed once, as t3tui’s own', slashMatches('/compact', agent, new Set()), [{...copy.slash.commands.find(cmd => cmd.name === '/compact')!, agent: false}]);
+same('/co: other commands keep their places', names('/co'), ['/compact', '/continue', '/context']);
+same('hidden, the agent’s own doesn’t take its place', names('/compact', agent, new Set(['/compact'])), []);
 
 // ---- in the workspace -------------------------------------------------------
 const THREAD: Thread = {
@@ -80,7 +80,7 @@ const snap: Snapshot = {
 	repos: {m: {state: 'done', repos: []}},
 };
 const calls: string[][] = [];
-let refuse: string | null = null;
+let refuse: 'send' | 'sendLast' | null = null;
 const known: Partial<Backend> = {
 	snapshot: () => snap,
 	subscribe: () => () => {},
@@ -91,10 +91,11 @@ const known: Partial<Backend> = {
 	refreshModelCatalog: async () => {},
 	send: async (threadId, text) => {
 		calls.push(['send', threadId, text]);
+		if (refuse === 'send') throw new Error('T3 said no');
 	},
-	compactAndContinue: async threadId => {
-		calls.push(['compactAndContinue', threadId]);
-		if (refuse) throw new Error(refuse);
+	sendLast: async (threadId, text, images) => {
+		calls.push(['sendLast', threadId, text, ...images.map(i => i.label)]);
+		if (refuse === 'sendLast') throw new Error('T3 said no');
 	},
 };
 const backend = new Proxy(known, {
@@ -137,25 +138,56 @@ const screenWhen = async (shows: (screen: string) => boolean) => {
 };
 await screenWhen(s => s.includes('Reading the updater now.'));
 
-await type('/compact');
-await key('', {return: true});
-same('/compact and Enter goes to the agent as it is', calls.splice(0), [['send', 'T', '/compact']]);
+const enter = async (text: string) => {
+	await type(text);
+	await key('', {return: true});
+	return calls.splice(0);
+};
+// What is in the input, from the row its prompt is on.
+const inputWhen = async (text: string) => (await screenWhen(s => s.split('\n').some(l => l.includes(`❯ ${text}`)))).split('\n').some(l => l.trimEnd().endsWith(`❯ ${text}`));
+const empty = () => key('u', {ctrl: true});
 
-await type('/compact-and-continue');
-await key('', {return: true});
-same('/compact-and-continue runs on the thread on screen', calls.splice(0), [['compactAndContinue', 'T']]);
+same('/compact and Enter only compacts', await enter('/compact'), [['send', 'T', '/compact']]);
+same('a message after it goes behind the compaction', await enter('/compact go ahead and do it'), [
+	['send', 'T', '/compact'],
+	['sendLast', 'T', 'go ahead and do it'],
+]);
+same('/compact /continue has the agent carry on', await enter('/compact /continue'), [
+	['send', 'T', '/compact'],
+	['sendLast', 'T', CONTINUE_TEXT],
+]);
+same('one of the agent’s own commands can follow', await enter('/compact /context all'), [
+	['send', 'T', '/compact'],
+	['sendLast', 'T', '/context all'],
+]);
+same('a command that only starts with /compact is the agent’s', await enter('/compactor now'), [['send', 'T', '/compactor now']]);
 
-refuse = 'T3 said no';
-await type('/compact-and-continue');
-await key('', {return: true});
-same('a refusal is said', (await screenWhen(s => s.includes('T3 said no'))).includes('T3 said no'), true);
-calls.splice(0);
+const image = keepImage({mimeType: 'image/png', data: Buffer.from('png')});
+same('an image goes with the message, not the /compact', await enter(`/compact look at ${image.label}`), [
+	['send', 'T', '/compact'],
+	['sendLast', 'T', `look at ${image.label}`, image.label],
+]);
+
+same('another of t3tui’s commands can’t follow', await enter('/compact /settle'), []);
+same('and the screen says so', (await screenWhen(s => s.includes(copy.compact.cantFollow('/settle')))).includes(copy.compact.cantFollow('/settle')), true);
+same('with what you typed kept', await inputWhen('/compact /settle'), true);
+await empty();
+
+refuse = 'send';
+same('a refused /compact sends nothing after it', await enter('/compact go ahead'), [['send', 'T', '/compact']]);
+same('and all of it goes back', await inputWhen('/compact go ahead'), true);
+await empty();
+refuse = 'sendLast';
+await enter('/compact go ahead');
+same('when only the message is refused, only it goes back', await inputWhen('go ahead'), true);
+await empty();
+refuse = null;
 
 await key('n', {meta: true});
 await screenWhen(s => s.includes(copy.newThread.placeholder));
-await type('/compact');
-const menu = await screen();
-same('a new thread has nothing to compact, so it isn’t offered there', menu.includes('/compact-and-continue'), false);
+same('a new thread has nothing to compact', await enter('/compact go ahead'), []);
+same('and says so', (await screenWhen(s => s.includes(copy.compact.newThread))).includes(copy.compact.newThread), true);
+same('with what you typed kept there', await inputWhen('/compact go ahead'), true);
 
 await acted(() => app.unmount());
 rmSync(dir, {recursive: true, force: true});

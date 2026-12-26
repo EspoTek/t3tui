@@ -29,7 +29,7 @@ import {readLoginEnd} from './login-end.ts';
 import {copy} from '../ui/copy.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
-import {outputKey} from '../ui/model.ts';
+import {CONTINUE_TEXT, outputKey} from '../ui/model.ts';
 import type {
 	Approval,
 	Aside,
@@ -858,15 +858,6 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 };
 
 // ---- /continue ---------------------------------------------------------------
-
-// The message T3 Code's client sends with a stopped run it carries on. T3
-// records the turn as "Resumed thread", and the agent picks the turn up in
-// its own session or, when it can't, is sent these words. After a turn that
-// failed, they go as an ordinary message.
-export const CONTINUE_TEXT = 'Continue where you left off.';
-// A message of exactly this is T3's own command to compact the conversation,
-// whichever agent the thread is on.
-export const COMPACT_TEXT = '/compact';
 
 // Where a rewind to a message goes back to, by T3 Code 0.1.15's own rule for
 // its "Edit from here" button: the checkpoint T3 took as the run before that
@@ -2598,6 +2589,7 @@ export const createT3Backend = (): Backend => {
 			return t.id;
 		},
 		send: (threadId, text, images) => sendMessage(threadId, text, images, {}),
+		sendLast: (threadId, text, images) => sendMessage(threadId, text, images, {}, 'last'),
 		implementPlan: request =>
 			answering(request, async () => {
 				const env = envOfThread(request.threadId);
@@ -2904,14 +2896,6 @@ export const createT3Backend = (): Backend => {
 					await unshelve(threadId);
 					await dispatch(envOfThread(threadId), {type: 'queue.resume', threadId});
 				});
-		},
-		// The order T3 Code's client sends them in when it compacts a thread
-		// before a message. T3 has to have the /compact first, and the message
-		// goes behind it: typed, it would be steered into a turn still running,
-		// ahead of the compaction.
-		compactAndContinue: async threadId => {
-			await sendMessage(threadId, COMPACT_TEXT, [], {});
-			await sendMessage(threadId, CONTINUE_TEXT, [], {}, 'last');
 		},
 		claudeSession: async threadId => {
 			const latest = claudeConversationOf(await readThread(threadId));

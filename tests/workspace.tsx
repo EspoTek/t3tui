@@ -10,7 +10,7 @@ import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import type {Backend, ModelOffer, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import type {Resume} from '../src/app/resume.ts';
-import {acted} from './acted.mts';
+import {acted, withClockStill} from './acted.mts';
 import {until} from './until.mts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-workspace-'));
@@ -184,8 +184,10 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 		escEsc: async () => {
 			const after = performance.now() + DOUBLE_PRESS_MS + 20;
 			await until(() => performance.now() > after);
-			await key('', {escape: true});
-			await key('', {escape: true});
+			await withClockStill(async () => {
+				await key('', {escape: true});
+				await key('', {escape: true});
+			});
 		},
 		// A left click on the first row of the screen that holds `text`.
 		click: async (text: string) => {

@@ -2537,14 +2537,19 @@ export const createT3Backend = (): Backend => {
 		return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
 	};
 
-	// Plan is T3's interaction mode, separate from the runtime mode; leaving
-	// plan turns it off before the next runtime mode is set.
+	// Plan is T3's interaction mode, separate from the runtime mode, so every
+	// other mode sets both. It doesn't ask whether plan is on: T3 reports a
+	// change up to 50 ms after it answers the command that made it, so a second
+	// Shift+Tab right after plan would find it still off and leave it on. The
+	// two go together, so a message sent next is behind both.
 	const applyMode = (threadId: string, mode: string) =>
 		expect(threadId, {mode}, async () => {
 			const env = envOfThread(threadId);
 			if (mode === 'plan') return dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'plan'});
-			if (shellThread(threadId).interactionMode === 'plan') await dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'});
-			await dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode});
+			await Promise.all([
+				dispatch(env, {type: 'thread.interaction-mode.set', threadId, interactionMode: 'default'}),
+				dispatch(env, {type: 'thread.runtime-mode.set', threadId, runtimeMode: mode}),
+			]);
 		});
 	// Sends each waiting mode once its thread has stopped working altogether
 	// (see modeHeld), not as soon as the subagents end: the agent usually goes

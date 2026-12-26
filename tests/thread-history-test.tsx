@@ -10,7 +10,7 @@ import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
 import type {Backend, Snapshot, Thread, ThreadDetail} from '../src/ui/model.ts';
 import {copy} from '../src/ui/copy.ts';
-import {acted} from './acted.mts';
+import {acted, withClockStill} from './acted.mts';
 
 const dir = mkdtempSync('/tmp/t3tui-thread-history-');
 const HISTORY = join(dir, 'history.jsonl');
@@ -125,6 +125,12 @@ const key = (input: string, k: Partial<Key> = {}) => acted(() => dispatch(input,
 const type = async (text: string) => {
 	for (const ch of text) await key(ch);
 };
+// Esc Esc, which clears the input.
+const escEsc = () =>
+	withClockStill(async () => {
+		await key('', {escape: true});
+		await key('', {escape: true});
+	});
 const go = (row: number) => key(String(row), {meta: true});
 // What is in the input: the line under the upper of the two rules around it.
 const input = async () => {
@@ -154,8 +160,7 @@ same('a thread finds its own messages and commands, and nothing of the projectâ€
 await type('sent in one');
 await key('', {return: true});
 await type('cleared in one');
-await key('', {escape: true});
-await key('', {escape: true});
+await escEsc();
 same('and what was sent or cleared in it since', await recalled(), ['cleared in one', 'sent in one', '/rename one', 'asked in one']);
 await go(2);
 same('another thread of the same project finds only its own', await recalled(), ['/rename two', 'asked in two']);
@@ -166,8 +171,7 @@ same('what was sent is saved with its thread', (({text, thread: t}) => [text, t]
 await key('n', {meta: true});
 same('a new thread starts with nothing', await recalled(), []);
 await type('cleared in new');
-await key('', {escape: true});
-await key('', {escape: true});
+await escEsc();
 await type('first message');
 await key('', {return: true});
 same('once sent, it still has what was typed there', await recalled(), ['first message', 'cleared in new']);

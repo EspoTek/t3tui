@@ -65,8 +65,10 @@ new WebSocketServer({server}).on('connection', ws =>
 			const c = m.payload;
 			commands.push(c);
 			answer({sequence: commands.length});
-			if (c.type === 'thread.runtime-mode.set') update(c.threadId, {runtimeMode: c.runtimeMode});
-			if (c.type === 'thread.interaction-mode.set') update(c.threadId, {interactionMode: c.interactionMode});
+			// T3 gathers what it reports for up to 50 ms, so a change is reported
+			// well after the command that made it is answered.
+			if (c.type === 'thread.runtime-mode.set') setTimeout(() => update(c.threadId, {runtimeMode: c.runtimeMode}), 50);
+			if (c.type === 'thread.interaction-mode.set') setTimeout(() => update(c.threadId, {interactionMode: c.interactionMode}), 50);
 			return;
 		}
 		if (m.tag === 'server.getConfig') return answer({providers: [], settings: {projectSettingsOverrides: {}}, scratchWorkspaceRoot: '/scratch'});
@@ -105,7 +107,7 @@ for (const [id, ended] of [
 	check(`${id}: nothing on the way to bypass reaches T3 while Claude is at work`, sentTo(id).join() === 'thread.metadata.update', sentTo(id));
 	update(id, ended);
 	await Promise.all(chosen);
-	check(`${id}: once it stops, T3 is sent bypass alone`, sentTo(id).slice(1).join() === 'full-access', sentTo(id));
+	check(`${id}: once it stops, T3 is sent bypass, with plan off, and nothing of the way there`, sentTo(id).slice(1).join() === 'default,full-access', sentTo(id));
 	await until(() => shown(id)?.modeWaits === false);
 	check(`${id}: and bypass is on`, shown(id)?.mode === 'full-access' && threads.get(id)!.interactionMode === 'default', shown(id)?.mode);
 }
@@ -124,6 +126,9 @@ await backend.setMode('idle', 'plan');
 check('an idle Claude thread goes to plan at once', sentTo('idle').join() === 'plan' && shown('idle')?.modeWaits === false, sentTo('idle'));
 await backend.setMode('idle', 'full-access');
 check('and leaves it for bypass at once', sentTo('idle').join() === 'plan,default,full-access', sentTo('idle'));
+// Pressed again before T3 has answered, as Shift+Tab held down does.
+await Promise.all(['auto', 'plan', 'full-access', 'auto'].map(mode => backend.setMode('idle', mode)));
+check('and going past plan without waiting leaves it off, in the last mode chosen', sentTo('idle').slice(3).join() === 'default,auto,plan,default,full-access,default,auto', sentTo('idle'));
 await backend.setMode('codex', 'plan');
 check('Codex goes to plan mid-turn', sentTo('codex').join() === 'plan' && shown('codex')?.modeWaits === false, sentTo('codex'));
 

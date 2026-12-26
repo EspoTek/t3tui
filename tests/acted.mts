@@ -26,3 +26,17 @@ export const acted = async (interaction: () => unknown) => {
 		env.IS_REACT_ACT_ENVIRONMENT = false;
 	}
 };
+
+// Runs a double press (Esc Esc) with the clock the app times it by standing
+// still, since a busy machine can take longer between the two keys than a
+// double press may last.
+export const withClockStill = async (presses: () => Promise<void>) => {
+	const realNow = Date.now;
+	const at = realNow();
+	Date.now = () => at;
+	try {
+		await presses();
+	} finally {
+		Date.now = realNow;
+	}
+};

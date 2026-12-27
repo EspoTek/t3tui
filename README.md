@@ -51,6 +51,10 @@ If any of the three parts fails, the others still run, and the command exits wit
 
 When a release build of t3tui starts on a machine where the job is neither installed nor declined, it asks whether to install it. "No" is kept in `~/.config/t3tui/nightly-update-declined`, which is per machine and is not part of `settings.json`, and t3tui doesn't ask on that machine again; Esc leaves the question for the next start. To remove the job, run `systemctl --user disable --now t3tui-update.timer` and delete the two files on Linux, or `launchctl bootout gui/$(id -u)/local.t3tui.update` and delete the plist on a Mac.
 
+### Going back
+
+Since an older build is never installed over a newer one, going back is a new build without the commit you don't want. `scripts/roll-back.sh <commit> [<ssh host>...]` makes it: it switches the agents' tools off on this machine and the ones you name, reverts the commit on master, waits for CI to publish that and installs it on each. `scripts/roll-back.sh --try <commit>` only checks that the commit comes out cleanly and that the tests pass without it.
+
 ## Trying unpushed changes: the dev app
 
 In a checkout, `npm install` and then `npm start` (or `bin/t3tui`) run the source as it is. On a Mac you can also build a second app for it:

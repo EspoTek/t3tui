@@ -28,7 +28,7 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 # A folder of its own, so that nothing you have open is touched.
 work="$(mktemp -d)"
-cleanup() { git -C "$repo" worktree remove --force "$work/t3tui" 2>/dev/null || true; rm -rf "$work"; }
+cleanup() { cd "$repo"; git worktree remove --force "$work/t3tui" 2>/dev/null || true; rm -rf "$work"; }
 trap cleanup EXIT
 
 git -C "$repo" fetch -q origin master

@@ -14,6 +14,14 @@
 # process that has no handler for it. It is ignored here, so that t3tui
 # starts with it ignored until it has put its own handler in place
 # (src/app/restart-signal.ts).
+#
+# With nothing after it, `agent-tools` is a program of its own, which T3 runs
+# beside an agent (src/app/agent-tools.ts). It restarts for no update: an agent
+# has the tools it started with until its session ends.
+if [ "$*" = agent-tools ]; then
+	here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 1
+	exec "$here/node" "$here/agent-tools.mjs"
+fi
 trap '' USR2
 if [ -z "${T3TUI_RESUME:-}" ]; then
 	T3TUI_RESUME="$HOME/.config/t3tui/resume/$$.json"

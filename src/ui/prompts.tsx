@@ -45,10 +45,10 @@ export const ARM_MS = 1000;
 // Whether a key may act yet: false until no key has come for ARM_MS since
 // `active` became true, and each call that answers false starts the wait
 // again. Call it before useKeys, so the wait starts before keys arrive.
-const useArmed = (active: boolean) => {
+const useArmed = (active: boolean, wait: boolean) => {
 	const armsAt = useRef(0);
 	useEffect(() => {
-		if (active) armsAt.current = Date.now() + ARM_MS;
+		if (active && wait) armsAt.current = Date.now() + ARM_MS;
 	}, [active]);
 	return () => {
 		const now = Date.now();
@@ -57,8 +57,9 @@ const useArmed = (active: boolean) => {
 		return false;
 	};
 };
-const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: string, key: Key) => boolean, onPaste?: PasteHandler) => {
-	const armed = useArmed(active);
+// `wait` is false for a prompt you went to yourself, which has your attention.
+const usePromptKeys = (handler: Handler, active: boolean, onOther: (input: string, key: Key) => boolean, onPaste?: PasteHandler, wait = true) => {
+	const armed = useArmed(active, wait);
 	useKeys(
 		(input, key) => {
 			if (onOther(input, key)) return;
@@ -294,7 +295,7 @@ export const ApprovalPrompt = ({
 // ---------------------------------------------------------------- questions
 
 // A question's answer so far: the options chosen (by value) and what you typed.
-type Draft = {selected: string[]; custom: string};
+export type Draft = {selected: string[]; custom: string};
 // The answer a question would be sent with, or null while it has none.
 // Options chosen with text typed as well go as one line of text, the options
 // joined by ", " as T3 joins them for the agent, then the text after " — ":
@@ -326,20 +327,45 @@ export const QuestionPrompt = ({
 	onSubmit,
 	onCancel,
 	onOther,
+	start = 0,
+	onTab,
+	drafts: before = {},
+	onDrafts,
+	wait = true,
 }: Common & {
 	request: Question;
 	onSubmit: (answers: Record<string, string | string[]>) => void;
 	onCancel: () => void;
+	// The question to be on, by its number: the prompt goes there when it changes.
+	start?: number;
+	// Hears which one you are on, by its number.
+	onTab?: (n: number) => void;
+	// For one that can be left and come back to: the answers as you left them, by
+	// question, and what hears each change to them.
+	drafts?: Record<string, Draft>;
+	onDrafts?: (drafts: Record<string, Draft>) => void;
+	// Whether it ignores keys until you have stopped typing (see ARM_MS).
+	wait?: boolean;
 }) => {
 	const items = request.items;
 	// A review tab when there is more than one question, or choices to tick.
 	const review = items.length > 1 || items.some(q => q.multiSelect);
 	const tabs = items.length + (review ? 1 : 0);
-	const tab = useLive(() => 0);
-	const drafts = useLive<Record<string, Draft>>(() => Object.fromEntries(items.map(q => [q.id, {selected: [], custom: q.initialAnswer ?? ''}])));
+	const tab = useLive(() => start);
+	useEffect(() => tab.set(start), [start]);
+	const tabbed = tab.get();
+	useEffect(() => {
+		if (tabbed !== start && tabbed < items.length) onTab?.(tabbed);
+	}, [tabbed]);
+	const draftOf = (q: QuestionItem): Draft => before[q.id] ?? {selected: [], custom: q.initialAnswer ?? ''};
+	const drafts = useLive<Record<string, Draft>>(() => Object.fromEntries(items.map(q => [q.id, draftOf(q)])));
+	const setDraft = (q: QuestionItem, d: Partial<Draft>) => {
+		drafts.set(ds => ({...ds, [q.id]: {...ds[q.id]!, ...d}}));
+		onDrafts?.(drafts.get());
+	};
 	// The typed answer of each question as it is edited; drafts hold its text.
-	const lines = useLive<Record<string, Line>>(() => Object.fromEntries(items.map(q => [q.id, newLine(q.initialAnswer ?? '')])));
-	const rows = useLive<number[]>(() => items.map(() => 0));
+	const lines = useLive<Record<string, Line>>(() => Object.fromEntries(items.map(q => [q.id, newLine(draftOf(q).custom)])));
+	const rows = useLive<number[]>(() => items.map(q => (before[q.id]?.custom ? q.options.length : 0)));
 	const questionAt = (t: number) => (t < items.length ? items[t]! : null);
 	const answersNow = () => Object.fromEntries(items.map(x => [x.id, resolveAnswer(x, drafts.get()[x.id]!)]));
 	const setRow = (r: number) => rows.set(rs => rs.map((x, i) => (i === tab.get() ? r : x)));
@@ -347,13 +373,15 @@ export const QuestionPrompt = ({
 	const typeInto = (q: QuestionItem, line: Line) => {
 		lines.set(ls => ({...ls, [q.id]: line}));
 		const custom = lineText(line);
-		drafts.set(ds => (custom === ds[q.id]!.custom ? ds : {...ds, [q.id]: {...ds[q.id]!, custom}}));
+		if (custom !== drafts.get()[q.id]!.custom) setDraft(q, {custom});
 	};
 	const submit = () => {
 		const answers = answersNow();
 		const missing = items.findIndex(x => answers[x.id] === null);
-		if (missing !== -1) return tab.set(missing);
-		onSubmit(answers as Record<string, string | string[]>);
+		const given = Object.entries(answers).filter((a): a is [string, string | string[]] => a[1] !== null);
+		// The ones on your desk don't have to be answered together.
+		if (missing !== -1 && (!request.ask || !given.length)) return tab.set(missing);
+		onSubmit(Object.fromEntries(given));
 	};
 	// After a question is answered: the next one, or the review, or (for a
 	// single question) straight to sending it.
@@ -367,10 +395,12 @@ export const QuestionPrompt = ({
 	// single-choice question's option again takes it back, so its typed text
 	// can be the answer on its own.
 	const pick = (q: QuestionItem, i: number) => {
+		const run = q.options[i]!.run;
+		if (run) return run();
 		const value = q.options[i]!.value;
 		const now = drafts.get()[q.id]!.selected;
 		const selected = now.includes(value) ? now.filter(v => v !== value) : q.multiSelect ? [...now, value] : [value];
-		drafts.set(ds => ({...ds, [q.id]: {...ds[q.id]!, selected}}));
+		setDraft(q, {selected});
 		if (!q.multiSelect && selected.length) advance(q);
 	};
 	usePromptKeys(
@@ -419,6 +449,7 @@ export const QuestionPrompt = ({
 			setRow(q.options.length);
 			typeInto(q, pasteLine(lines.get()[q.id]!, pasted));
 		},
+		wait,
 	);
 
 	// What is drawn: things as the keys so far left them.
@@ -440,7 +471,7 @@ export const QuestionPrompt = ({
 			? [
 					[
 						{text: ' ← ', color: c.muted, chrome: true},
-						...items.map((x, i): Span => ({text: ` ${answered(x) ? '☒' : '☐'} ${trunc(x.header || x.question, 20)} `, inverse: i === tabNow, color: i === tabNow ? undefined : answered(x) ? c.ok : c.muted})),
+						...items.map((x, i): Span => ({text: ` ${answered(x) ? '☒' : '☐'} ${trunc(request.ask?.[i]!.text ?? (x.header || x.question), 28)} `, inverse: i === tabNow, color: i === tabNow ? undefined : answered(x) ? c.ok : c.muted})),
 						...(review ? [{text: ` ✔ ${copy.question.submitTab} `, inverse: tabNow === items.length, color: tabNow === items.length ? undefined : c.muted}] : []),
 						{text: ' →', color: c.muted, chrome: true},
 					],
@@ -454,10 +485,10 @@ export const QuestionPrompt = ({
 			...tabBar,
 			BLANK,
 			...items.flatMap((x): Row[] => {
-				const color = answers[x.id] === null ? c.warn : c.accent;
+				const color = answers[x.id] !== null ? c.accent : request.ask ? c.muted : c.warn;
 				return [
-					[{text: ` ${g.attention} `, chrome: true}, {text: trunc(x.question, width - 4)}],
-					[{text: '   → ', color, chrome: true}, {text: trunc(shownAnswer(answers[x.id]!) ?? copy.question.notAnswered, width - 6), color}],
+					[{text: ` ${g.attention} `, chrome: true}, {text: trunc(x.question.split('\n')[0]!, width - 4)}],
+					[{text: '   → ', color, chrome: true}, {text: trunc(shownAnswer(answers[x.id]!) ?? (request.ask ? copy.question.forLater : copy.question.notAnswered), width - 6), color}],
 				];
 			}),
 			BLANK,

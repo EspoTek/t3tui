@@ -104,6 +104,10 @@ bindings = [
 	{ key = "p", mods = "Command", action = "ReceiveChar" },
 	# ⌘E picks the machine a new thread goes to, before its project (⌘P).
 	{ key = "e", mods = "Command", action = "ReceiveChar" },
+	# ⌘J swaps what is beside a thread's news, its results or the conversation,
+	# and ⌘⇧J hides the news and brings it back.
+	{ key = "j", mods = "Command", action = "ReceiveChar" },
+	{ key = "j", mods = "Command|Shift", action = "ReceiveChar" },
 	# ⌘C copies what you selected by dragging in t3tui, which keeps its own
 	# selection (the conversation without the thread list beside it).
 	{ key = "c", mods = "Command", action = "ReceiveChar" },

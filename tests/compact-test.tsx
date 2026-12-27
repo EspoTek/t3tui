@@ -2,6 +2,7 @@
 // compacts, a message after it is sent behind the compaction, /continue after
 // it has the agent carry on, and what T3 refuses goes back in the input.
 //   npx tsx tests/compact-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -17,6 +18,7 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-compact-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
@@ -55,6 +57,7 @@ const THREAD: Thread = {
 	runId: 'run-1',
 	status: 'attention',
 	reason: null,
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: 1,
 	lastWroteAt: 1,
@@ -70,7 +73,7 @@ const snap: Snapshot = {
 	machinesListed: true,
 	projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: 1, scratch: false}],
 	threads: [THREAD],
-	details: {T: {messages: [{kind: 'assistant', id: 'a', text: 'Reading the updater now.'}], requests: [], problem: null, queued: [], context: null}},
+	details: {T: {messages: [{kind: 'assistant', id: 'a', text: 'Reading the updater now.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}},
 	aside: null,
 	usage: [],
 	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},

@@ -34,8 +34,23 @@ export const noteFocus = (inFront: boolean) => {
 // next regular report.
 export const noteInput = (now: number) => {
 	const quiet = now - lastInput > RECENT_MS;
+	if (quiet) away = {from: lastInput, to: now};
 	lastInput = now;
 	if (quiet) events.emit('change');
+};
+
+// The last quiet spell: from your last key before it to the one that ended it.
+let away = {from: 0, to: 0};
+// Up to when you have seen what is on screen, for something there since `since`,
+// or null when it has only flashed by. What was there when it came up counts
+// once it has been up a moment, whether or not you touched anything. What came
+// in a quiet spell doesn't: until you have been back a moment, or at all, if
+// it goes off screen by itself meanwhile.
+const A_LOOK_MS = 2000;
+export const seenOnScreen = (since: number, now: number): number | null => {
+	if (now - since < A_LOOK_MS) return null;
+	const there = now - lastInput > RECENT_MS ? lastInput : now - away.to < A_LOOK_MS ? away.from : now;
+	return Math.max(since, there);
 };
 
 export const onActivityChange = (fn: () => void) => {

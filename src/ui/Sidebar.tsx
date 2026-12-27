@@ -5,6 +5,7 @@ import {copy} from './copy.ts';
 import type {Thread} from './model.ts';
 import {ago, elapsed} from './backend.tsx';
 import {useEverySecond, useTick} from './keys.tsx';
+import {clock} from './deskRows.ts';
 import {glyphFor, pad, padStart, prParts, sectionColor, sectionOf, type Section} from './ui.tsx';
 
 // The thread list, down the whole left side of the window. Needs attention is
@@ -99,6 +100,7 @@ export const Sidebar = ({
 	scroll,
 	onLayout,
 	rowIds,
+	forYou,
 }: {
 	// What to draw, from threadList.
 	list: ListSection[];
@@ -119,6 +121,10 @@ export const Sidebar = ({
 	// under the title, top to bottom (undefined on a heading or a gap), for a
 	// right-click on a row (see ContextMenu.tsx).
 	rowIds: {current: (string | undefined)[]};
+	// What each thread has for you (see src/desk): news since you were last in it,
+	// and when it expects to finish, for one at work. What needs you in it is the
+	// thread's own (`needs`).
+	forYou: (t: Thread) => {news: number; finish: number | null};
 }) => {
 	// The list keeps its own time: the elapsed times count while something is
 	// working, and "4m ago" moves on every half minute. (spinners.ts turns the
@@ -182,9 +188,22 @@ export const Sidebar = ({
 		const atCursor = focused && isCurrent;
 		const loud = flashing || atCursor;
 		const tone = (x: string | undefined) => (flashing ? c.attention : atCursor ? c.accent : x);
-		const pr = t.pr ? prParts(t.pr) : [];
+		const {news, finish} = forYou(t);
+		const pr: {text: string; color?: string; badge?: true}[] = [...(t.pr ? prParts(t.pr) : []), ...(news ? [{text: `${t.pr ? ' ' : ''}${news}`, color: c.accent}] : []), ...(t.needs ? [{text: t.pr || news ? ' ' : ''}, {text: ` ${t.needs} `, color: c.attention, badge: true as const}] : [])];
 		const prWidth = pr.reduce((n, p) => n + p.text.length, 0) + (pr.length ? 1 : 0);
-		const right = why(t, now);
+		const since = t.status === 'working' && finish !== null && finish > now ? copy.sidebar.finish(clock(finish)) : null;
+		// That it waits on you says more than that it is finished, and takes the place
+		// of that; an approval or a failure keeps its word.
+		const forMe = t.needs && twoLine ? copy.desk.waitsOnYou : '';
+		const plainly = t.needs && (t.reason === 'finished' || t.reason === 'question') ? ago(t.updatedAt, now) : why(t, now);
+		const right = `${forMe}${forMe ? ' ' : ''}${since ?? plainly}`;
+		// Finished and with nothing for you is the quietest thing to be told.
+		const end = (color: string | undefined) => (
+			<>
+				<Text color={tone(c.attention)} bold={!!forMe}>{` ${forMe}`}</Text>
+				<Text color={tone(forMe || t.clear ? c.faint : color)}>{right.slice(forMe.length)}</Text>
+			</>
+		);
 		if (!twoLine) {
 			return [
 				{
@@ -195,9 +214,15 @@ export const Sidebar = ({
 							{edge(n, isCurrent, tone)}
 							<Text color={tone(color)}>{glyph} </Text>
 							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'shelved' ? c.muted : c.text)} bold={isCurrent}>
-								{pad(t.title, W - 4 - right.length - 1)}
+								{pad(t.title, W - 4 - right.length - 1 - (news || t.needs ? prWidth : 0))}
 							</Text>
-							<Text color={tone(c.faint)}>{padStart(right, right.length + 1)}</Text>
+							{news || t.needs ? pr.map((p, i) => (
+								<Text key={i} color={tone(p.color)} bold={p.badge} inverse={p.badge && !loud}>
+									{i === 0 ? ' ' : ''}
+									{p.text}
+								</Text>
+							)) : null}
+							{end(c.faint)}
 						</Text>
 					),
 				},
@@ -216,7 +241,7 @@ export const Sidebar = ({
 							{pad(t.title, W - 3 - prWidth)}
 						</Text>
 						{pr.map((p, i) => (
-							<Text key={i} color={tone(p.color)}>
+							<Text key={i} color={tone(p.color)} bold={p.badge} inverse={p.badge && !loud}>
 								{i === 0 ? ' ' : ''}
 								{p.text}
 							</Text>
@@ -230,7 +255,7 @@ export const Sidebar = ({
 				node: (
 					<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
 						<Text color={tone(c.muted)}>{pad('   ' + where, W - right.length - 1)}</Text>
-						<Text color={tone(sectionOf(t) === 'attention' ? color : c.faint)}>{padStart(right, right.length + 1)}</Text>
+						{end(sectionOf(t) === 'attention' ? color : c.faint)}
 					</Text>
 				),
 			},

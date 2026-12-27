@@ -1,3 +1,5 @@
+import type {Answer, Desk, Need, NewsKind} from '../desk/desk.ts';
+
 // What the UI draws. A data source (the T3 client, or the fake one the mockups
 // use) turns its own data into these shapes; components never see T3's types.
 
@@ -38,6 +40,9 @@ export type Msg =
 	// A message of yours that is waiting for the running turn to end.
 	| {kind: 'queued'; id: string; text: string}
 	| {kind: 'assistant'; id: string; text: string}
+	// What the agent told you with one of t3tui's own tools (src/desk), as it
+	// did: a message, a question, its lists or a result.
+	| {kind: 'said'; id: string; what: Extract<NewsKind, 'found' | 'did' | 'decided' | 'problem' | 'result'> | 'question' | 'action' | 'lists'; text: string; detail: string | null}
 	// `full` names the item whose whole output T3 left out of the
 	// conversation, which the expanded view (ctrl+o) reads (see ToolOutput).
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]; full: OutputRef | null}
@@ -100,12 +105,16 @@ export type Approval = Asked & {
 };
 // An option is answered by `value` (its own value, or its label); `preview`
 // is shown beside the options while it is highlighted.
-export type QuestionOption = {label: string; description: string; value: string; preview: string | null};
+// One with `run` does something here and answers nothing.
+export type QuestionOption = {label: string; description: string; value: string; preview: string | null; run?: () => void};
 export type QuestionItem = {id: string; header: string; question: string; options: QuestionOption[]; multiSelect: boolean; allowCustom: boolean; initialAnswer: string | null; required: boolean | null};
 // One request can hold several questions; they are answered together.
 // `dismissible`: T3 lets you dismiss it rather than answer (an agent that
-// asked and kept working); otherwise Esc interrupts the agent.
-export type Question = Asked & {kind: 'question'; requestId: string; items: QuestionItem[]; live: boolean; dismissible: boolean};
+// asked and kept working); otherwise Esc interrupts the agent. `ask` is set
+// for what the agent put under NEEDS YOU (src/desk), one for each item, and not
+// for T3's own: it waits for as long as it takes, so Esc only puts it away, you
+// can answer some and leave the rest, and your answers go as one message.
+export type Question = Asked & {kind: 'question'; requestId: string; items: QuestionItem[]; live: boolean; dismissible: boolean; ask?: Need[]};
 // T3 asking you for a secret (an API token, a password) on the agent's
 // behalf. What you type goes to T3, which keeps it out of the conversation
 // and gives it to the agent's commands. A request with no fields of its own
@@ -181,6 +190,14 @@ export type Thread = {
 	runId: string | null;
 	status: Status;
 	reason: AttentionReason | null;
+	// How many of its agent's questions wait for you while it works (see
+	// Question.ask). A thread at work with any is in Needs attention all the
+	// same (sectionOf), and its status stays 'working'.
+	asking: number;
+	// How many things its agent says wait on you, those questions among them
+	// (src/desk), and whether it has said that nothing does.
+	needs: number;
+	clear: boolean;
 	shelved: boolean;
 	updatedAt: number;
 	// When you last wrote in the thread, or null if you never have. T3 also
@@ -198,8 +215,9 @@ export type Thread = {
 export type FinishedCheck = {finished: boolean; why: string};
 
 // A message waiting behind the turn that is running: T3 holds it and sends it
-// when that turn ends. `id` is the message's own id.
-export type QueuedMessage = {id: string; text: string};
+// when that turn ends. `id` is the message's own id, `at` when you sent it, and
+// `answers` the question of your desk it is the answer to, if it is one.
+export type QueuedMessage = {id: string; text: string; at: number; answers: Answer[]};
 
 // Loaded for the thread on screen only. `context` is how many tokens of its
 // context window the agent has used, and the window's size where T3 knows it;
@@ -213,6 +231,9 @@ export type ThreadDetail = {
 	problem: string | null;
 	queued: QueuedMessage[];
 	context: {used: number; max: number | null} | null;
+	// What the thread has for you (see src/desk): its news, questions, lists
+	// and results.
+	desk: Desk;
 };
 
 // A side chat /btw asked, as T3 Code's own /btw (or /side) makes one: a fork

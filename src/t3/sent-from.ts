@@ -3,6 +3,7 @@
 // the records a message's text links to, so this one costs its context
 // nothing and shows in no app; an agent that needs it asks `t3tui whereami`.
 import {hostname} from 'node:os';
+import type {Answer} from '../desk/desk.ts';
 
 const KIND = 't3tui';
 
@@ -13,10 +14,11 @@ export type SentFrom = {host: string; overSsh: boolean};
 export const thisClient = (): SentFrom => ({host: hostname().split('.')[0]!, overSsh: process.env['SSH_CONNECTION'] !== undefined});
 
 // T3's OrchestrationMessageContext (its packages/contracts/src/composerContext.ts):
-// a kind T3 doesn't know carries its own payload.
-export const sentFromContext = (from: SentFrom) => ({
+// a kind T3 doesn't know carries its own payload. An answer to something an agent
+// needs from you also says what it is to (see src/desk).
+export const sentFromContext = (from: SentFrom, answers: Answer[] = []) => ({
 	version: 1,
-	records: [{version: 1, kind: KIND, contextId: KIND, label: `t3tui on ${from.host}`, payload: from}],
+	records: [{version: 1, kind: KIND, contextId: KIND, label: `t3tui on ${from.host}`, payload: {...from, ...(answers.length && {answers})}}],
 });
 
 export type Message = {role: string; createdBy: string; createdAt: string; context?: {records?: {kind: string; payload?: unknown}[]}};

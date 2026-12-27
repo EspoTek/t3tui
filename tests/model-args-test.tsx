@@ -6,6 +6,7 @@
 // T3 0.1.16's manifest marks legacy, with its aliases for them, after the
 // current ones as modelsOf puts them.
 //   npx tsx tests/model-args-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
@@ -22,6 +23,7 @@ const dir = mkdtempSync(join(tmpdir(), 't3tui-model-args-'));
 const settings = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = settings;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 
 let failures = 0;
@@ -134,6 +136,7 @@ const thread: Thread = {
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now() - 60_000,
 	lastWroteAt: Date.now() - 60_000,
@@ -151,7 +154,7 @@ const fakeBackend = (threads: Thread[], more: Partial<Snapshot> = {}) => {
 		machinesListed: true,
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads,
-		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
+		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}])),
 		aside: null,
 		usage: [],
 		models: {m: MODELS},

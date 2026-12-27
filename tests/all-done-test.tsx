@@ -9,6 +9,7 @@
 // that goes to work while the new-thread screen is open.
 // Each step waits for what it changed (acted.mts, until.mts), never a sleep.
 //   npx tsx tests/all-done-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync} from 'node:fs';
 import {join} from 'node:path';
@@ -22,6 +23,7 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-all-done-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {DOUBLE_PRESS_MS, KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
@@ -54,6 +56,7 @@ const base: Thread = {
 	runId: 'run-1',
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now() - 5 * 60_000,
 	lastWroteAt: Date.now() - 5 * 60_000,
@@ -67,7 +70,7 @@ const base: Thread = {
 const A = base;
 const B: Thread = {...base, id: 'B', machineId: 'box', machineName: 'Box', projectId: 'q', projectName: 'shop', title: 'Answer the courier', reason: 'question'};
 const C: Thread = {...base, id: 'C', title: 'Tidy the logs', status: 'working', reason: null, startedAt: Date.now()};
-const said = (text: string): ThreadDetail => ({messages: [{kind: 'assistant', id: 'a', text}], requests: [], problem: null, queued: [], context: null});
+const said = (text: string): ThreadDetail => ({messages: [{kind: 'assistant', id: 'a', text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
 
 let listener = () => {};
 const model = {provider: 'claude' as const, providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false};

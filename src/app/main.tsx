@@ -43,6 +43,9 @@ Usage: t3tui            open t3tui
                         run \`t3tui update\` at 03:00 every night
        t3tui whereami   for an agent in a T3 thread: print the machine your last
                         message there was sent from, and when
+       t3tui agent-tools on | off | status
+                        give this machine's agents the tools they tell you
+                        things with, or take them away
        t3tui --version  print the commit this build was made from
        t3tui --build    print the build number (increases with each build)
 
@@ -118,6 +121,21 @@ if (process.argv[2] === 'whereami') {
 		process.exit(0);
 	} catch (error) {
 		console.error(`t3tui whereami: ${(error as Error).message}`);
+		process.exit(1);
+	}
+}
+
+// The tools themselves (`t3tui agent-tools` with nothing after it) are a
+// program of their own, which the launcher runs instead of this one.
+if (process.argv[2] === 'agent-tools') {
+	const to = process.argv[3];
+	try {
+		if (to !== 'on' && to !== 'off' && to !== 'status') throw new Error('usage: t3tui agent-tools on | off | status');
+		const {switchTools} = await import('../desk/switch.ts');
+		console.log(`t3tui agent-tools: ${await switchTools(to)}`);
+		process.exit(0);
+	} catch (error) {
+		console.error(`t3tui agent-tools: ${(error as Error).message}`);
 		process.exit(1);
 	}
 }

@@ -19,6 +19,7 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-logins-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 // What a click opens goes to a file here, not to a browser.
 const opened = join(dir, 'opened');
 writeFileSync(join(dir, 'open.sh'), `#!/bin/sh\nprintf "%s" "$1" > "${opened}.part" && mv "${opened}.part" "${opened}"\n`);

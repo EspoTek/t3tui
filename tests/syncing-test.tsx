@@ -4,6 +4,7 @@
 // conversation taking the line's place once it arrives. Each step waits for
 // what it changed (acted.mts, until.mts), never a sleep.
 //   npx tsx tests/syncing-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -17,6 +18,7 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-syncing-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
@@ -50,6 +52,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -59,7 +62,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	cwd: '/w',
 	pr: null,
 });
-const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: 'u1', text, at: Date.now()}], requests: [], problem: null, queued: [], context: null});
+const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: 'u1', text, at: Date.now()}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
 
 // A backend whose snapshot the test changes, as T3's connections would.
 const PROJECT: Project = {id: 'p', machineId: 'local', machineName: 'Mac mini', name: 'proj', path: '~/git/proj', root: '/git/proj', repo: null, lastUsedAt: 1, scratch: false};

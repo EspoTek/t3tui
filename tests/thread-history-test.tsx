@@ -3,6 +3,7 @@
 // the same project, and for a New Thread draft only what was typed there,
 // which goes with it into the thread it becomes.
 //   npx tsx tests/thread-history-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
@@ -16,6 +17,7 @@ const dir = mkdtempSync('/tmp/t3tui-thread-history-');
 const HISTORY = join(dir, 'history.jsonl');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = HISTORY;
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 // A command sent in each thread before this start, and a line from when the
 // history was kept by project.
 writeFileSync(
@@ -56,6 +58,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt,
 	lastWroteAt: updatedAt,
@@ -65,7 +68,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	cwd: '/w',
 	pr: null,
 });
-const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `u-${text}`, text, at: 1000}], requests: [], problem: null, queued: [], context: null});
+const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `u-${text}`, text, at: 1000}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
 
 let listener = () => {};
 let snap: Snapshot = {

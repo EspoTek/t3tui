@@ -1,0 +1,46 @@
+import * as z from 'zod/v4';
+import {defineTool, oneLine, orNull} from './tool.ts';
+
+const HERE = 'this machine';
+
+export const needsYou = defineTool({
+	name: 'needs_you_call_before_every_final_reply',
+	description:
+		'NEEDS YOU, the top of the user\'s screen for this thread: everything that waits on them, and the first thing they look at. CALL THIS IN EVERY TURN, just before you write your final reply, however short the turn was. Send the whole list each time, since it replaces the one before; send an empty list when nothing waits on them, and their screen says so. Whatever you ask or leave to them in your reply has to be here too, because they may never read the reply. Also call it in the middle of your work as soon as something comes up, and carry on with what doesn\'t depend on it: they can answer while you work, and the answer arrives as a message. Use it instead of any question tool that waits. Keep what they haven\'t answered or done from earlier turns, and take out what they have. Not for decisions with an obvious answer (make those and put them in the news), offers of extra work, or courtesies such as "tell me if anything looks wrong". If another agent started you, your calls never reach the user: put it in your reply to that agent instead.',
+	input: z.object({
+		items: z
+			.array(
+				z
+					.object({
+						id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/).describe('A short name like "over-limit-parcels". Keep it the same for as long as the thing is on the list.'),
+						kind: z.enum(['question', 'action']).describe('question: they answer or decide something. action: only they can do it, such as plugging something in, signing in, testing by hand or reviewing a pull request.'),
+						text: z.string().min(1).max(300).describe('The question as you would ask it, or the action starting with a verb. One plain sentence, best under 100 characters, that makes sense to someone who has read nothing else: name the actual thing.'),
+						why: z.string().max(1500).optional().describe('What hangs on it, what you recommend, or how to do it. A sentence or two.'),
+						options: z.array(z.object({label: z.string().min(1).max(200), detail: z.string().max(400).optional()})).max(5).optional().describe('For a question, two to four answers to pick from, your recommendation first. They can always type their own.'),
+						command: z.string().max(4000).optional().describe('For an action that is running a command, such as one that needs their password: the exact command, ready to run. They get a button that puts it in their terminal. Say where in `runs_on`.'),
+						runs_on: z.string().min(1).max(80).optional().describe(`Needed with \`command\`: "${HERE}" for the machine you are working on, or else the name of the machine it is for.`),
+					})
+					.superRefine((i, ctx) => {
+						if (i.command !== undefined && i.runs_on === undefined) ctx.addIssue({code: 'custom', message: `say where the command runs: "${HERE}", or the name of the machine it is for`, path: ['runs_on']});
+					}),
+			)
+			.max(12)
+			.describe('Everything that waits on them, the most urgent first. [] when nothing does.'),
+	})
+	.superRefine((i, ctx) => {
+		const ids = i.items.map(x => x.id);
+		const twice = ids.find((id, n) => ids.indexOf(id) !== n);
+		if (twice !== undefined) ctx.addIssue({code: 'custom', message: `two items are called "${twice}": give each its own id`, path: ['items']});
+	}),
+	entry: i => ({
+		type: 'needs',
+		items: i.items.map(x => ({
+			id: x.id,
+			kind: x.kind,
+			text: oneLine(x.text),
+			why: orNull(x.why),
+			options: (x.options ?? []).map(o => ({label: oneLine(o.label), detail: orNull(o.detail)})),
+			command: orNull(x.command) === null ? null : {text: x.command!.trim(), on: x.runs_on!.trim().toLowerCase() === HERE ? null : x.runs_on!.trim()},
+		})),
+	}),
+});

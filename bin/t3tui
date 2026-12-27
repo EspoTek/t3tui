@@ -1,4 +1,7 @@
 #!/bin/sh
 # t3tui launcher: runs the TypeScript entry point with the repo's own tsx.
 here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-exec "$here/node_modules/.bin/tsx" --tsconfig "$here/tsconfig.json" "$here/src/app/main.tsx" "$@"
+# With nothing after it, `agent-tools` is a program of its own (see that file).
+main="$here/src/app/main.tsx"
+[ "$*" = agent-tools ] && main="$here/src/app/agent-tools.ts"
+exec "$here/node_modules/.bin/tsx" --tsconfig "$here/tsconfig.json" "$main" "$@"

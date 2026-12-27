@@ -176,6 +176,8 @@ export const copy = {
 		wrote: 'Wrote the file',
 	},
 	sidebar: {
+		// When a working thread's agent expects to finish.
+		finish: (at: string) => `till ${at}`,
 		focusHint: `↑↓ move between threads · ${M}+s settle · ${M}+k kick · ${M}+n new · → back to typing · ${M}+b hide`,
 		// A new thread you typed in and left without sending, listed first in
 		// Needs attention: its name, the tag on its right, and what stands in
@@ -549,6 +551,81 @@ export const copy = {
 	// A request shown in the thread that started the subagent it came from.
 	fromSubagent: (title: string) => `From the subagent "${title}"`,
 	// /btw: a side chat that answers in a box above the input (see Aside.tsx).
+	// What a thread has for you (src/desk): the news column, the results beside
+	// it, and the questions on your desk.
+	desk: {
+		news: 'News',
+		// What needs you, at the top of a thread. All but the first line of these is
+		// for when there is nothing to list, or it isn't known.
+		needsYou: 'Needs you',
+		nothingNeeded: 'Nothing needs you',
+		// The agent ended its turn without saying, so an empty list would mislead.
+		unsaid: 'It didn’t say what it needs from you: read its last reply',
+		answerIt: 'answer',
+		doneIt: 'done',
+		moreNeeds: (n: number) => `${n} more`,
+		waitsOnYou: 'waits on you',
+		results: 'Results',
+		noResults: 'No results yet. Tables from the agent’s replies show here.',
+		conversation: 'Conversation',
+		live: 'live',
+		thereSaid: 'where it said this',
+		todo: 'To do',
+		done: (n: number) => `${n} done`,
+		brief: (left: number) => `${left} left`,
+		untested: 'Not tested yet',
+		more: (n: number) => `${n} more`,
+		earlier: (n: number) => `${n} earlier`,
+		wrote: 'What it wrote at the time',
+		reply: 'The whole reply',
+		wholeMessage: 'The whole message',
+		page: 'A page it made',
+		openPage: 'Open the page in your browser',
+		you: 'You: ',
+		failed: 'The turn failed',
+		pin: 'pin',
+		pinned: 'pinned',
+		foldAll: 'fold all',
+		openAll: 'open all',
+		was: (old: string) => `was ${old}`,
+		goal: (n: string) => `goal ${n}`,
+		picked: 'picked',
+		best: 'best',
+		noTitle: 'Table',
+		eta: (at: string) => `done about ${at}`,
+		etaPast: (at: string) => `was due ${at}`,
+		later: (by: string) => `${by} later than it first said`,
+		showConversation: 'conversation',
+		showResults: (n: number) => (n === 0 ? 'its last reply' : n === 1 ? '1 result' : `${n} results`),
+		foldOutput: 'fold output',
+		expandOutput: 'full output',
+		// In the conversation, for a call that only changed the lists.
+		updatedLists: (todo: number | null, untested: number | null) =>
+			`Updated its lists: ${[...(todo === null ? [] : [`${todo} to do`]), ...(untested === null ? [] : [`${untested} not tested`])].join(', ') || 'when it expects to finish'}`,
+		// What a question the agent asked and worked on past says to it, and how
+		// your answer reaches it. The question goes with it, since the agent may
+		// have asked it a long way back.
+		// Your answers, each under the words it is to.
+		answers: (all: {question: string; answer: string}[]) => all.map(({question, answer}) => `> ${question}\n\n${answer}`).join('\n\n'),
+		youDecide: 'You decide',
+		youDecideHint: 'The agent goes with what it thinks is best',
+		didIt: ['Done', 'It didn’t work', 'I won’t do this'],
+		inTerminal: 'Put it in the terminal',
+		inTerminalHint: (machine: string) => `Opens the terminal on ${machine} with the command typed in; you press Enter`,
+		runThere: (machine: string) => `Run on ${machine}:`,
+		putAway: 'Still under Needs you: click it, or opt+↓, to answer',
+		waitingBelow: (n: number) => `${n === 1 ? 'A question is' : `${n} questions are`} waiting: click it, or opt+↓, to answer`,
+		unanswerable: 'That question has been answered',
+		copyTable: 'Copy as a Markdown table',
+		copyText: 'Copy',
+		showThere: 'Show in the conversation',
+		fold: 'Fold',
+		open: 'Open',
+		unpin: 'Unpin',
+		pinTop: 'Pin to the top',
+		hidden: 'News is hidden; the same key brings it back',
+		shown: 'News is back',
+	},
 	aside: {
 		title: 'btw',
 		close: 'esc to close',
@@ -583,6 +660,7 @@ export const copy = {
 		review: 'Review your answers',
 		submit: 'Submit answers',
 		notAnswered: 'not answered yet',
+		forLater: 'Left for later',
 		blank: '(left blank)',
 		preview: 'Preview',
 		// The footer is put together from these parts.
@@ -1057,8 +1135,8 @@ export const copy = {
 	},
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
-		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it'],
-		['shift+tab to cycle modes', 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
+		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it', 'opt+↑ and opt+↓ for the news'],
+		['shift+tab to cycle modes', `${M}+j for results or conversation`, `${M}+shift+j to hide the news`, 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`],
 	],
 };

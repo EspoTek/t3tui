@@ -96,6 +96,7 @@ const projection = {
 	thread: {id: 'T', interactionMode: 'default', guestShare: {guestName: 'Ana', messages: [{id: 'g1', text: 'from a guest', status: 'pending'}, {id: 'g0', text: 'old', status: 'sent'}]}},
 	runs: [],
 	plans: [],
+	messages: [],
 	runtimeRequests: [
 		{id: 'a1', kind: 'command', status: 'pending', responseCapability: {type: 'live', supportsFeedback: true}},
 		{id: 'a2', kind: 'permission', status: 'pending', responseCapability: {type: 'not_resumable', reason: 'gone'}},
@@ -132,6 +133,7 @@ const planned = (mode: string, runs: {status: string}[], status = 'active') =>
 			thread: {id: 'T', interactionMode: mode, guestShare: null},
 			runs,
 			plans: [{id: 'p-old', kind: 'proposed_plan', status: 'superseded'}, {id: 'p-new', kind: 'proposed_plan', status}],
+			messages: [],
 			runtimeRequests: [],
 			visibleTurnItems: [
 				{item: base('proposed_plan', {planId: 'p-old', markdown: 'old plan'}, 'pi1'), visibility: 'local'},
@@ -361,7 +363,7 @@ same('guest: Esc leaves it for later', answers, [['later']]);
 // one value or fields with a name, a label, a placeholder and whether to hide
 // it), with made-up values, read the way a waiting one is.
 const secretOf = (extra: Record<string, unknown>) =>
-	pendingRequests({thread: {id: 'T', interactionMode: 'default', guestShare: null}, runs: [], plans: [], runtimeRequests: [], visibleTurnItems: [{item: base('secret_request', {label: 'Token for the deploy', reason: 'Used once, never printed.', delivery: 'file', secretStatus: 'pending', status: 'waiting', ...extra}, 'S'), visibility: 'local'}]} as unknown as Projection, null)[0] as SecretRequest;
+	pendingRequests({thread: {id: 'T', interactionMode: 'default', guestShare: null}, runs: [], plans: [], messages: [], runtimeRequests: [], visibleTurnItems: [{item: base('secret_request', {label: 'Token for the deploy', reason: 'Used once, never printed.', delivery: 'file', secretStatus: 'pending', status: 'waiting', ...extra}, 'S'), visibility: 'local'}]} as unknown as Projection, null)[0] as SecretRequest;
 const oneValue = secretOf({placeholder: 'sk-...'});
 const confirm = secretOf({fields: [{name: 'confirm', label: 'Type done after authorising', placeholder: 'done', secret: false}]});
 const pair = secretOf({fields: [{name: 'address', label: 'Address on the pairing screen', placeholder: '192.168.1.2:4000', secret: false}, {name: 'code', label: 'Pairing code', placeholder: '123456'}]});

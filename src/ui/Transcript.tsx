@@ -203,6 +203,17 @@ const boxed = (rows: Row[], width: number, color: string): Row[] => {
 	];
 };
 
+// The marks what an agent told you has, here and in the news (deskRows.ts).
+export const SAID: Record<Extract<Msg, {kind: 'said'}>['what'], {glyph: string; color: string}> = {
+	found: {glyph: '◆', color: '#82aec0'},
+	did: {glyph: g.check, color: c.ok},
+	decided: {glyph: '⑂', color: c.accent},
+	problem: {glyph: '!', color: c.err},
+	result: {glyph: '▤', color: '#82aec0'},
+	question: {glyph: '?', color: c.attention},
+	action: {glyph: '☐', color: c.attention},
+	lists: {glyph: '☐', color: c.muted},
+};
 const TODO_GLYPH = {completed: '☒', running: '◼', pending: '☐'} as const;
 
 // Every block but an interruption starts with a blank row.
@@ -217,6 +228,17 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 			return [[], ...bandRows(m.text, width, c.muted, keywords), ...result([[{text: copy.queued, color: c.muted}]])];
 		case 'assistant':
 			return [[], ...bulleted(c.bullet, markdownRows(m.text, width - 2))];
+		case 'said': {
+			// What it told you, under the mark it has in the news, with the rest of
+			// it where tool output is shown in full.
+			const {glyph, color} = SAID[m.what];
+			const text = plainRows(m.text, width - 2, {bold: m.what !== 'lists', color: m.what === 'lists' ? c.muted : undefined});
+			return [
+				[],
+				...text.map((r, i): Row => [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...r]),
+				...(m.detail && expanded ? markdownRows(m.detail, width - 4).map((r): Row => [{text: '    ', chrome: true}, ...r]) : []),
+			];
+		}
 		case 'tool':
 			return toolRows(m, width, expanded, output);
 		case 'diff':
@@ -396,6 +418,9 @@ export const transcriptRows = (thread: ThreadFields, messages: Msg[] | null, wid
 export const messagesRows = (messages: Msg[], keywords: boolean, width: number, expanded: boolean, day: string, outputs: ReadonlyMap<string, ToolOutput>): Row[] =>
 	layout([], keywords, messages, width, expanded, day, outputs).rows;
 
+// A row with a bar in its first column, in place of the blank or the mark there.
+const barred = ([first, ...rest]: Row): Row => [{text: '▎', color: c.accent, chrome: true}, {...first!, text: first!.text.slice(1)}, ...rest];
+
 // ---------------------------------------------------------------- the views
 
 // One terminal row. Rows are built once and kept, so a row that is still on
@@ -481,9 +506,11 @@ export const Transcript = ({
 	pane,
 	selected,
 	scrollBy,
+	scrollTo,
 	loading,
 	find,
 	onFound,
+	jump,
 	children,
 }: {
 	thread: Thread;
@@ -504,11 +531,16 @@ export const Transcript = ({
 	pane: {current: PaneHandle | null};
 	selected: Range | null;
 	scrollBy: (rows: number) => void;
+	// Moves it to a row, or to its newest rows for null.
+	scrollTo: (row: number | null) => void;
 	// Text being found in the conversation (⌘⇧F, see find.ts): what is typed,
 	// and the match you are on, or null to start on the one nearest the view.
 	// `onFound` hears how many matches there are and which one is shown.
 	find: {query: string; at: number | null} | null;
 	onFound: (found: {count: number; at: number | null}) => void;
+	// The message you are on in the news (Desk.tsx), by its id: it is scrolled
+	// to and has a bar beside it.
+	jump: string | null;
 	children?: ReactNode;
 }) => {
 	const day = new Date().toDateString();
@@ -537,6 +569,10 @@ export const Transcript = ({
 
 	const top = overflow === null ? 0 : scroll === null ? overflow : Math.max(0, Math.min(scroll, overflow));
 	const shown = height === null ? [] : rows.slice(top, top + height);
+	// Puts a row at the top of the view. By its number, and not as so many rows
+	// from here: the view may have only just been put on screen, and the
+	// workspace not know yet how much of the conversation doesn't fit.
+	const to = (row: number) => scrollTo(row >= overflow! ? null : Math.max(0, row));
 
 	// The match you are on. Until the view has been measured there is no
 	// telling which one is nearest it.
@@ -557,8 +593,12 @@ export const Transcript = ({
 		const match = matches[here]!;
 		const first = match[0]!.row;
 		if (first >= top && match.at(-1)!.row < bottom) return;
-		scrollBy(Math.max(0, first - Math.floor(height / 3)) - top);
+		to(first - Math.floor(height / 3));
 	}, [here === null ? null : `${query}\n${here}`]);
+	const jumpTo = jump === null ? -1 : owners.findIndex(m => m?.id === jump);
+	useEffect(() => {
+		if (jumpTo !== -1 && height !== null) to(jumpTo - Math.floor(height / 5));
+	}, [jump, jumpTo === -1, height === null]);
 	const paints = new Map<number, Paint[]>();
 	matches.forEach((m, i) => {
 		for (const p of m) {
@@ -591,7 +631,8 @@ export const Transcript = ({
 			<Box ref={view} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
 				{shown.map((drawn, i) => {
 					const marks = paints.get(top + i);
-					const row = marks ? painted(drawn, marks) : drawn;
+					const found = marks ? painted(drawn, marks) : drawn;
+					const row = jumpTo !== -1 && owners[top + i]?.id === jump && drawn.length ? barred(found) : found;
 					const columns = columnsOf(selected, top + i);
 					return <RowView key={top + i} row={columns ? highlighted(row, columns, width) : row} />;
 				})}

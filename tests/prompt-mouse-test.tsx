@@ -7,6 +7,7 @@
 // programs that write them to files. Each step waits for what it changed
 // (acted.mts, until.mts).
 //   npx tsx tests/prompt-mouse-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -46,6 +47,7 @@ process.env['T3TUI_OPEN'] = opens.script;
 process.env['T3TUI_COPY'] = copies.script;
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 // Over SSH a copy goes to the terminal instead of the program (clipboard.ts).
 delete process.env['SSH_TTY'];
 const {Workspace} = await import('../src/ui/Workspace.tsx');
@@ -80,6 +82,7 @@ const thread: Thread = {
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -100,7 +103,7 @@ const fakeBackend = (request: PendingRequest): Backend => {
 		machinesListed: true,
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads: [thread],
-		details: {T: {messages, requests: [request], problem: null, queued: [], context: null}},
+		details: {T: {messages, requests: [request], problem: null, queued: [], context: null, desk: EMPTY}},
 		aside: null,
 		usage: [],
 		models: {},
@@ -217,7 +220,7 @@ const item = {
 	fields: [{name: 'confirm', label: 'Type done after authorising', placeholder: 'done', secret: false}],
 	secretStatus: 'pending',
 };
-const [secret] = pendingRequests({thread: {id: 'T', interactionMode: 'default', guestShare: null}, runs: [], plans: [], runtimeRequests: [], visibleTurnItems: [{item, visibility: 'local'}]} as unknown as Projection, null);
+const [secret] = pendingRequests({thread: {id: 'T', interactionMode: 'default', guestShare: null}, runs: [], plans: [], messages: [], runtimeRequests: [], visibleTurnItems: [{item, visibility: 'local'}]} as unknown as Projection, null);
 {
 	const ws = await start(secret!);
 	const first = ws.find(ADDRESS.slice(0, 40));

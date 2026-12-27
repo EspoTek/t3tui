@@ -23,6 +23,7 @@ const dir = mkdtempSync('/tmp/t3tui-settings-ui-');
 const FILE = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = FILE;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {KeyBusContext, createBus} = await import('../src/ui/keys.tsx');

@@ -5,6 +5,7 @@
 // registered celebration's frames and timing, then the real Workspace driven by
 // its keys against a fake backend that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {createHash} from 'node:crypto';
 import {PassThrough} from 'node:stream';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
@@ -54,6 +55,8 @@ check('tail: and what is kept stays within the limit', long.replace(/### The (pe
 // ---- 2. how claude is run --------------------------------------------------------
 
 const bin = mkdtempSync(join(tmpdir(), 't3tui-fake-claude-'));
+// What you have seen of these made-up threads isn't for your own t3tui's file.
+process.env['T3TUI_DESK'] = join(bin, 'desk.json');
 const haiku: ModelOffer = {provider: 'claude', providerInstanceId: 'claudeAgent', id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', efforts: ['low', 'medium', 'high', 'xhigh', 'max'], effortOption: 'effort', aliases: ['haiku'], legacy: false};
 const askClaude = (text: string) => askIfFinished(text, UNSET.settleModels, [haiku], new AbortController().signal);
 const fakeClaude = (body: string) => {
@@ -296,6 +299,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now() - minutesAgo * 60_000,
 	lastWroteAt: Date.now() - minutesAgo * 60_000,
@@ -321,7 +325,7 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck |
 		machinesListed: true,
 		projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads,
-		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null}])),
+		details: Object.fromEntries(threads.map(t => [t.id, {messages: [{kind: 'assistant', id: 'a', text: 'Report.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}])),
 		aside: null,
 		usage: [],
 		models: {},

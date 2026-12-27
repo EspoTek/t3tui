@@ -65,6 +65,14 @@ export const startCommandTerminal = (threadId: string, command: string) => {
 	typeahead.set(key, `${command}\r`);
 };
 
+// Types into the thread's shell without pressing Enter, once it has opened.
+export const typeInShell = (threadId: string, text: string) => {
+	const key = keyOf(threadId, 'shell');
+	const session = entries.get(key)?.session;
+	if (session) session.write(text);
+	else typeahead.set(key, text);
+};
+
 // The wheel over the pane does what it would in a real terminal: a program
 // that asked for mouse reports (less, vim, htop) gets the wheel as reports; a
 // full-screen program that didn't gets ↑/↓, as Terminal.app and Alacritty do

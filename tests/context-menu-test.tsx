@@ -9,6 +9,7 @@
 // on this machine and one on the thread's. Each step waits for what it
 // changed (acted.mts, until.mts).
 //   npx tsx tests/context-menu-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -49,6 +50,7 @@ process.env['T3TUI_REVEAL'] = reveals.script;
 process.env['T3TUI_DOWNLOADS'] = downloads;
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 delete process.env['SSH_TTY'];
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
@@ -82,6 +84,7 @@ const thread = (machineId: string, machineName: string): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -108,7 +111,7 @@ const fakeBackend = (local: boolean): Backend => {
 		machinesListed: true,
 		projects: [{id: 'p', machineId, machineName: local ? 'Mac' : 'omarchy', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: Date.now(), scratch: false}],
 		threads: [thread(machineId, local ? 'Mac' : 'omarchy')],
-		details: {T: {messages, requests: [], problem: null, queued: [], context: null}},
+		details: {T: {messages, requests: [], problem: null, queued: [], context: null, desk: EMPTY}},
 		aside: null,
 		usage: [],
 		models: {},

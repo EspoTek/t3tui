@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalSt
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type Project, type Thread} from './model.ts';
+import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type PendingRequest, type Project, type Question, type Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -12,8 +12,8 @@ import {Header, LoadingLine, Transcript, WorkingLine} from './Transcript.tsx';
 import {ASIDE_INSET, AsideBox, asideRows} from './Aside.tsx';
 import {ComposerView, useComposer} from './Composer.tsx';
 import {STATUS_HEIGHT, StatusLine} from './StatusLine.tsx';
-import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type SlashItem} from './prompts.tsx';
-import {TerminalPane, startCommandTerminal, wheelTerminal} from './Terminal.tsx';
+import {ApprovalPrompt, FeedbackPrompt, GuestPrompt, LinkPrompt, PlanPrompt, QuestionPrompt, SecretPrompt, SlashMenu, slashMatches, type Draft as AnswerDraft, type SlashItem} from './prompts.tsx';
+import {TerminalPane, startCommandTerminal, typeInShell, wheelTerminal} from './Terminal.tsx';
 import {WHEEL_LINES, onButton, onMenu, onPointer, onWheel, type Button, type Pointer, type Wheel} from './mouse.ts';
 import {columnsOf, rangeOf, textOf, type Cell, type PaneHandle, type Unit} from './selection.ts';
 import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboardText} from './clipboard.ts';
@@ -36,6 +36,12 @@ import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} fro
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
+import {ListStrip, NewsColumn, ResultsColumn, SideBar, VerticalRule, restOf, stripWidth, type PaneMouse} from './Desk.tsx';
+import {REPLY, deskAction, type DeskAction} from './deskRows.ts';
+import {hideNews, markSeen, newsHidden, pinsOf, seenUpTo, togglePin} from './deskStore.ts';
+import {seenOnScreen} from './activity.ts';
+import {COUNTED, EMPTY, isErrand, type Desk, type Result} from '../desk/desk.ts';
+import {plain, tableText} from '../desk/words.ts';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
 import {canClassify, defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
@@ -61,7 +67,9 @@ const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move'];
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'news' | 'lists' | 'side' | 'results' | 'reading';
+// The panes that scroll by themselves, whichever the wheel is over.
+const SCROLLED: PaneName[] = ['news', 'results', 'reading'];
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -81,6 +89,21 @@ const NOWHERE = 'nowhere';
 // Why a new thread doesn't start where the settings say (see defaults.ts).
 const missedText = (m: Missed) => (m.kind === 'gone' ? copy.newThread.missed.gone(m.machine) : copy.newThread.missed.unlinked);
 const NEW_MAX_WIDTH = 100;
+
+// How a thread is laid out (see Desk.tsx): the news in a column of its own
+// beside its results or the conversation, or, where there isn't the width for
+// both, in a band over them.
+const TWO_COLUMNS_MIN = 86;
+const newsWidth = (mainW: number) => Math.max(36, Math.min(64, Math.round((mainW - 1) * 0.42)));
+// The most of the height that band takes.
+const BAND = 0.4;
+// This many of the newest results start open; the ones before them, folded.
+const RESULTS_OPEN = 3;
+// A question the agent put on your desk and worked on past.
+type DeskQuestion = Question & {ask: NonNullable<Question['ask']>};
+const isAsk = (r: PendingRequest): r is DeskQuestion => r.kind === 'question' && r.ask !== undefined;
+const keyOfRequest = (r: PendingRequest) =>
+	`${r.kind}:${r.threadId}:${r.kind === 'approval' || r.kind === 'question' ? r.requestId : r.kind === 'guest' ? r.messageId : r.kind === 'plan' ? r.planId : r.itemId}`;
 
 const neverChanges = () => () => {};
 
@@ -111,7 +134,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The all-done page's thread: the open one, which left Needs attention (see AllDone.tsx).
 	const [doneFor, setDoneFor] = useState<string | null>(null);
 	// The open thread's section as last seen, to catch it leaving Needs attention.
-	const lastSection = useRef<{id: string; section: Section} | null>(null);
+	const lastSection = useRef<{id: string; section: Section; working: boolean} | null>(null);
+	// When you last answered a question from a thread's desk here. The thread
+	// leaves Needs attention with the answer, if that was all it needed.
+	const answeredAskAt = useRef(0);
+	const JUST_NOW_MS = 2000;
 	// The open thread, when it left Needs attention while a settle held the
 	// screen: it gets the page once the settle is over.
 	const leftWhileSettling = useRef<string | null>(null);
@@ -217,7 +244,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), news: useRef(null), lists: useRef(null), side: useRef(null), results: useRef(null), reading: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -236,6 +263,40 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// Plans you chose to keep working on, by plan id: the agent's next plan is
 	// asked about again.
 	const [keptPlanning, setKeptPlanning] = useState<Set<string>>(() => new Set());
+	// ---- the desk (src/desk) ----
+	// The message or question you are on in the news, by its id there; null
+	// for none, when the conversation is at its live end.
+	const [onNews, setOnNews] = useState<string | null>(null);
+	// The messages you had seen already are all listed, not only those that fit.
+	const [earlier, setEarlier] = useState(false);
+	const [allNeeds, setAllNeeds] = useState(false);
+	// A place in the conversation you asked to see that isn't a message's.
+	const [lookAt, setLookAt] = useState<string | null>(null);
+	// Questions on your desk you put away (Esc), or that came while you were
+	// typing, by keyOfRequest: they stay in the list, and the input stays. The
+	// one you went to is asked first.
+	const [putAway, setPutAway] = useState<Set<string>>(() => new Set());
+	const [askFirst, setAskFirst] = useState<string | null>(null);
+	// The question that has the input's place now, which typing doesn't take away.
+	const askUp = useRef<string | null>(null);
+	const asksSeen = useRef(new Set<string>());
+	// Answers you had begun to give, by what they are to.
+	const askDrafts = useRef<Record<string, AnswerDraft>>({});
+	// What each thread shows beside its news, once you have opened it: its
+	// results if its agent had filed any by then, and otherwise the conversation,
+	// until you say. (A thread with only tables from replies opens on the end of
+	// its last reply, which may ask you something.)
+	const [sides, setSides] = useState<ReadonlyMap<string, 'results' | 'conversation'>>(() => new Map());
+	// Results you folded or opened yourself, by thread and result.
+	const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+	const [newsOff, setNewsOff] = useState(newsHidden);
+	// The pins and what you have seen are in a file (deskStore.ts): drawn again
+	// when they change.
+	const [, setKept] = useState(0);
+	const newsOrder = useRef<string[]>([]);
+	// The thread on screen and since when, for what you have seen of it.
+	const visit = useRef<{id: string; at: number} | null>(null);
+	const newestShown = useRef(0);
 	// The key (Ctrl-C or Ctrl-D) that will quit if it is pressed again in time.
 	const [exitKey, setExitKey] = useState<string | null>(null);
 	const lastExit = useRef(0);
@@ -249,6 +310,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const timers = useRef<NodeJS.Timeout[]>([]);
 	const seenAttention = useRef<Set<string> | null>(null);
 	const seenMachines = useRef(new Set<string>());
+	const readBefore = useRef(new Set<string>());
 	// A thread we just created, until it shows up in T3's list. Nothing may
 	// switch away from it meanwhile (or later keys would act on another thread).
 	const awaiting = useRef<string | null>(null);
@@ -606,7 +668,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A selection is of what was on screen when it was made. It goes when that
 	// changes under it: another thread or screen, a different width or folding
 	// (which lay the conversation out again), or an edit to the input.
-	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open, term.client]);
+	useEffect(() => setSelection(null), [place, dialog, W, sidebarOpen, expanded, term.open, term.client, sides, newsOff]);
 	// So does a menu, which is about something on screen, and it goes with any
 	// change of window size or anything opening over it.
 	useEffect(() => setMenu(null), [place, dialog, W, H, sidebarOpen, expanded, term.open, term.client, settleFlow]);
@@ -650,12 +712,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		// A machine's threads all arrive at once when it connects; those were
 		// already waiting, so they are where its comparing starts.
 		const known = new Set(seenMachines.current);
+		// A question asked before t3tui had read the thread it is in was waiting
+		// already too: T3's list of threads, which comes first, doesn't tell of it.
+		const read = readBefore.current;
+		readBefore.current = new Set(Object.keys(snap.details));
 		for (const t of snap.threads) seenMachines.current.add(t.machineId);
 		if (!before || snap.connection.state !== 'ready') return;
 		// On the all-done page the open thread isn't on screen, so it rings too.
 		const watched = dialog === 'done' ? null : current?.id;
 		for (const t of snap.threads) {
-			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId)) continue;
+			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId) || (t.asking > 0 && t.status === 'working' && !read.has(t.id))) continue;
 			const reason = copy.reasons[t.reason ?? 'finished'];
 			if (process.env['TERM_PROGRAM'] !== 'Apple_Terminal') process.stdout.write(`\u001b]9;${copy.notify.title(t.projectName)}: ${copy.notify.body(t.title, reason)}\u0007`);
 			process.stdout.write('\u0007');
@@ -677,8 +743,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const blocked = !!draft || !!dialog || term.focused;
 	useEffect(() => {
 		const before = lastSection.current;
-		lastSection.current = current && section ? {id: current.id, section} : null;
+		const answered = Date.now() - answeredAskAt.current < JUST_NOW_MS;
+		lastSection.current = current && section ? {id: current.id, section, working: current.status === 'working'} : null;
 		if (!current || before?.id !== current.id || before.section !== 'attention' || section === 'attention') return;
+		// At work all along, it needed you only for a question. When you have
+		// answered it, off you go; when its agent took it back, nothing you did ends
+		// your being here, so the page doesn't come up over what you are doing.
+		if (section === 'working' && before.working && !answered) return;
 		if (settleFlow) leftWhileSettling.current = current.id;
 		else if (!blocked) {
 			setDoneFor(current.id);
@@ -713,6 +784,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setScroll(null);
 		setSideScroll(null);
 		setPutOff(new Set());
+		setPutAway(new Set());
+		setAskFirst(null);
 	};
 	// The list from the top: the New Thread drafts, then the threads. It stops
 	// at both ends: up from the first row and down from the last stay where
@@ -848,9 +921,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			!t.open || t.client !== client ? {open: true, focused: true, command: null, client} : t.focused ? {open: false, focused: false, command: null, client: false} : {...t, focused: true},
 		);
 	};
+	// Tool output is in the conversation, so with the results there it is shown first.
 	const toggleExpanded = () => {
-		setExpanded(e => !e);
-		showToast(expanded ? copy.toasts.folded : copy.toasts.expanded);
+		const away = !!view && side === 'results';
+		if (away) showSide('conversation');
+		const next = away || !expanded;
+		setExpanded(next);
+		showToast(next ? copy.toasts.expanded : copy.toasts.folded);
 	};
 	// Claude Code's own /feedback, run on a copy of the thread's Claude session
 	// (--fork-session leaves the original alone) in the terminal on the
@@ -979,11 +1056,33 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// the place of the input. An approval or a question whose agent session
 	// has gone can't be answered by anyone, so it is only mentioned. The side
 	// chat's own requests come after the thread's.
-	const requests = [...(detail?.requests ?? []), ...(asideNow?.requests ?? [])].filter(r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)));
-	const answerable = requests.filter(r => (r.kind !== 'approval' && r.kind !== 'question') || r.live);
+	const requests = [...(detail?.requests ?? []), ...(asideNow?.requests ?? [])].filter(
+		r => (r.kind !== 'guest' || !putOff.has(r.messageId)) && (r.kind !== 'plan' || !keptPlanning.has(r.planId)) && (!isAsk(r) || current?.status !== 'settled'),
+	);
+	const mustAnswer = requests.filter(r => !isAsk(r) && ((r.kind !== 'approval' && r.kind !== 'question') || r.live));
+	// What the agent needs from you holds nobody up, so it never takes the input from
+	// under something you are typing: it takes its place only while that is empty as
+	// it comes, or when you go to it. Until then it is in the list, and something to
+	// do away from here stays there.
+	const asks = requests.filter(isAsk);
+	const pops = asks.filter(r => r.ask.some(n => !isErrand(n) && !putAway.has(n.key)));
+	const askNow = asks.find(r => r.ask.some(n => n.key === askFirst)) ?? pops.find(r => keyOfRequest(r) === askUp.current) ?? (composer.text.trim() === '' ? pops[0] : undefined);
+	const answerable = [...mustAnswer, ...(askNow ? [askNow] : [])];
 	const request = current ? (answerable[0] ?? null) : null;
 	// What tells one request from another: its kind, its thread and its own id.
-	const requestKey = request && `${request.kind}:${request.threadId}:${request.kind === 'approval' || request.kind === 'question' ? request.requestId : request.kind === 'guest' ? request.messageId : request.kind === 'plan' ? request.planId : request.itemId}`;
+	const requestKey = request && keyOfRequest(request);
+	useEffect(() => {
+		askUp.current = request && isAsk(request) ? requestKey : null;
+	}, [requestKey]);
+	// One that comes while there is text in the input stays in the list until you
+	// go to it, even once you have sent that text: your next words aren't for it.
+	const askKeys = asks.flatMap(r => r.ask.map(n => n.key));
+	useEffect(() => {
+		const unseen = askKeys.filter(k => !asksSeen.current.has(k));
+		for (const k of unseen) asksSeen.current.add(k);
+		if (unseen.length && composer.text.trim() !== '') setPutAway(s => new Set([...s, ...unseen]));
+	}, [askKeys.join('\n')]);
+	const asksWaiting = current && !(request && isAsk(request)) ? asks.flatMap(r => r.ask.filter(n => !isErrand(n))).length : 0;
 	// A selection in a prompt goes when another request takes its place.
 	useEffect(() => setSelection(s => (s?.pane === 'prompt' ? null : s)), [requestKey]);
 	const stale = requests.find(r => (r.kind === 'approval' || r.kind === 'question') && !r.live) ?? null;
@@ -997,6 +1096,157 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		() => (detail ? (detail.queued.length ? [...detail.messages, ...detail.queued.map((q): Msg => ({kind: 'queued', id: `queued-${q.id}`, text: q.text}))] : detail.messages) : (starting?.messages ?? null)),
 		[detail?.messages, detail?.queued, starting],
 	);
+	// ---------------------------------------------------------------- the desk
+	const desk = detail?.desk ?? EMPTY;
+	const shelved = current?.status === 'settled';
+	const stands = mustAnswer.length > 0;
+	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], needsAre: 'off'} : stands && !desk.needs.length ? {...desk, needsAre: 'off'} : desk), [desk, shelved, stands]);
+	const thereYet = !!view && !!detail;
+	// A settled thread needs nothing of you, and one with no news either has
+	// nothing to put beside its conversation.
+	const noNews = newsOff || (shelved && !desk.news.length && !desk.untested.length);
+	// The right side is for what the agent has to show: its results, or without
+	// any its own words for what you are on. The conversation is there when you ask
+	// for it, and while there is nothing else.
+	const side: 'results' | 'conversation' = dialog === 'find' || noNews ? 'conversation' : ((current && sides.get(current.id)) ?? (desk.results.length || desk.reply ? 'results' : 'conversation'));
+	const showSide = (to: 'results' | 'conversation') => current && setSides(s => new Map(s).set(current.id, to));
+	// News up to here had been seen when you came to the thread, and stays so
+	// marked until you leave it, so nothing turns grey under your eyes.
+	const seenAt = useMemo(() => (current ? seenUpTo(current.id, current.lastWroteAt) : 0), [current?.id]);
+	// Leaving a thread, however you do, counts its news as seen, if you were
+	// there for more than a moment.
+	if (visit.current && visit.current.id === current?.id) newestShown.current = desk.news.reduce((at, n) => Math.max(at, n.at), 0);
+	const leaveVisit = () => {
+		const v = visit.current;
+		const until = v && seenOnScreen(v.at, Date.now());
+		// No further than the newest news that was there: what the agent said while
+		// its machine was out of reach comes later with an earlier time.
+		if (v && until !== null) markSeen(v.id, Math.min(until!, newestShown.current));
+	};
+	useEffect(() => {
+		setOnNews(null);
+		setLookAt(null);
+		setEarlier(false);
+		setAllNeeds(false);
+		visit.current = current && thereYet && !draft && dialog !== 'done' && dialog !== 'search' ? {id: current.id, at: Date.now()} : null;
+		return leaveVisit;
+	}, [current?.id, thereYet, !!draft, dialog === 'done' || dialog === 'search']);
+	const newsOf = (t: Thread) => {
+		const d = snap.details[t.id]?.desk;
+		if (!d) return {news: 0, finish: null};
+		const from = seenUpTo(t.id, t.lastWroteAt);
+		return {news: t.id === visit.current?.id || t.status === 'settled' ? 0 : d.news.filter(n => n.at > from && COUNTED.has(n.kind)).length, finish: d.eta?.finish ?? null};
+	};
+	const newsOn = shownDesk.news.find(n => n.id === onNews) ?? null;
+	const needOn = shownDesk.needs.find(n => n.key === onNews) ?? null;
+	const resultOn = newsOn && (desk.results.find(r => r.id === newsOn.id) ?? desk.results.find(r => r.place === newsOn.place) ?? null);
+	// What the agent wrote just before it told you something: the nearest text
+	// above it in the same turn.
+	const wroteBefore = (place: string): string | null => {
+		const all = detail?.messages ?? [];
+		for (let i = all.findIndex(m => m.id === place) - 1; i >= 0; i--) {
+			const m = all[i]!;
+			if (m.kind === 'assistant') return m.text;
+			if (m.kind === 'user' || m.kind === 'turn') return null;
+		}
+		return null;
+	};
+	const messageAt = (place: string): string | null => {
+		const m = detail?.messages.find(x => x.id === place);
+		return m?.kind === 'assistant' ? m.text : null;
+	};
+	// The reply that ended the turn something was said in, which goes into it most:
+	// an agent says what it needs just before it writes that.
+	const replyAfter = (place: string): string | null => {
+		const all = detail?.messages ?? [];
+		let last: string | null = null;
+		for (const m of all.slice(all.findIndex(x => x.id === place) + 1)) {
+			if (m.kind === 'user' || m.kind === 'turn') break;
+			if (m.kind === 'assistant') last = m.text;
+		}
+		return last;
+	};
+	const reading = useMemo(() => {
+		if (newsOn) return restOf(newsOn, wroteBefore);
+		// With no results to show, its latest reply is what there is.
+		const place = needOn ? null : desk.results.length && onNews !== REPLY ? null : desk.reply;
+		const text = needOn ? (replyAfter(needOn.place) ?? wroteBefore(needOn.place)) : place && messageAt(place);
+		return text ? {id: needOn?.key ?? place!, title: copy.desk.reply, markdown: text, link: null} : null;
+	}, [newsOn, needOn, onNews, desk.reply, desk.results.length, detail?.messages]);
+	// The keys go back to the input, or the prompt in its place, from the
+	// terminal or the thread list.
+	const takeKeys = () => {
+		setTerm(x => ({...x, focused: false}));
+		setSidebarFocused(false);
+	};
+	const goToAsk = (key: string) => {
+		if (!asks.some(r => r.ask.some(n => n.key === key))) return showToast(copy.desk.unanswerable);
+		setOnNews(key);
+		setLookAt(null);
+		setAskFirst(key);
+		takeKeys();
+	};
+	const goTo = (id: string | null) => {
+		if (id !== null && shownDesk.needs.some(n => n.key === id)) return goToAsk(id);
+		// Away from what needs you, its prompt goes too, unless it was up by itself.
+		setAskFirst(null);
+		setOnNews(id);
+		setLookAt(null);
+		if (id === null) setScroll(null);
+	};
+	// ⌥↓ and ⌥↑: down the column from its top, what needs you first and then the
+	// news, and back up. Up from the first one goes back to where the thread is.
+	const stepNews = (by: 1 | -1) => {
+		const order = newsOrder.current;
+		const at = onNews === null ? -1 : order.indexOf(onNews);
+		if (at + by < 0) return onNews === null ? undefined : goTo(null);
+		if (at + by < order.length) return goTo(order[at + by]!);
+		if (!earlier) setEarlier(true);
+	};
+	const foldKey = (r: Pick<Result, 'id'>) => `${current?.id} ${r.id}`;
+	const pins = current ? pinsOf(current.id) : [];
+	const isFolded = (r: Result, nth: number) => folds.get(foldKey(r)) ?? (nth >= RESULTS_OPEN && !pins.includes(r.id));
+	// A new function only when what it says may have changed, for the rows made with it.
+	const folded = useMemo(() => isFolded, [folds, current?.id, pins.join(' ')]);
+	const setFold = (rs: Result[], to: boolean) => setFolds(f => new Map([...f, ...rs.map(r => [foldKey(r), to] as const)]));
+	const allFolded = desk.results.length > 0 && desk.results.every(folded);
+	const toggleNews = () => {
+		hideNews(!newsOff);
+		setNewsOff(!newsOff);
+		showToast(newsOff ? copy.desk.shown : copy.desk.hidden);
+	};
+	const pin = (id: string) => {
+		if (!current) return;
+		togglePin(current.id, id);
+		setKept(n => n + 1);
+	};
+	// What a click in the news, the results or the line over them does.
+	const onDesk = ({do: what, on}: DeskAction) => {
+		switch (what) {
+			case 'read':
+				return goTo(onNews === on ? null : on);
+			case 'answer':
+				return goToAsk(on);
+			case 'moreNeeds':
+				return setAllNeeds(true);
+			case 'earlier':
+				return setEarlier(e => !e);
+			case 'fold': {
+				const i = desk.results.findIndex(r => r.id === on);
+				return i === -1 ? undefined : setFold([desk.results[i]!], !folded(desk.results[i]!, i));
+			}
+			case 'pin':
+				return pin(on);
+			case 'foldAll':
+				return setFold(desk.results, !allFolded);
+			case 'conversation':
+			case 'results':
+				return showSide(what);
+			case 'output':
+				return toggleExpanded();
+		}
+	};
+
 	// ↑ recalls what you sent before in this thread, newest first: its messages
 	// as T3 has them, and what was sent in it from t3tui (see history.ts), which
 	// adds t3tui's own commands and messages T3 no longer has. A draft has only
@@ -1055,6 +1305,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				modeWaits: false,
 				status: 'attention',
 				reason: 'new',
+				asking: 0,
+				needs: 0,
+				clear: false,
 				shelved: false,
 				updatedAt: 0,
 				lastWroteAt: null,
@@ -1415,6 +1668,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					else if (current && !draft) {
 						findLine.setValue('');
 						setFindAt(null);
+						// The text to find is in the conversation, where it leaves you.
+						showSide('conversation');
 						setDialog('find');
 					}
 					return true;
@@ -1477,13 +1732,36 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				case 'o':
 					toggleExpanded();
 					return true;
+				// What is beside the news: the results, or the conversation. With
+				// Shift, the news itself, which gives the conversation the whole width.
+				case 'j':
+					if (!view) return true;
+					if (key.shift) toggleNews();
+					else if (newsOff) toggleNews();
+					else showSide(side === 'results' ? 'conversation' : 'results');
+					return true;
 			}
 		}
 		if (key.shift && key.tab) return cycleMode(), true;
+		if (key.meta && !key.shift && (key.upArrow || key.downArrow)) {
+			if (!view || dialog) return false;
+			if (!newsOff) return stepNews(key.upArrow ? -1 : 1), true;
+			// With the news hidden there is still a question to go to.
+			const first = shownDesk.needs[0];
+			return key.downArrow && first ? (goToAsk(first.key), true) : false;
+		}
 		if (key.shift && key.upArrow) return moveThread(-1), true;
 		if (key.shift && key.downArrow) return moveThread(1), true;
-		if (key.pageUp) return scrollBy(-Math.max(3, H - 12)), true;
-		if (key.pageDown) return scrollBy(Math.max(3, H - 12)), true;
+		if (key.pageUp || key.pageDown) {
+			const by = key.pageUp ? -1 : 1;
+			// The rest of a message, when there is more of it than shows, or else the
+			// results: a page is what that pane holds, less a row or two to carry on from.
+			const more = (p: PaneHandle | null) => p !== null && p.line(p.rect().height) !== undefined;
+			const beside = more(panes.reading.current) ? panes.reading.current : panes.results.current;
+			if (beside) beside.scroll!(by * Math.max(1, beside.rect().height - 2));
+			else scrollBy(by * Math.max(3, H - 12));
+			return true;
+		}
 		return false;
 	};
 
@@ -1671,9 +1949,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			if (w.y > colH) wheelTerminal(current.id, termKind, w.delta, w.x - (W - mainW), w.y - colH - 1);
 			return;
 		}
+		for (const name of SCROLLED) {
+			const r = panes[name].current?.rect();
+			if (r && w.x >= r.x && w.x < r.x + r.width && w.y >= r.y && w.y < r.y + r.height) return panes[name].current!.scroll!(w.delta * WHEEL_LINES);
+		}
 		const box = panes.aside.current?.rect();
 		if (box && w.x >= box.x && w.x < box.x + box.width && w.y >= box.y && w.y < box.y + box.height) return scrollAside(w.delta * WHEEL_LINES);
-		if (current && !draft && !wholePane) scrollBy(w.delta * WHEEL_LINES);
+		// Not from under the results, which are there instead of it.
+		if (current && !draft && !wholePane && side === 'conversation') scrollBy(w.delta * WHEEL_LINES);
 	};
 	// A click on a link in the conversation or in a prompt opens it. T3 has its agents link
 	// files by their path on the thread's machine: one on this machine opens as
@@ -1683,6 +1966,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// open with no thread: `t` is null then. Files and assets are fetched
 	// through the thread whose conversation or prompt links them.
 	const openLink = (t: Thread | null, raw: string) => {
+		const own = deskAction(raw);
+		if (own) return onDesk(own);
 		const target = linkTarget(raw);
 		if (!target) return;
 		const thread = () => {
@@ -1737,6 +2022,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						? {text: asideNow.problem, color: c.err}
 						: stale && !prompting
 							? {text: stale.kind === 'approval' ? copy.approval.ended : copy.question.ended, color: c.warn}
+							: asksWaiting && !prompting
+								? {text: copy.desk.waitingBelow(asksWaiting), color: c.attention}
 							: {text: '', color: c.muted};
 	const effort = draft ? draft.effort : (view?.effort ?? null);
 	// Scrolled back, the right of this line says how much is below instead. The
@@ -1748,7 +2035,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A mode that waits for the agent to finish says so, in place of how to cycle.
 	const waits = view?.modeWaits ? ` ${copy.modeWaits}` : '';
 	// With the side chat's box open, Esc closes that first, as the box says.
-	const modeHint = working && current && !asideShown && !allDone ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
+	const modeHint = working && current && !asideShown && !allDone && !(request?.kind === 'question' && request.dismissible) ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.
@@ -1767,7 +2054,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'news', 'lists', 'side', 'reading', 'results', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -1910,7 +2197,40 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		return type;
 	};
 	// What a link in thread `t`'s conversation or prompt offers, or in a dialog, where `t` is null.
+	const deskSections = ({do: what, on}: DeskAction): MenuSection[] => {
+		const show = (place: string): MenuItem => ({
+			label: copy.desk.showThere,
+			run: () => {
+				setOnNews(desk.news.find(n => n.place === place)?.id ?? null);
+				setLookAt(place);
+				showSide('conversation');
+			},
+		});
+		const need = what === 'answer' && shownDesk.needs.find(n => n.key === on);
+		if (need) {
+			const place = need.place;
+			return [{title: need.text, items: [show(place), {label: copy.desk.copyText, run: () => copyText([need.text, need.why].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
+		}
+		const news = what === 'read' && desk.news.find(n => n.id === on);
+		if (news) return [{title: news.text, items: [show(news.place), {label: copy.desk.copyText, run: () => copyText([news.text, news.detail].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
+		const i = what === 'fold' || what === 'pin' ? desk.results.findIndex(r => r.id === on) : -1;
+		if (i === -1) return [];
+		const r = desk.results[i]!;
+		return [
+			{
+				title: r.title ?? r.columns.map(plain).join(' '),
+				items: [
+					{label: folded(r, i) ? copy.desk.open : copy.desk.fold, run: () => setFold([r], !folded(r, i))},
+					{label: pins.includes(r.id) ? copy.desk.unpin : copy.desk.pinTop, run: () => pin(r.id)},
+					{label: copy.desk.copyTable, run: () => copyText(tableText(r.columns, r.rows), copy.menu.selection)},
+					show(r.place),
+				],
+			},
+		];
+	};
 	const linkSections = (t: Thread | null, raw: string): MenuSection[] => {
+		const own = deskAction(raw);
+		if (own) return deskSections(own);
 		const target = linkTarget(raw);
 		if (!target) return [];
 		const open = {label: copy.menu.open, run: () => openLink(t, raw)};
@@ -2005,6 +2325,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const selectionGone = (pane: PaneName) => setSelection(s => (s?.pane === pane && textIn(s) !== s.text ? null : s));
 	useEffect(() => selectionGone('conversation'), [messages]);
 
+	// The lists sit beside a question from the desk while it is up.
+	const stripW = view && !noNews && !dialog && request?.kind === 'question' && request.ask ? stripWidth(shownDesk, mainW) : 0;
 	let body;
 	if (pseudo) {
 		body = (
@@ -2013,10 +2335,49 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			</Box>
 		);
 	} else if (view) {
-		body = (
-			<Transcript thread={view} messages={messages} width={mainW} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} loading={loadingText} find={dialog === 'find' ? {query: findLine.value, at: findAt} : null} onFound={foundIn}>
-				{working ? <WorkingLine seed={view.runId ?? view.id} startedAt={view.startedAt ?? view.updatedAt} /> : null}
+		const mouse = (name: PaneName): PaneMouse => ({pane: panes[name], selected: selectedIn(name), onChanged: () => selectionGone(name)});
+		const running = working ? {seed: view.runId ?? view.id, startedAt: view.startedAt ?? view.updatedAt} : null;
+		const beside = !noNews && mainW >= TWO_COLUMNS_MIN;
+		const newsW = beside ? newsWidth(mainW) : mainW;
+		const sideW = noNews ? mainW : beside ? mainW - newsW - 1 : mainW;
+		const jumpTo = newsOn?.place ?? needOn?.place ?? (onNews === REPLY ? desk.reply : lookAt);
+		const conversation = (width: number) => (
+			<Transcript thread={view} messages={messages} width={width} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} scrollTo={setScroll} loading={loadingText} find={dialog === 'find' ? {query: findLine.value, at: findAt} : null} onFound={foundIn} jump={jumpTo}>
+				{running && noNews ? <WorkingLine seed={running.seed} startedAt={running.startedAt} /> : null}
 			</Transcript>
+		);
+		const news = <NewsColumn desk={shownDesk} threadId={view.id} width={newsW} on={onNews} seenAt={seenAt} earlier={earlier} allNeeds={allNeeds} working={running} compact={!beside} withLists={!stripW} mouse={mouse('news')} listsMouse={mouse('lists')} onLayout={order => {
+			newsOrder.current = order;
+		}} />;
+		const right = (
+			<>
+				<SideBar width={sideW} view={side} about={jumpTo !== null ? copy.desk.thereSaid : copy.desk.live} results={desk.results.length} folded={allFolded} expanded={expanded} mouse={mouse('side')} />
+				{side === 'results' ? (
+					<ResultsColumn results={desk.results} threadId={view.id} width={sideW} pins={pins} folded={folded} about={resultOn?.id ?? null} seenAt={seenAt} reading={reading} mouse={mouse('results')} readingMouse={mouse('reading')} />
+				) : (
+					<Box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1}>
+						{conversation(sideW - 2)}
+					</Box>
+				)}
+			</>
+		);
+		body = noNews ? (
+			conversation(mainW)
+		) : beside ? (
+			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="row" overflow="hidden">
+				<Box width={newsW} flexShrink={0} flexDirection="column">
+					{news}
+				</Box>
+				<VerticalRule>{right}</VerticalRule>
+			</Box>
+		) : (
+			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
+				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + shownDesk.needs.length * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
+					{news}
+				</Box>
+				<Text color={c.subtle}>{'─'.repeat(mainW)}</Text>
+				{right}
+			</Box>
 		);
 	} else {
 		body = (
@@ -2284,7 +2645,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const more = answerable.length - 1;
 		const key = requestKey!;
 		prompted = true;
-		const common = {more, width: mainW, active: promptActive, onOther: globalChord, mouse: {pane: panes.prompt, selected: selectedIn('prompt'), onChanged: () => selectionGone('prompt')}};
+		const common = {more, width: mainW - (request.kind === 'question' && request.ask ? stripW : 0), active: promptActive, onOther: globalChord, mouse: {pane: panes.prompt, selected: selectedIn('prompt'), onChanged: () => selectionGone('prompt')}};
 		if (request.kind === 'approval')
 			overlay = (
 				<ApprovalPrompt
@@ -2301,7 +2662,69 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					onRedirect={text => act(backend.answerApproval(request, 'decline', null).then(() => sendTo(current.id, text)))}
 				/>
 			);
-		else if (request.kind === 'question')
+		else if (request.kind === 'question' && request.ask) {
+			const {ask} = request;
+			// A command for you to run is shown as it is, with the machine it is for.
+			// One for the thread's own can go into the terminal there, where it waits
+			// for your Enter; any control character in it could press that itself.
+			const items = request.items.map((item, i) => {
+				const {command} = ask[i]!;
+				if (command === null) return item;
+				const here = command.on === null || command.on.toLowerCase() === current.machineName.toLowerCase();
+				const inTerminal = {
+					label: copy.desk.inTerminal,
+					description: copy.desk.inTerminalHint(current.machineName),
+					value: copy.desk.inTerminal,
+					preview: null,
+					run: () => {
+						typeInShell(current.id, command.text);
+						setTerm({open: true, focused: true, command: null, client: false});
+					},
+				};
+				return {...item, question: `${item.question}\n\n${copy.desk.runThere(command.on ?? current.machineName)}\n${command.text}`, options: [...(here && !/\p{Cc}/u.test(command.text) ? [inTerminal] : []), ...item.options]};
+			});
+			// Done with it, one way or the other: back to where the thread is. What you
+			// left stays in the list, and doesn't come back up by itself.
+			const leave = () => {
+				setPutAway(s => new Set([...s, ...askKeys]));
+				if (ask.some(n => n.key === onNews)) goTo(null);
+				else setAskFirst(null);
+			};
+			const drafts = askDrafts.current;
+			const first = ask.findIndex(n => n.key === askFirst);
+			const prompt = (
+				<QuestionPrompt
+					// Made anew when the list changes, with what you had begun in it.
+					key={ask.map(n => n.key).join(' ')}
+					{...common}
+					request={{...request, items}}
+					start={first === -1 ? Math.max(0, ask.findIndex(n => !putAway.has(n.key))) : first}
+					onTab={n => goToAsk(ask[n]!.key)}
+					drafts={drafts}
+					onDrafts={now => Object.assign(drafts, now)}
+					wait={first === -1}
+					onSubmit={answers => {
+						leave();
+						answeredAskAt.current = Date.now();
+						act(backend.answerQuestion(request, answers));
+					}}
+					onCancel={() => {
+						// All of them, so that one Esc gives you the input back, and the
+						// next one is for the agent.
+						leave();
+						showToast(copy.desk.putAway);
+					}}
+				/>
+			);
+			overlay = stripW ? (
+				<Box width={mainW} flexShrink={0}>
+					<Box width={mainW - stripW} flexShrink={0} flexDirection="column">
+						{prompt}
+					</Box>
+					<ListStrip desk={shownDesk} threadId={current.id} width={stripW} mouse={{pane: panes.lists, selected: selectedIn('lists'), onChanged: () => selectionGone('lists')}} />
+				</Box>
+			) : prompt;
+		} else if (request.kind === 'question')
 			overlay = (
 				<QuestionPrompt
 					key={key}
@@ -2549,6 +2972,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 							sideLayout.current = l;
 						}}
 						rowIds={sideRows}
+						forYou={newsOf}
 					/>
 					<Box width={1} height={H} flexShrink={0} flexDirection="column">
 						{Array.from({length: H}, (_, i) => (

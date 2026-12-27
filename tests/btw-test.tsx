@@ -5,6 +5,7 @@
 // that is still answering. Each step waits for what it changed (acted.mts,
 // until.mts), never a sleep.
 //   npx tsx tests/btw-test.tsx
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync} from 'node:fs';
 import {join} from 'node:path';
@@ -18,6 +19,7 @@ import {until} from './until.mts';
 const dir = mkdtempSync('/tmp/t3tui-btw-');
 process.env['T3TUI_SETTINGS'] = join(dir, 'settings.json');
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 const {Workspace} = await import('../src/ui/Workspace.tsx');
 const {BackendContext} = await import('../src/ui/backend.tsx');
 const {DOUBLE_PRESS_MS, KeyBusContext, createBus} = await import('../src/ui/keys.tsx');
@@ -48,6 +50,7 @@ const THREAD: Thread = {
 	runId: 'run-1',
 	status: 'working',
 	reason: null,
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -65,7 +68,7 @@ let snap: Snapshot = {
 	machinesListed: true,
 	projects: [{id: 'p', machineId: 'm', machineName: 'Mac', name: 'proj', path: '~/w', root: '/w', repo: null, lastUsedAt: 1, scratch: false}],
 	threads: [THREAD],
-	details: {T: {messages: [{kind: 'assistant', id: 'a', text: 'Reading the updater now.'}], requests: [], problem: null, queued: [], context: null}},
+	details: {T: {messages: [{kind: 'assistant', id: 'a', text: 'Reading the updater now.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}},
 	aside: null,
 	usage: [],
 	models: {m: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},

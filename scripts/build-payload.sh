@@ -1,7 +1,7 @@
 #!/bin/bash
 # Builds what every release of t3tui carries into the folder given: a pinned
 # Node, t3tui bundled into one file with the commit and build number it was
-# built from, the launcher that runs the two (bin/t3tui), the marker that
+# built from, the tools agents are given in another (agent-tools.mjs), the launcher that runs the two (bin/t3tui), the marker that
 # names the release (t3tui-release.txt), the helper that swaps an update in
 # (t3tui-exchange, compiled here) and scripts/ptybridge.py. With it, nothing
 # needs installing to run or update t3tui beyond t3 and claude.
@@ -78,6 +78,12 @@ echo "build-payload: bundling t3tui"
 	--define:__T3TUI_COMMIT__="\"$COMMIT\"" --define:__T3TUI_BUILD__="$BUILD" \
 	--define:process.env.DEV='"false"' --define:process.env.NODE_ENV='"production"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
 	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
+# The tools agents are given, which T3 runs one of beside every agent, so it is
+# kept apart from the rest (src/app/agent-tools.ts).
+"$ROOT/node_modules/.bin/esbuild" "$ROOT/src/app/agent-tools.ts" --bundle --platform=node --format=esm --target=node26 \
+	--outfile="$OUT/agent-tools.mjs" --log-level=warning \
+	--define:process.env.NODE_ENV='"production"' \
+	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
 cp "$ROOT/scripts/ptybridge.py" "$OUT/ptybridge.py"
 cp "$ROOT/scripts/launcher.sh" "$OUT/bin/t3tui"
 chmod +x "$OUT/bin/t3tui" "$OUT/node"
@@ -90,4 +96,11 @@ printf 't3tui %s %s %s\n' "$KIND" "$COMMIT" "$BUILD" > "$OUT/t3tui-release.txt"
 echo "build-payload: checking it runs"
 [ "$("$OUT/bin/t3tui" --version)" = "$COMMIT" ] || { echo "build-payload: $OUT/bin/t3tui --version did not print $COMMIT" >&2; exit 1; }
 [ "$("$OUT/bin/t3tui" --build)" = "$BUILD" ] || { echo "build-payload: $OUT/bin/t3tui --build did not print $BUILD" >&2; exit 1; }
+# The tools are a program of their own, which nothing above starts. Without a
+# thread it stops at once, saying that; anything else means it didn't load.
+said="$(T3CODE_THREAD_ID= "$OUT/bin/t3tui" agent-tools 2>&1 </dev/null || true)"
+case "$said" in
+	*'T3CODE_THREAD_ID is not set'*) ;;
+	*) echo "build-payload: $OUT/bin/t3tui agent-tools did not start: $said" >&2; exit 1 ;;
+esac
 echo "build-payload: done"

@@ -43,7 +43,9 @@ export const modeLook = (mode: string) => {
 };
 
 export type Section = 'attention' | 'working' | 'shelved' | 'settled';
-export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.status);
+// A thread at work whose agent is asking you something needs you, and carries
+// on meanwhile.
+export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.asking && t.status === 'working' ? 'attention' : t.status);
 export const sectionColor: Record<Section, string | undefined> = {
 	attention: c.attention,
 	working: c.working,
@@ -55,7 +57,7 @@ export const glyphFor = (t: Thread): {glyph: string; color?: string} => {
 	const s = sectionOf(t);
 	if (s === 'shelved') return {glyph: g.shelved, color: c.shelved};
 	if (s === 'settled') return {glyph: g.settled, color: c.settled};
-	if (s === 'working') return {glyph: SPINNER.list, color: c.working};
+	if (t.status === 'working') return {glyph: SPINNER.list, color: s === 'attention' ? c.attention : c.working};
 	if (t.reason === 'error') return {glyph: g.cross, color: c.err};
 	return {glyph: g.attention, color: c.attention};
 };

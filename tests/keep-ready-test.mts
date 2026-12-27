@@ -247,7 +247,7 @@ check('and the thread is left alone until it changes', !air.streams.has('kicked'
 air.update('kicked', {updatedAt: at(62)});
 await until(() => air.streams.has('kicked'));
 check('when it is followed again from the copy t3tui has', air.asked.at(-1)?.id === 'kicked' && air.asked.at(-1)?.afterSequence === 150, air.asked.at(-1));
-check('this machine’s own threads are never downloaded', mini.downloads.length === 0, mini.downloads.map(d => d.id));
+check('this machine’s own threads are kept ready too, so that the list can say what each has for you', mini.downloads.map(d => d.id).join() === 'here' || mini.asked.some(a => a.id === 'here'), {downloads: mini.downloads.map(d => d.id), asked: mini.asked});
 
 rmSync(dir, {recursive: true});
 if (failures) console.log(`${failures} failed`);

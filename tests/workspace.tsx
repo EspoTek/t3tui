@@ -2,6 +2,7 @@
 // a fake backend, for the tests of what a key does in which state. Import it
 // before anything from src/ui: the settings and history files are named by the
 // environment as those modules load.
+import {EMPTY} from '../src/desk/desk.ts';
 import {PassThrough} from 'node:stream';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -17,6 +18,7 @@ const dir = mkdtempSync(join(tmpdir(), 't3tui-workspace-'));
 const SETTINGS = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = SETTINGS;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
+process.env['T3TUI_DESK'] = join(dir, 'desk.json');
 export const settings = (s: Record<string, unknown>) => writeFileSync(SETTINGS, JSON.stringify(s));
 // New threads start on the other machine, Box, in No project.
 export const ON_BOX = {defaultMachine: 'env-box', defaultProject: 'none'};
@@ -55,6 +57,7 @@ export const thread = (id: string, title: string, patch: Partial<Thread> = {}): 
 	runId: 'run-1',
 	status: 'attention',
 	reason: 'finished',
+	asking: 0, needs: 0, clear: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -65,7 +68,7 @@ export const thread = (id: string, title: string, patch: Partial<Thread> = {}): 
 	pr: null,
 	...patch,
 });
-export const said = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `ask-${text}`, text: `about ${text}`, at: Date.now()}, {kind: 'assistant', id: `say-${text}`, text}], requests: [], problem: null, queued: [], context: null});
+export const said = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `ask-${text}`, text: `about ${text}`, at: Date.now()}, {kind: 'assistant', id: `say-${text}`, text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
 const model = (id: string, name: string): ModelOffer => ({provider: 'claude', providerInstanceId: 'claudeAgent', id, name, efforts: [], effortOption: null, aliases: [], legacy: false});
 export const MODELS = [model('opus', 'Opus'), model('sonnet', 'Sonnet')];
 // Alpha is open and Bravo is the row under it.

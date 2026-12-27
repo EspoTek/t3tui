@@ -7,7 +7,13 @@
 // anything takes on a busy machine: it waits for what it is waiting on
 // (acted.mts for what Ink draws, until.mts for the rest), never a sleep.
 import {spawn} from 'node:child_process';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+
+// A check that forgets to say where this goes must not write your own.
+const scratch = mkdtempSync(join(tmpdir(), 't3tui-tests-'));
+process.on('exit', () => rmSync(scratch, {recursive: true, force: true}));
 
 const tests = [
 	'editor-test.mts',
@@ -57,6 +63,11 @@ const tests = [
 	'nightly-dialog-test.tsx',
 	'liveness-test.mts',
 	'keep-ready-test.mts',
+	'desk-test.mts',
+	'desk-answers-test.mts',
+	'desk-rows-test.mts',
+	'desk-screen-test.tsx',
+	'agent-tools-test.mts',
 	'mode-test.mts',
 	'usage-view-test.tsx',
 	'usage-test.mts',
@@ -75,7 +86,7 @@ const run = (test: string) =>
 		// The prompts are drawn through Ink, which writes colours only when told a
 		// terminal takes them, and which holds back every frame but the last when
 		// it finds itself in CI; the checks read frames as a terminal shows them.
-		const child = spawn(tsx, [join(import.meta.dirname, test)], {env: {...process.env, FORCE_COLOR: '3', CI: 'false'}});
+		const child = spawn(tsx, [join(import.meta.dirname, test)], {env: {...process.env, FORCE_COLOR: '3', CI: 'false', T3TUI_DESK: join(scratch, `${test}.desk.json`)}});
 		let stdout = '';
 		let stderr = '';
 		child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));

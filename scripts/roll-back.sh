@@ -1,18 +1,19 @@
 #!/bin/bash
-# Takes one commit back out of t3tui, on master and on your machines:
+# Takes a change back out of t3tui, on master and on your machines:
 #
-#   scripts/roll-back.sh <commit> [<ssh host>...]
-#   scripts/roll-back.sh --try <commit>      only shows that it can be done
+#   scripts/roll-back.sh <commit>[,<commit>...] [<ssh host>...]
+#   scripts/roll-back.sh --try <commit>[,<commit>...]      only shows that it can be done
 #
 # An older build is never installed over a newer one (src/update/manifest.ts), so
-# going back is a new release without the commit. The order matters: the agents'
+# going back is a new release without those commits. The order matters: the agents'
 # tools go off everywhere first, because T3 goes on starting `t3tui agent-tools`
 # for as long as they are on, and a build from before them opens its whole screen
 # instead. A machine that can't be reached stops it before anything has changed.
 #
 # <ssh host>s are the other machines t3tui is on; this one is always done. It
-# needs git, gh signed in, and ssh to each. Later commits stay: if one of them
-# builds on <commit>, git says where they clash and nothing is changed.
+# needs git, gh signed in, and ssh to each. Every other commit stays: if a later one
+# builds on one of these, git says where they clash and nothing is changed, and
+# that one has to be named as well.
 set -euo pipefail
 
 say() { echo "roll-back: $*"; }
@@ -22,7 +23,7 @@ SECONDS=0
 try=''
 if [ "${1:-}" = --try ]; then try=1; shift; fi
 [ $# -ge 1 ] || die "which commit? (scripts/roll-back.sh <commit> [<ssh host>...])"
-commit=$1; shift
+IFS=, read -r -a wanted <<<"$1"; shift
 hosts=("$@")
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -32,12 +33,17 @@ cleanup() { cd "$repo"; git worktree remove --force "$work/t3tui" 2>/dev/null ||
 trap cleanup EXIT
 
 git -C "$repo" fetch -q origin master
-commit="$(git -C "$repo" rev-parse --verify -q "$commit^{commit}")" || die "there is no such commit here"
-git -C "$repo" merge-base --is-ancestor "$commit" origin/master || die "${commit:0:7} is not on master, so there is nothing to take back"
-say "taking back ${commit:0:7}: $(git -C "$repo" log -1 --format=%s "$commit")"
+for c in "${wanted[@]}"; do
+	git -C "$repo" rev-parse --verify -q "$c^{commit}" >/dev/null || die "there is no commit $c here"
+	git -C "$repo" merge-base --is-ancestor "$c" origin/master || die "$c is not on master, so there is nothing to take back"
+done
+# The newest first, as each may build on the ones before it.
+commits=()
+while read -r c; do commits+=("$c"); done < <(git -C "$repo" rev-list --topo-order origin/master | grep -F -x -f <(for c in "${wanted[@]}"; do git -C "$repo" rev-parse "$c^{commit}"; done))
+for c in "${commits[@]}"; do say "taking back ${c:0:7}: $(git -C "$repo" log -1 --format=%s "$c" | cut -c1-100)"; done
 git -C "$repo" worktree add -q --detach "$work/t3tui" origin/master
 cd "$work/t3tui"
-git revert --no-edit "$commit" >/dev/null || die "later commits build on it (see above), so it can't be taken out by itself"
+git revert --no-edit "${commits[@]}" >/dev/null || die "later commits build on this (see above): name those as well"
 new="$(git rev-parse HEAD)"
 
 if [ -n "$try" ]; then

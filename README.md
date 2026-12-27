@@ -53,7 +53,7 @@ When a release build of t3tui starts on a machine where the job is neither insta
 
 ### Going back
 
-Since an older build is never installed over a newer one, going back is a new build without the commit you don't want. `scripts/roll-back.sh <commit> [<ssh host>...]` makes it: it switches the agents' tools off on this machine and the ones you name, reverts the commit on master, waits for CI to publish that and installs it on each. `scripts/roll-back.sh --try <commit>` only checks that the commit comes out cleanly and that the tests pass without it.
+Since an older build is never installed over a newer one, going back is a new build without the commits you don't want. `scripts/roll-back.sh <commit>[,<commit>...] [<ssh host>...]` makes it: it switches the agents' tools off on this machine and the ones you name, reverts the commits on master, waits for CI to publish that and installs it on each. With `--try` first, it only checks that they come out cleanly and that the tests pass without them.
 
 ## Trying unpushed changes: the dev app
 

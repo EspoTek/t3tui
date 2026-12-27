@@ -53,7 +53,13 @@ silent.items = [silent.items[0]!, item('said-2', 'assistant_message', 'r1', {tex
 // T3 waiting on you for an approval, in a thread that needs nothing else yet.
 const approving = thread('approving', true);
 approving.items = [approving.items[0]!, item('may-i', 'approval_request', 'r1', {status: 'waiting', ordinal: 2, requestId: 'req', requestKind: 'command', prompt: 'ls'})];
-const threads = new Map([thread('idle', false), thread('steers', true), thread('queues', true), several, silent, approving].map(t => [t.shell['id'] as string, t]));
+// An agent held up on T3's own card for a password (request_secret), in the shape
+// T3 0.1.18 records it, with nothing of its own on the desk. T3 counts the thread
+// as waiting on you by the card (`userOnly`).
+const secret = thread('secret', true);
+secret.items = [secret.items[0]!, item('card', 'secret_request', 'r1', {status: 'waiting', ordinal: 2, label: 'Laptop login password', reason: 'For one sudo command on the laptop.', delivery: 'file', secretStatus: 'pending'})];
+secret.shell['pendingRuntimeRequest'] = {id: 'card', kind: 'user_input', userOnly: true};
+const threads = new Map([thread('idle', false), thread('steers', true), thread('queues', true), several, silent, approving, secret].map(t => [t.shell['id'] as string, t]));
 type To = {ws: WebSocket; id: string};
 const following = new Map<string, To[]>();
 const shells: To[] = [];
@@ -230,6 +236,25 @@ await here.answerApproval(here.snapshot().details['approving']!.requests[0]! as 
 event(threads.get('approving')!, 'turn-item', item('list-2', 'dynamic_tool', 'r1', {toolName: `t3tui.${needsYou.name}`, input: {items: [{id: 'next', kind: 'question', text: 'What next?'}]}}));
 await until(() => kinds() === 'What next?');
 check('what the agent needs takes the place of an approval you have just given', kinds() === 'What next?', kinds());
+
+// ---- a secret T3 asks for ----------------------------------------------------------------------
+const secretNow = (b: typeof here) => {
+	const s = seen(b, 'secret');
+	return s && {...s, reason: b.snapshot().threads.find(x => x.id === 'secret')!.reason, secrets: b.snapshot().details['secret']!.desk.secrets.map(x => x.label).join(), prompt: b.snapshot().details['secret']!.requests.map(r => r.kind).join()};
+};
+here.openThread('secret');
+other.openThread('secret');
+await until(() => secretNow(here)?.prompt === 'secret' && secretNow(other)?.secrets !== '');
+const card = secretNow(here)!;
+check('T3’s card for a password is under what needs you, by its label, and its masked prompt is up', card.secrets === 'Laptop login password' && card.prompt === 'secret' && card.listed === '', card);
+check('and it counts on its thread, as something to answer', card.needs === 1 && card.asking === 1 && !card.clear && card.reason === 'question', card);
+await here.answerSecret(here.snapshot().details['secret']!.requests[0] as Parameters<typeof here.answerSecret>[0], {'': 'not-a-real-one'});
+check('typed, it is gone at once, before T3 says so', secretNow(here)?.secrets === '' && secretNow(here)?.needs === 0 && secretNow(here)?.prompt === '', secretNow(here));
+event(secret, 'turn-item', {...secret.items[1]!, status: 'completed', secretStatus: 'saved'});
+shell(secret, {pendingRuntimeRequest: null});
+await until(() => secretNow(other)?.secrets === '');
+check('and in the other window once T3 has it', secretNow(other)?.secrets === '' && secretNow(other)?.needs === 0, secretNow(other));
+check('the value is in no window’s screen', !JSON.stringify([here.snapshot(), other.snapshot()]).includes('not-a-real-one'));
 
 rmSync(dir, {recursive: true});
 process.exit(failures ? 1 : 0);

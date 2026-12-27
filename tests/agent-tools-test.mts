@@ -118,6 +118,23 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 	check('a result that doesn’t add up is sent back, saying why', bad.error && bad.text.includes('row 1 has 1 values for 2 columns'), bad);
 	const where = await own.call(needsYou.name, {answer: null, items: [{id: 'run', kind: 'action', text: 'Run this', command: 'sudo true'}]});
 	check('a command without where it runs is sent back', where.error && where.text.includes('say where the command runs'), where);
+	// A password is asked for with T3's request_secret, never as text to read or a
+	// command that asks for it in their terminal. The first is the shape of a real
+	// call (27 Dec 2026), with made-up words.
+	const refused = async (name: string, item: Record<string, unknown>) => {
+		const got = await own.call(needsYou.name, {answer: null, items: [{id: 'it', kind: 'action', text: 'Do it', ...item}]});
+		check(name, got.error && got.text.startsWith('Not shown') && got.text.includes('request_secret') && got.text.includes('sudo -S'), got);
+	};
+	await refused('a command that asks for their password is sent back, with what to do instead', {text: 'Type the laptop’s password so it never sleeps, even unplugged', command: "sudo sh -c 'pmset -a sleep 0'", runs_on: 'Laptop (lap)'});
+	await refused('so is one that does it over ssh', {command: 'ssh lap sudo pmset -a sleep 0', runs_on: 'this machine'});
+	await refused('and an item that asks for one in words', {text: 'Type the laptop’s password so it never sleeps'});
+	await refused('or in why it is asked', {text: 'Keep the laptop awake', why: 'Paste the API key for the staging server here.'});
+	for (const [what, item] of [
+		['a sudo that never asks', {command: 'sudo -n pmset -g', runs_on: 'this machine'}],
+		['a word that only has sudo in it', {command: 'pseudo-sudoku --solve', runs_on: 'this machine'}],
+		['a password they change themselves', {text: 'Reset the router’s admin password'}],
+	] as const)
+		check(`but not ${what}`, !(await own.call(needsYou.name, {answer: null, items: [{id: 'it', kind: 'action', text: 'Do it', ...item}]})).error, item);
 	const big = await own.call(news.name, {items: [{kind: 'did', text: 'Big.', detail: '字'.repeat(5900)}]});
 	check('one T3 would cut short is sent back', big.error && /Not shown: that is 18 KB/.test(big.text), big);
 }

@@ -1,6 +1,6 @@
 import stringWidth from 'string-width';
 import {numberIn} from '../desk/tools/result.ts';
-import {COUNTED, isErrand, type Desk, type Need, type News, type NewsKind, type Reply, type Result} from '../desk/desk.ts';
+import {COUNTED, isErrand, type Desk, type Need, type Secret, type News, type NewsKind, type Reply, type Result} from '../desk/desk.ts';
 import {plain, tableText} from '../desk/words.ts';
 import {copy} from './copy.ts';
 import {markdownRows} from './markdown.tsx';
@@ -127,6 +127,17 @@ const needRow = (n: Need, w: number, here: boolean, whole: boolean): Row[] => {
 		...why.map(row => [{text: '  ', chrome: true}, ...row]),
 	].map(row => fit(row, w, here ? c.userBg : undefined, deskLink('answer', n.key)));
 };
+// A secret T3 asks for, with why, and that it is typed into the prompt below: that
+// prompt is up whenever there is one, so there is nothing for a click to do.
+const secretRow = (s: Secret, w: number): Row[] => {
+	const {glyph, color} = SAID.question;
+	const words = clamped(s.label, w - 2 - DO, 3, {bold: true, color: c.text});
+	const why = s.reason.trim() ? clamped(plain(s.reason), w - 2, 3, {color: c.muted}) : [];
+	return [
+		...words.map((row, i) => ends(w, [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...row], i ? [] : [{text: copy.desk.typeBelow, color: c.muted, chrome: true}])),
+		...why.map(row => [{text: '  ', chrome: true}, ...row]),
+	].map(row => fit(row, w));
+};
 // Everything waiting on you, whole when it fits in `most` rows, then without what
 // is under each errand, and then as many as fit, with a line that brings out the
 // rest. When the agent ended its turn without saying, that is said, and leads to
@@ -141,15 +152,17 @@ export const answerRows = (a: Reply, w: number, now: number, most: number, here:
 	const rows = [headingRow(copy.desk.answer, w, c.ok, when(a.at, now)), ...(a.asked === null ? [] : [[{text: cut(a.asked, w), color: c.muted, italic: true}]]), ...words];
 	return {rows: rows.map(row => fit(row, w, here ? c.userBg : undefined, deskLink('read', REPLY))), at: [[REPLY, {from: 0, to: rows.length - 1}]]};
 };
-export const needRows = ({needs, needsAre}: Pick<Desk, 'needs' | 'needsAre'>, w: number, most: number, on: string | null, all: boolean): Placed => {
+export const needRows = ({needs, secrets, needsAre}: Pick<Desk, 'needs' | 'secrets' | 'needsAre'>, w: number, most: number, on: string | null, all: boolean): Placed => {
 	const unsaid = needsAre === 'unsaid' ? plainRows(copy.desk.unsaid, w, {color: on === REPLY ? c.accent : c.muted}).map(row => fit(row, w, on === REPLY ? c.userBg : undefined, deskLink('read', REPLY))) : [];
 	const out: Placed = {rows: [], at: []};
-	if (needs.length) {
-		const size = (of: Row[][]) => 1 + of.reduce((n, x) => n + x.length, 0) + unsaid.length;
+	// The secrets come first and always whole: the agent is held up until you answer.
+	const asked = secrets.flatMap(s => secretRow(s, w));
+	if (needs.length || secrets.length) {
+		const size = (of: Row[][]) => 1 + asked.length + of.reduce((n, x) => n + x.length, 0) + unsaid.length;
 		const whole = needs.map(n => needRow(n, w, on === n.key, true));
 		const list = size(whole) <= most ? whole : needs.map(n => needRow(n, w, on === n.key, false));
 		const room = all || size(list) <= most ? Infinity : most - unsaid.length - 1;
-		out.rows.push(headingRow(copy.desk.needsYou, w, c.attention, String(needs.length)));
+		out.rows.push(headingRow(copy.desk.needsYou, w, c.attention, String(secrets.length + needs.length)), ...asked);
 		let shown = 0;
 		for (const own of list) {
 			if (shown && out.rows.length + own.length > room && on !== needs[shown]!.key) break;
@@ -176,7 +189,7 @@ export type NewsLayout = {rows: Row[]; at: Map<string, {from: number; to: number
 const MOST_NEEDS = 0.7;
 // And the answer to what you asked, of all of it.
 const MOST_ANSWER = 0.5;
-export const newsRows = (desk: Pick<Desk, 'answer' | 'news' | 'needs' | 'needsAre'>, w: number, height: number, now: number, {on, seenAt, earlier, allNeeds}: {on: string | null; seenAt: number; earlier: boolean; allNeeds: boolean}): NewsLayout => {
+export const newsRows = (desk: Pick<Desk, 'answer' | 'news' | 'needs' | 'secrets' | 'needsAre'>, w: number, height: number, now: number, {on, seenAt, earlier, allNeeds}: {on: string | null; seenAt: number; earlier: boolean; allNeeds: boolean}): NewsLayout => {
 	const news = [...desk.news].reverse();
 	const fresh = news.filter(n => n.at > seenAt);
 	const seen = news.filter(n => n.at <= seenAt);

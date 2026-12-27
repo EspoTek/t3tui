@@ -1102,7 +1102,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const desk = detail?.desk ?? EMPTY;
 	const shelved = current?.status === 'settled';
 	const stands = mustAnswer.length > 0;
-	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], needsAre: 'off'} : stands && !desk.needs.length ? {...desk, needsAre: 'off'} : desk), [desk, shelved, stands]);
+	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], secrets: [], needsAre: 'off'} : stands && !desk.needs.length ? {...desk, needsAre: 'off'} : desk), [desk, shelved, stands]);
 	const thereYet = !!view && !!detail;
 	// A settled thread needs nothing of you, and one with no news either has
 	// nothing to put beside its conversation.
@@ -2378,7 +2378,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			</Box>
 		) : (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
-				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + (shownDesk.answer ? 6 : 0) + shownDesk.needs.length * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
+				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + (shownDesk.answer ? 6 : 0) + (shownDesk.needs.length + shownDesk.secrets.length) * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
 					{news}
 				</Box>
 				<Text color={c.subtle}>{'─'.repeat(mainW)}</Text>

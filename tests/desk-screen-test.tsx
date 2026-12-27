@@ -7,7 +7,7 @@
 import {check, done, said, snapshot, start, thread} from './workspace.tsx';
 import {until} from './until.mts';
 import type {Desk, Need} from '../src/desk/desk.ts';
-import type {Msg, Question, Snapshot, ThreadDetail} from '../src/ui/model.ts';
+import type {Msg, Question, SecretRequest, Snapshot, ThreadDetail} from '../src/ui/model.ts';
 
 const {EMPTY} = await import('../src/desk/desk.ts');
 const {copy} = await import('../src/ui/copy.ts');
@@ -364,6 +364,30 @@ const inConversation = (s: string) => s.includes(copy.desk.conversation.toUpperC
 	const ws = await start(settled(withA(detail({}, {needs: q3}))(snapshot())), 'A');
 	const s = await ws.when(onResults);
 	check('a settled thread asks nothing', !s.includes('Old question?'), s);
+	ws.stop();
+}
+
+// T3's own card for a password, which its agent waits on: under what needs you, with
+// the field for it in the input's place. The values are made up.
+{
+	scenario++;
+	const label = 'Laptop login password';
+	const reason = 'For one sudo command, so the laptop never sleeps.';
+	const card: SecretRequest = {kind: 'secret', threadId: 'A', from: null, itemId: 'card', label, reason, url: null, fields: [{name: '', label, placeholder: '', secret: true}], single: true};
+	const typed: unknown[] = [];
+	const base = detail({}, {needs: [], needsAre: 'off', secrets: [{key: 'card', label, reason, place: 'card', at: NOW}]});
+	const ws = await start(withA({...base, requests: [card]}, 'working', 1)(snapshot()), 'A', {answerSecret: (_r: SecretRequest, values: unknown) => (typed.push(values), Promise.resolve())});
+	let s = await ws.when(x => x.includes('NEEDS YOU') && x.includes(copy.secret.kept));
+	const left = s.split('\n').map(l => l.slice(35, 75)).join('\n');
+	check('a secret T3 asks for is under what needs you, with why', left.indexOf('NEEDS YOU') < left.indexOf(label) && left.includes(copy.desk.typeBelow) && left.includes('never sleeps'), s);
+	check('and its field takes the input’s place', s.includes(copy.secret.placeholder) && !s.includes('Message the agent'), s);
+	await armed();
+	await ws.type('hunter2');
+	s = await ws.when(x => x.includes('•••••••'));
+	check('what you type is shown as dots, and nowhere as itself', s.includes('•••••••') && !s.includes('hunter2'), s);
+	await ws.enter();
+	await until(() => typed.length > 0);
+	check('Enter gives it to T3', JSON.stringify(typed) === JSON.stringify([{'': 'hunter2'}]), typed);
 	ws.stop();
 }
 

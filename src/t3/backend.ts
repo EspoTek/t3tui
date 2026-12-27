@@ -27,7 +27,7 @@ import {activity, onActivityChange} from '../ui/activity.ts';
 import {sentFromContext, thisClient} from './sent-from.ts';
 import {readLoginEnd} from './login-end.ts';
 import {copy} from '../ui/copy.ts';
-import {answersOf, deskOf, entryOf, isErrand, placeOf, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
+import {answersOf, deskOf, entryOf, isErrand, isPendingSecret, placeOf, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
 import type {Entry} from '../desk/tools/tool.ts';
 import {headline, plain, tableText} from '../desk/words.ts';
 import {assetLink} from '../ui/links.ts';
@@ -599,7 +599,7 @@ export const deskOfThread = (p: Projection): Desk => {
 		const requests = new Map(p.runtimeRequests.map(r => [r.id, r]));
 		desk = deskOf({items: p.visibleTurnItems.map(v => ({item: v.item, own: v.visibility === 'local'})), runs: p.runs, messages: p.messages, answered: it => answersTo(it as TurnItem, requests.get(String(it['requestId']))), gave: gaveYou});
 		const old = lastDesk.get(p.thread.id)?.deref();
-		if (old) desk = {...desk, news: sameList(old.news, desk.news), needs: sameList(old.needs, desk.needs), todo: sameList(old.todo, desk.todo), untested: sameList(old.untested, desk.untested), results: sameList(old.results, desk.results)};
+		if (old) desk = {...desk, news: sameList(old.news, desk.news), needs: sameList(old.needs, desk.needs), secrets: sameList(old.secrets, desk.secrets), todo: sameList(old.todo, desk.todo), untested: sameList(old.untested, desk.untested), results: sameList(old.results, desk.results)};
 		desks.set(p, desk);
 		lastDesk.set(p.thread.id, new WeakRef(desk));
 	}
@@ -1151,7 +1151,7 @@ export const pendingRequests = (p: Projection, from: string | null): PendingRequ
 			});
 		}
 		if (visibility !== 'local') continue;
-		if (it.type === 'secret_request' && it['secretStatus'] === 'pending') {
+		if (isPendingSecret(it)) {
 			const fields = it['fields'] as {name: string; label: string; placeholder?: string; secret?: boolean}[] | undefined;
 			const label = String(it['label']);
 			cards.push({
@@ -1808,13 +1808,15 @@ export const createT3Backend = (): Backend => {
 		const sent = [...pendingSends.filter(s => s.threadId === threadId).map(s => ({id: s.messageId, answers: s.answers})), ...queuedMessages(p)];
 		const keys = new Set(sent.flatMap(s => (withdrawn.has(s.id) ? [] : s.answers.map(a => a.key))));
 		const needs = base.needs.filter(n => !keys.has(n.key));
+		// A secret you have typed goes at once, as its prompt does.
+		const secrets = base.secrets.filter(s => !answered.has(s.key));
 		// What you asked before the message you have just sent is over.
 		const asking = pendingSends.some(s => s.threadId === threadId && !s.queued && !arrived(p, s));
-		if (needs.length === base.needs.length && !(asking && base.answer)) return base;
-		const under = `${needs.map(n => n.key).join(' ')} ${asking}`;
+		if (needs.length === base.needs.length && secrets.length === base.secrets.length && !(asking && base.answer)) return base;
+		const under = `${needs.map(n => n.key).join(' ')} ${secrets.map(s => s.key).join(' ')} ${asking}`;
 		const before = nowDesks.get(threadId);
 		if (before?.base === base && before.under === under) return before.desk;
-		const desk = {...base, needs, answer: asking ? null : base.answer};
+		const desk = {...base, needs, secrets, answer: asking ? null : base.answer};
 		nowDesks.set(threadId, {base, under, desk});
 		return desk;
 	};
@@ -1825,8 +1827,10 @@ export const createT3Backend = (): Backend => {
 		const told = reportedThread(env, t);
 		const p = projections.get(t.id);
 		const desk = told && told.status !== 'settled' && p ? deskNow(t.id, p) : null;
-		const bare = told && desk ? {...told, needs: desk.needs.length, clear: desk.needsAre === 'said' && !desk.needs.length, answered: desk.answer !== null} : told;
-		const asking = desk?.needs.filter(n => !isErrand(n)).length ?? 0;
+		// A secret T3 asks for is something to answer, as a question is.
+		const waits = desk ? desk.needs.length + desk.secrets.length : 0;
+		const bare = told && desk ? {...told, needs: waits, clear: desk.needsAre === 'said' && !waits, answered: desk.answer !== null} : told;
+		const asking = desk ? desk.needs.filter(n => !isErrand(n)).length + desk.secrets.length : 0;
 		// What waits on you anyway keeps its own reason (an approval, a failure).
 		const reported = bare && asking ? {...bare, asking, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
 		const mine = optimistic.get(t.id);

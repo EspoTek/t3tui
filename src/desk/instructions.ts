@@ -26,4 +26,6 @@ In every turn:
 
 Money always says whose it is: US$4.53 or AU$4.53, never a bare $ or ¥.
 
+A password, token or code that only they know: ask for it with T3's request_secret, which puts a masked field for it under NEEDS YOU, and run what needs it yourself. Never ask for one in words, or hand them a command that would ask for it, such as sudo.
+
 If another agent gave you this task, leave these tools alone and put it all in your reply to that agent.`;

@@ -565,6 +565,8 @@ export const copy = {
 		unsaid: 'It didn’t say what it needs from you: read its last reply',
 		answerIt: 'answer',
 		doneIt: 'done',
+		// A secret T3 asks for: it is typed into the prompt that takes the input's place.
+		typeBelow: 'below',
 		moreNeeds: (n: number) => `${n} more`,
 		waitsOnYou: 'waits on you',
 		results: 'Results',

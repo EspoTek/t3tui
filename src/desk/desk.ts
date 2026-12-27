@@ -37,6 +37,13 @@ export type Need = NeedItem & {key: string; place: string; at: number};
 // Something to do away from this screen, for when you get to it: nothing to answer,
 // and no command to run here.
 export const isErrand = (n: Need) => n.kind === 'action' && n.command === null;
+// A password, token or code that T3 asks you for on the agent's behalf (its
+// request_secret card), while it waits. What you type goes into the prompt that
+// takes the input's place, straight to T3, and never comes here. `key` is the
+// card's turn item, which the prompt answers it by.
+export type Secret = {key: string; label: string; reason: string; place: string; at: number};
+// Whether a turn item is such a card, still waiting for you.
+export const isPendingSecret = (it: {type: string; [k: string]: unknown}): boolean => it.type === 'secret_request' && it['secretStatus'] === 'pending';
 export type Todo = {text: string; state: 'open' | 'doing' | 'done'};
 // `before` is the rows as they were before the last change to them, when the
 // columns are still the same ones; null for a result that hasn't changed.
@@ -54,6 +61,9 @@ export type Desk = {
 	// Oldest first.
 	news: News[];
 	needs: Need[];
+	// T3's own cards that wait for a secret from you, oldest first: listed and
+	// counted with what needs you, though the agent never put them there.
+	secrets: Secret[];
 	// Whether that list is the agent's word on its latest turn. `unsaid`: it ended
 	// that turn without saying. `off`: there is nothing to say yet, or an empty list
 	// would be no news (the thread is settled, or T3 itself waits on you in it).
@@ -69,7 +79,7 @@ export type Desk = {
 	// news as new as that.
 	now: {text: string; at: number; place: string} | null;
 };
-export const EMPTY: Desk = {answer: null, news: [], needs: [], needsAre: 'off', reply: null, todo: [], untested: [], results: [], eta: null, now: null};
+export const EMPTY: Desk = {answer: null, news: [], needs: [], secrets: [], needsAre: 'off', reply: null, todo: [], untested: [], results: [], eta: null, now: null};
 
 // T3's records, as far as the desk reads them.
 export type DeskItem = {id: string; type: string; status: string; startedAt: string | null; updatedAt: string; [k: string]: unknown};
@@ -150,6 +160,7 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 
 	const news: News[] = [];
 	let needs: Need[] = [];
+	const secrets: Secret[] = [];
 	let asked: string | null = null;
 	let answer = null as Reply | null;
 	const results = new Map<string, Result>();
@@ -202,6 +213,11 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			for (const [n, a] of (answered(it) ?? []).entries()) news.push({id: `${it.id}:${n}`, kind: 'answer', at, text: a.question, detail: a.answer, place: it.id});
 			continue;
 		}
+		if (isPendingSecret(it)) {
+			// One a fork was made with is answered in the thread that asked.
+			if (own) secrets.push({key: it.id, label: String(it['label']), reason: String(it['reason']), place: it.id, at});
+			continue;
+		}
 		if (it.type === 'error' && it.status === 'failed') {
 			add('failed', String((it['failure'] as {message?: string} | undefined)?.message ?? ''), null);
 			continue;
@@ -251,6 +267,7 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 		answer,
 		news,
 		needs,
+		secrets,
 		needsAre: turn === undefined ? 'off' : said.has(turn.id) ? 'said' : 'unsaid',
 		reply: reply?.id ?? null,
 		todo,

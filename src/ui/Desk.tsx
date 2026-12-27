@@ -160,7 +160,7 @@ export const NewsColumn = ({
 	const lists = useMemo(() => (height === null || compact || !withLists ? [] : listRows(desk, w, Math.floor(height * (height < SHORT ? MOST_LISTS_SHORT : MOST_LISTS)))), [desk.todo, desk.untested, withLists, w, height, compact]);
 	const top = !working ? 0 : compact ? 1 : NOW_ROWS;
 	const room = height === null ? 0 : Math.max(0, height - top - (lists.length ? lists.length + 1 : 0));
-	const layout: NewsLayout = useMemo(() => newsRows(desk, w, room, Date.now(), {on, seenAt, earlier, allNeeds}), [desk.answer, desk.news, desk.needs, desk.needsAre, allNeeds, w, room, on, seenAt, earlier, day]);
+	const layout: NewsLayout = useMemo(() => newsRows(desk, w, room, Date.now(), {on, seenAt, earlier, allNeeds}), [desk.answer, desk.news, desk.needs, desk.secrets, desk.needsAre, allNeeds, w, room, on, seenAt, earlier, day]);
 	const report = useRef(onLayout);
 	report.current = onLayout;
 	// Braces: an effect may only return a cleanup function, never the callback's result.

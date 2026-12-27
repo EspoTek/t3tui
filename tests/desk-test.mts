@@ -257,4 +257,14 @@ same('what names a table', tablesIn('## Costs\n\n**4.**\n\n| a | b |\n|---|---|\
 	same('and drops what a rewind took', settled(p(1), cut).messages.map(m => m.id), ['m1', 'm2']);
 }
 
+// ---- a secret T3 asks for (request_secret), as T3 0.1.18 records it --------------------------------
+{
+	const card = (secretStatus: string) => item('secret_request', 2, 'r1', {status: secretStatus === 'pending' ? 'waiting' : 'completed', label: 'Laptop login password', reason: 'For one sudo command.', delivery: 'file', secretStatus});
+	const waiting = card('pending');
+	same('one still waiting is with what needs you', desk([waiting]).secrets, [{key: waiting.id, label: 'Laptop login password', reason: 'For one sudo command.', place: waiting.id, at: Date.parse(at(2))}]);
+	check('and isn’t an item of the agent’s, or news', desk([waiting]).needs.length === 0 && desk([waiting]).news.length === 0);
+	for (const status of ['saved', 'declined', 'cancelled']) check(`one ${status} isn’t`, desk([card(status)]).secrets.length === 0);
+	check('nor one a fork was made with, which is answered where it was asked', deskOf({items: [{item: waiting, own: false}], runs: [], messages: []}).secrets.length === 0);
+}
+
 process.exit(failures ? 1 : 0);

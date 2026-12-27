@@ -1,13 +1,21 @@
 import * as z from 'zod/v4';
-import {defineTool, oneLine, orNull} from './tool.ts';
+import {defineTool, oneLine, orNull, type DeskTool} from './tool.ts';
 
 const HERE = 'this machine';
 
-export const needsYou = defineTool({
+const closing = defineTool({
 	name: 'needs_you_call_before_every_final_reply',
 	description:
-		'NEEDS YOU, the top of the user\'s screen for this thread: everything that waits on them, and the first thing they look at. CALL THIS IN EVERY TURN, just before you write your final reply, however short the turn was. Send the whole list each time, since it replaces the one before; send an empty list when nothing waits on them, and their screen says so. Whatever you ask or leave to them in your reply has to be here too, because they may never read the reply. Also call it in the middle of your work as soon as something comes up, and carry on with what doesn\'t depend on it: they can answer while you work, and the answer arrives as a message. Use it instead of any question tool that waits. Keep what they haven\'t answered or done from earlier turns, and take out what they have. Not for decisions with an obvious answer (make those and put them in the news), offers of extra work, or courtesies such as "tell me if anything looks wrong". If another agent started you, your calls never reach the user: put it in your reply to that agent instead.',
+		'ANSWER and NEEDS YOU, the top of the user\'s screen for this thread and the first things they look at: the answer to what they last asked you, and everything that waits on them. CALL THIS IN EVERY TURN, just before you write your final reply, however short the turn was. Send the whole list of items each time, since it replaces the one before; send an empty list when nothing waits on them, and their screen says so. Whatever you answer, ask or leave to them in your reply has to be here too, because they may never read the reply. Also call it in the middle of your work as soon as something comes up, and carry on with what doesn\'t depend on it: they can answer while you work, and the answer arrives as a message. Use it instead of any question tool that waits. Keep what they haven\'t answered or done from earlier turns, and take out what they have. Not for decisions with an obvious answer (make those and put them in the news), offers of extra work, or courtesies such as "tell me if anything looks wrong". If another agent started you, your calls never reach the user: put it in your reply to that agent instead.',
 	input: z.object({
+		answer: z
+			.string()
+			.min(1)
+			.max(700)
+			.nullable()
+			.describe(
+				'The direct answer to their last message, as you would say it to someone standing next to you, often in the middle of doing something: first the yes, no, number, name or verdict, then whatever would trip them up if they read nothing else. "Yes, black is earth: the loose black wire beside the red and yellow, not the one from the thick cable." One to three plain sentences, best under 250 characters; the detail goes in your reply. A reading, a photo or a "still broken" asks what it means, so that gets an answer too. null only when their message was purely work to do, which the news covers.',
+			),
 		items: z
 			.array(
 				z
@@ -34,6 +42,7 @@ export const needsYou = defineTool({
 	}),
 	entry: i => ({
 		type: 'needs',
+		answer: orNull(i.answer ?? undefined),
 		items: i.items.map(x => ({
 			id: x.id,
 			kind: x.kind,
@@ -44,3 +53,6 @@ export const needsYou = defineTool({
 		})),
 	}),
 });
+// Calls from before there was an answer in them (builds 115 and 116) are in T3's
+// record of the thread for good, and what they say you still have to do holds.
+export const needsYou: DeskTool = {...closing, entry: input => closing.entry(typeof input === 'object' && input !== null ? {answer: null, ...input} : input)};

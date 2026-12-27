@@ -50,7 +50,7 @@ const THREAD: Thread = {
 	runId: 'run-1',
 	status: 'working',
 	reason: null,
-	asking: 0, needs: 0, clear: false,
+	asking: 0, needs: 0, clear: false, answered: false,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),

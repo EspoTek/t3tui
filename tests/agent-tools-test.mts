@@ -33,6 +33,8 @@ const called = (threadId: string, tool: string, input: unknown) =>
 	db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)').run(`i${++n}`, threadId, n, 'dynamic_tool', JSON.stringify({id: `i${n}`, type: 'dynamic_tool', status: 'completed', startedAt: at, updatedAt: at, runId: 'r', parentItemId: null, toolName: `t3tui.${tool}`, input}));
 thread('T');
 db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)').run('r', 'T', 1, JSON.stringify({id: 'r', status: 'running'}));
+db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)').run('q', 'T', 0, 'user_message', JSON.stringify({id: 'q', type: 'user_message', status: 'completed', startedAt: at, updatedAt: at, runId: 'r', messageId: 'mq', text: 'Which colour is earth? Black?'}));
+db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)').run('mq', 'T', 'user', at, JSON.stringify({id: 'mq', createdBy: 'user'}));
 thread('sub', {lineage: {parentThreadId: 'T', relationshipToParent: 'subagent'}});
 thread('sent', {delegatedFrom: {environmentId: 'e', threadId: 'T'}});
 thread('other');
@@ -91,7 +93,7 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 	check('and the rest within what Claude Code shows', Buffer.byteLength(INSTRUCTIONS) < 2000);
 	const told = (await own.call(news.name, {items: [{kind: 'did', text: 'It works.'}]})).text;
 	check('news is shown, and what is still to be said this turn is asked for', told.includes('NEEDS YOU: nothing.') && told.includes(`call ${needsYou.name}`), told);
-	const asked = (await own.call(needsYou.name, {items: [question('which', 'Which one?')]})).text;
+	const asked = (await own.call(needsYou.name, {answer: 'Yes.', items: [question('which', 'Which one?')]})).text;
 	check('it hears what their screen says now', asked.includes('which (“Which one?”)') && !asked.includes('Before you end this turn'), asked);
 	check('one thread’s questions aren’t another’s', !asked.includes('elsewhere'), asked);
 	called('T', needsYou.name, {items: [question('which', 'Which one?')]});
@@ -100,19 +102,28 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 	const open = (await own.call('todo', {})).text;
 	check('any call reads back all that is there', ['which', 'Measure it (doing)', 'Ship it', 'On hardware', 'speeds'].every(x => open.includes(x)) && !open.includes('Old'), open);
 	check('without asking for what it has said this turn', !open.includes('Before you end this turn'), open);
-	const dropped = (await own.call(needsYou.name, {items: [question('other', 'Another?')]})).text;
+	const dropped = (await own.call(needsYou.name, {answer: 'Yes.', items: [question('other', 'Another?')]})).text;
 	check('one left out unanswered is pointed out, in case it was forgotten', /Taken off, though they hadn't answered it here: which/.test(dropped) && dropped.includes('Another?'), dropped);
-	check('one kept isn’t', !(await own.call(needsYou.name, {items: [question('which', 'Which one?')]})).text.includes('Taken off'));
+	check('one kept isn’t', !(await own.call(needsYou.name, {answer: 'Yes.', items: [question('which', 'Which one?')]})).text.includes('Taken off'));
+	const answered = (await own.call(needsYou.name, {answer: 'Yes, black is earth.', items: [question('which', 'Which one?')]})).text;
+	check('it hears that the answer is there', answered.startsWith('Their screen now says:\nANSWER: “Yes, black is earth.”'), answered);
+	check('and is told when it left a question of yours without one', (await own.call(needsYou.name, {answer: null, items: [question('which', 'Which one?')]})).text.includes('Their last message has a question in it') && !answered.includes('has a question in it'));
+	check('but it has to say so', (await own.call(needsYou.name, {items: []})).error);
+	for (const [where, more] of [['row 1', {}], ['the title', {title: 'Parts, $ each', rows: [['x', 'US$4.53']]}], ['heading 2', {columns: ['a', 'Price ($)'], rows: [['x', '4.53']]}]] as const) {
+		const money = await own.call('result', {id: 'bom', title: 'Parts', columns: ['a', 'b'], rows: [['x', '$4.53']], ...more});
+		check(`money that doesn’t say whose it is is sent back, from ${where}`, money.error && money.text.includes(`in ${where} doesn't say whose money it is`) && money.text.includes('AU$4.53'), money);
+	}
+	check('and shown once it does', !(await own.call('result', {id: 'bom', title: 'Parts', columns: ['a', 'b'], rows: [['x', 'US$4.53']]})).error);
 	const bad = await own.call('result', {id: 'x', title: 'X', columns: ['a', 'b'], rows: [['only one']]});
 	check('a result that doesn’t add up is sent back, saying why', bad.error && bad.text.includes('row 1 has 1 values for 2 columns'), bad);
-	const where = await own.call(needsYou.name, {items: [{id: 'run', kind: 'action', text: 'Run this', command: 'sudo true'}]});
+	const where = await own.call(needsYou.name, {answer: null, items: [{id: 'run', kind: 'action', text: 'Run this', command: 'sudo true'}]});
 	check('a command without where it runs is sent back', where.error && where.text.includes('say where the command runs'), where);
 	const big = await own.call(news.name, {items: [{kind: 'did', text: 'Big.', detail: '字'.repeat(5900)}]});
 	check('one T3 would cut short is sent back', big.error && /Not shown: that is 18 KB/.test(big.text), big);
 }
 for (const [who, server] of [['a subagent', sub], ['an agent another machine sent work to', sent]] as const) {
 	const tools = await server.tools();
-	const told = await server.call(needsYou.name, {items: [question('which', 'Which one?')]});
+	const told = await server.call(needsYou.name, {answer: null, items: [question('which', 'Which one?')]});
 	// The same tools as any other thread, since T3 may hand on what one was offered.
 	check(`${who} is offered the same, and told that nobody would see it`, tools.length === TOOLS.length && told.error && told.text.includes('you work for another agent'), {tools: tools?.length, told});
 }

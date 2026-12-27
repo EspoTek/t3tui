@@ -299,7 +299,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
-	asking: 0, needs: 0, clear: false,
+	asking: 0, needs: 0, clear: false, answered: false,
 	shelved: false,
 	updatedAt: Date.now() - minutesAgo * 60_000,
 	lastWroteAt: Date.now() - minutesAgo * 60_000,

@@ -557,6 +557,8 @@ export const copy = {
 		news: 'News',
 		// What needs you, at the top of a thread. All but the first line of these is
 		// for when there is nothing to list, or it isn't known.
+		answer: 'Answer',
+		answered: 'answered',
 		needsYou: 'Needs you',
 		nothingNeeded: 'Nothing needs you',
 		// The agent ended its turn without saying, so an empty list would mislead.

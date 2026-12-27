@@ -160,7 +160,7 @@ export const NewsColumn = ({
 	const lists = useMemo(() => (height === null || compact || !withLists ? [] : listRows(desk, w, Math.floor(height * (height < SHORT ? MOST_LISTS_SHORT : MOST_LISTS)))), [desk.todo, desk.untested, withLists, w, height, compact]);
 	const top = !working ? 0 : compact ? 1 : NOW_ROWS;
 	const room = height === null ? 0 : Math.max(0, height - top - (lists.length ? lists.length + 1 : 0));
-	const layout: NewsLayout = useMemo(() => newsRows(desk, w, room, Date.now(), {on, seenAt, earlier, allNeeds}), [desk.news, desk.needs, desk.needsAre, allNeeds, w, room, on, seenAt, earlier, day]);
+	const layout: NewsLayout = useMemo(() => newsRows(desk, w, room, Date.now(), {on, seenAt, earlier, allNeeds}), [desk.answer, desk.news, desk.needs, desk.needsAre, allNeeds, w, room, on, seenAt, earlier, day]);
 	const report = useRef(onLayout);
 	report.current = onLayout;
 	// Braces: an effect may only return a cleanup function, never the callback's result.
@@ -203,12 +203,16 @@ export const ListStrip = ({desk, threadId, width, mouse}: {desk: Desk; threadId:
 	);
 };
 
-// The line over the right side: what it shows, and what a click shows instead.
-export const SideBar = ({width, view, about, results, folded, expanded, mouse}: {width: number; view: 'results' | 'conversation'; about: string; results: number; folded: boolean; expanded: boolean; mouse: PaneMouse}) => {
+// What the right side shows: the results, the last reply whole, or the conversation.
+export type Side = 'results' | 'reply' | 'conversation';
+// The line over it, with what a click shows instead.
+export const SideBar = ({width, view, about, results, folded, expanded, mouse}: {width: number; view: Side; about: string; results: number; folded: boolean; expanded: boolean; mouse: PaneMouse}) => {
 	const key = `${MOD}+j`;
 	const row =
-		view === 'results'
-			? barRow(width - 2, results ? copy.desk.results : copy.desk.reply, results ? String(results) : '', [...(results ? [{text: folded ? copy.desk.openAll : copy.desk.foldAll, link: deskLink('foldAll')}] : []), {text: copy.desk.showConversation, key, link: deskLink('conversation')}])
+		view === 'reply'
+			? barRow(width - 2, copy.desk.reply, '', [...(results ? [{text: copy.desk.showResults(results), link: deskLink('results')}] : []), {text: copy.desk.showConversation, key, link: deskLink('conversation')}])
+			: view === 'results'
+			? barRow(width - 2, copy.desk.results, String(results), [{text: folded ? copy.desk.openAll : copy.desk.foldAll, link: deskLink('foldAll')}, {text: copy.desk.showConversation, key, link: deskLink('conversation')}])
 			: barRow(width - 2, copy.desk.conversation, about, [{text: expanded ? copy.desk.foldOutput : copy.desk.expandOutput, key: 'ctrl+o', link: deskLink('output')}, {text: copy.desk.showResults(results), key, link: deskLink('results')}]);
 	return (
 		<Box paddingLeft={1} flexShrink={0}>

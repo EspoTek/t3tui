@@ -85,7 +85,7 @@ type Line = {key: string; node: ReactNode; id?: string};
 const why = (t: Thread, now: number) => {
 	const s = sectionOf(t);
 	if (s === 'working') return elapsed(t.startedAt, now);
-	if (s === 'attention') return `${copy.reasons[t.reason ?? 'finished']} ${ago(t.updatedAt, now)}`;
+	if (s === 'attention') return `${t.answered && (t.reason ?? 'finished') === 'finished' ? copy.desk.answered : copy.reasons[t.reason ?? 'finished']} ${ago(t.updatedAt, now)}`;
 	return ago(t.updatedAt, now);
 };
 
@@ -201,7 +201,7 @@ export const Sidebar = ({
 		const end = (color: string | undefined) => (
 			<>
 				<Text color={tone(c.attention)} bold={!!forMe}>{` ${forMe}`}</Text>
-				<Text color={tone(forMe || t.clear ? c.faint : color)}>{right.slice(forMe.length)}</Text>
+				<Text color={tone(forMe || (t.clear && !news) ? c.faint : color)}>{right.slice(forMe.length)}</Text>
 			</>
 		);
 		if (!twoLine) {

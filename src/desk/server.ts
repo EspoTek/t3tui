@@ -14,23 +14,27 @@ import type {DeskTool, Entry} from './tools/tool.ts';
 // What the user sees, in the shape they see it, and what to do about it. The first
 // line has to say it all by itself in 240 characters: Codex 0.180 shows an agent
 // only that much before it looks the tools up. Claude Code shows the first 2 KB.
-export const INSTRUCTIONS = `The user's screen, which they read instead of your replies. EVERY turn: ${news.name} for each real step, then ${needsYou.name} (an empty list if nothing waits on them). Load both now.
+export const INSTRUCTIONS = `The user's screen, which they read instead of your replies. EVERY turn: ${news.name} for each real step, then ${needsYou.name} with the direct answer to what they asked, and what waits on them. Load both now.
 
 They run a dozen agents like you at once, in t3tui, a terminal app, and miss what you say only in the conversation. This is what they see when they open your thread:
 
- NEEDS YOU                 | RESULTS
- ? a question to answer    | tables you filed, or if
- ☐ something only they do  | there are none, the text
- NEWS                      | of your last reply
+ ANSWER                    | RESULTS
+ to what they last asked   | tables you filed; or your
+ NEEDS YOU                 | whole last reply, when it
+ ? a question to answer    | answered something or
+ ☐ something only they do  | there are no results
+ NEWS                      |
  ◆ found  ✓ did  ! problem |
  TO DO / NOT TESTED YET    | (the conversation is a key away)
 
-Each tool fills the part it is named after. Nothing else puts anything there. Their list of threads shows how many things need them in each.
+Each tool fills the part it is named after, and the one that ends the turn ANSWER as well. Nothing else puts anything there. Their list of threads shows how many things need them in each.
 
 In every turn:
 1. While you work, send news as things happen, and keep the todo and result tools up to date if the work has them.
-2. Just before your final reply, say what needs them, also in a turn that only answered a question.
+2. Just before your final reply, give the direct answer to what they asked, and say what needs them, however short the turn was.
 3. Then write your reply as you normally would.
+
+Money always says whose it is: US$4.53 or AU$4.53, never a bare $ or ¥.
 
 If another agent gave you this task, leave these tools alone and put it all in your reply to that agent.`;
 
@@ -46,6 +50,7 @@ export const onScreen = (d: Desk): string => {
 	const left = d.todo.filter(t => t.state !== 'done');
 	const filed = d.results.filter(r => r.id.startsWith('tool:'));
 	return [
+		...(d.answer ? [`ANSWER: “${short(d.answer.text)}”`] : []),
 		d.needs.length ? `NEEDS YOU: ${d.needs.map(listed).join('; ')}.` : 'NEEDS YOU: nothing.',
 		...(left.length ? [`TO DO: ${left.map(t => `${short(t.text)}${t.state === 'doing' ? ' (doing)' : ''}`).join('; ')}.`] : []),
 		...(d.untested.length ? [`NOT TESTED YET: ${d.untested.map(short).join('; ')}.`] : []),
@@ -86,6 +91,8 @@ const answer = (threadId: string, tool: DeskTool, input: unknown) => {
 		return said(`On their screen. (t3tui couldn't read what else is there: ${(e as Error).message})`);
 	}
 	if (thread.forAnother) return said('Not shown: you work for another agent, so this does not reach the user. Put it in your reply to that agent.', true);
+	const wrong = tool.check?.(input) ?? null;
+	if (wrong !== null) return said(wrong, true);
 	const entry = tool.entry(input);
 	const desk = withCall(thread.desk, entry);
 	// Something that was on the list, that they haven't answered, and that isn't any
@@ -96,7 +103,8 @@ const answer = (threadId: string, tool: DeskTool, input: unknown) => {
 			'Their screen now says:',
 			onScreen(desk),
 			...(gone.length ? [`Taken off, though they hadn't answered it here: ${gone.map(listed).join('; ')}. If it still waits on them, send the list again with it.`] : []),
-			...(entry?.type !== 'needs' && !thread.saidNeeds ? [`Before you end this turn, call ${needsYou.name} with everything that waits on them, or with an empty list.`] : []),
+			...(entry?.type === 'needs' && desk.answer === null && thread.asked ? ['Their last message has a question in it and their screen shows no answer. Unless it asked you nothing, send this again with `answer`.'] : []),
+			...(entry?.type !== 'needs' && !thread.saidNeeds ? [`Before you end this turn, call ${needsYou.name} with the answer to what they asked, if they asked anything, and everything that waits on them, or an empty list.`] : []),
 			...(thread.before && !desk.todo.length && !desk.untested.length ? ['This conversation was forked: lists from before that are not here, so send the whole of one you want kept.'] : []),
 		].join('\n'),
 	);
@@ -107,7 +115,7 @@ const answer = (threadId: string, tool: DeskTool, input: unknown) => {
 const withCall = (desk: Desk, entry: Entry | null): Desk => {
 	switch (entry?.type) {
 		case 'needs':
-			return {...desk, needs: entry.items.map(x => ({...x, key: x.id, place: '', at: 0}))};
+			return {...desk, answer: entry.answer === null ? desk.answer : {text: entry.answer, asked: null, at: 0, place: '', reply: null, filed: false}, needs: entry.items.map(x => ({...x, key: x.id, place: '', at: 0}))};
 		case 'lists':
 			return {...desk, todo: entry.todo ?? desk.todo, untested: entry.untested ?? desk.untested};
 		case 'result':

@@ -1,6 +1,6 @@
 import stringWidth from 'string-width';
 import {numberIn} from '../desk/tools/result.ts';
-import {COUNTED, isErrand, type Desk, type Need, type News, type NewsKind, type Result} from '../desk/desk.ts';
+import {COUNTED, isErrand, type Desk, type Need, type News, type NewsKind, type Reply, type Result} from '../desk/desk.ts';
 import {plain, tableText} from '../desk/words.ts';
 import {copy} from './copy.ts';
 import {markdownRows} from './markdown.tsx';
@@ -133,6 +133,14 @@ const needRow = (n: Need, w: number, here: boolean, whole: boolean): Row[] => {
 // its reply (REPLY): an empty list would mislead, and an old one might.
 export const REPLY = 'reply';
 type Placed = {rows: Row[]; at: [string, {from: number; to: number}][]};
+// The answer to what you last asked, over everything else, with what you asked in a
+// line above it. A click goes to the whole reply. It is cut only where it would take
+// more than `most` rows.
+export const answerRows = (a: Reply, w: number, now: number, most: number, here: boolean): Placed => {
+	const words = clamped(plain(a.text), w, here ? 40 : Math.max(2, most - 2), {bold: true, color: here ? c.accent : c.text});
+	const rows = [headingRow(copy.desk.answer, w, c.ok, when(a.at, now)), ...(a.asked === null ? [] : [[{text: cut(a.asked, w), color: c.muted, italic: true}]]), ...words];
+	return {rows: rows.map(row => fit(row, w, here ? c.userBg : undefined, deskLink('read', REPLY))), at: [[REPLY, {from: 0, to: rows.length - 1}]]};
+};
 export const needRows = ({needs, needsAre}: Pick<Desk, 'needs' | 'needsAre'>, w: number, most: number, on: string | null, all: boolean): Placed => {
 	const unsaid = needsAre === 'unsaid' ? plainRows(copy.desk.unsaid, w, {color: on === REPLY ? c.accent : c.muted}).map(row => fit(row, w, on === REPLY ? c.userBg : undefined, deskLink('read', REPLY))) : [];
 	const out: Placed = {rows: [], at: []};
@@ -166,14 +174,21 @@ export const needRows = ({needs, needsAre}: Pick<Desk, 'needs' | 'needsAre'>, w:
 export type NewsLayout = {rows: Row[]; at: Map<string, {from: number; to: number}>; order: string[]};
 // The most of the pane that what needs you takes while there is news as well.
 const MOST_NEEDS = 0.7;
-export const newsRows = (desk: Pick<Desk, 'news' | 'needs' | 'needsAre'>, w: number, height: number, now: number, {on, seenAt, earlier, allNeeds}: {on: string | null; seenAt: number; earlier: boolean; allNeeds: boolean}): NewsLayout => {
+// And the answer to what you asked, of all of it.
+const MOST_ANSWER = 0.5;
+export const newsRows = (desk: Pick<Desk, 'answer' | 'news' | 'needs' | 'needsAre'>, w: number, height: number, now: number, {on, seenAt, earlier, allNeeds}: {on: string | null; seenAt: number; earlier: boolean; allNeeds: boolean}): NewsLayout => {
 	const news = [...desk.news].reverse();
 	const fresh = news.filter(n => n.at > seenAt);
 	const seen = news.filter(n => n.at <= seenAt);
-	const needs = needRows(desk, w, news.length ? Math.max(3, Math.floor(height * MOST_NEEDS)) : height, on, allNeeds);
-	const rows: Row[] = [...needs.rows];
-	const at: NewsLayout['at'] = new Map(needs.at);
-	const order: string[] = needs.at.map(([key]) => key);
+	const answer = desk.answer && answerRows(desk.answer, w, now, Math.floor(height * MOST_ANSWER), on === REPLY);
+	const top = answer ? answer.rows.length + 1 : 0;
+	const needs = needRows(desk, w, news.length ? Math.max(3, Math.floor(height * MOST_NEEDS) - top) : Math.max(3, height - top), on, allNeeds);
+	const rows: Row[] = [...(answer ? [...answer.rows, ...(needs.rows.length || news.length ? [[]] : [])] : []), ...needs.rows];
+	// The line that leads to the reply when an agent hasn't said is under the answer
+	// that does.
+	const placed: Placed['at'] = [...(answer?.at ?? []), ...needs.at.filter(([key]) => !answer || key !== REPLY).map(([key, {from, to}]): Placed['at'][number] => [key, {from: from + top, to: to + top}])];
+	const at: NewsLayout['at'] = new Map(placed);
+	const order: string[] = placed.map(([key]) => key);
 	if (!news.length) return {rows, at, order};
 	const put = (n: News, old: boolean) => {
 		const own = newsRow(n, w, now, on === n.id, old);

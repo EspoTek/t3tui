@@ -134,10 +134,29 @@ const inConversation = (s: string) => s.includes(copy.desk.conversation.toUpperC
 	const unsaid = await start(withA(detail({}, {needs: [], needsAre: 'unsaid'}))(snapshot()), 'A');
 	s = await unsaid.when(x => x.includes('didn’t say'));
 	check('one whose agent didn’t say what it needs doesn’t claim that nothing does', !s.includes(copy.desk.nothingNeeded), s);
-	await unsaid.click('didn’t say');
-	s = await unsaid.when(x => right(x).includes('last line of it'));
-	check('and a click on that shows its reply, under the results', right(s).includes('last line of it') && s.includes('RESULTS'), s);
+	check('and has its reply on the right, with the results a click away', right(s).includes('last line of it') && !onResults(s) && s.includes(copy.desk.showResults(2)), s);
 	unsaid.stop();
+}
+
+// ---- an answer ------------------------------------------------------------------------------------
+{
+	scenario++;
+	const answer = {text: 'Yes, black is earth: the loose one.', asked: 'Which colour is earth? Black?', at: NOW + 1, place: 's2', reply: 'a2', filed: false};
+	const ws = await start(withA(detail({}, {answer, needs: []}))(snapshot()), 'A');
+	let s = await ws.when(x => x.includes('Yes, black is earth'));
+	check('the answer to what you asked is on top', s.indexOf('ANSWER') < s.indexOf('Yes, black is earth') && s.indexOf('Yes, black is earth') < s.indexOf('NEWS') && s.includes('Which colour is earth? Black?'), s);
+	check('with the whole reply on the right, and not the results from before', right(s).includes('last line of it') && !onResults(s) && s.includes(copy.desk.showResults(2)), s);
+	await ws.click(copy.desk.showResults(2));
+	s = await ws.when(onResults);
+	check('which are a click away', onResults(s) && !right(s).includes('last line of it'), s);
+	await ws.click('Yes, black is earth');
+	s = await ws.when(x => right(x).includes('last line of it'));
+	check('and so is the reply again', right(s).includes('last line of it'), s);
+	ws.stop();
+	const filed = await start(withA(detail({}, {answer: {...answer, filed: true}, needs: []}))(snapshot()), 'A');
+	s = await filed.when(onResults);
+	check('one that came with a result has the results there', onResults(s) && s.includes('Yes, black is earth'), s);
+	filed.stop();
 }
 
 // ---- what needs you ------------------------------------------------------------------------------

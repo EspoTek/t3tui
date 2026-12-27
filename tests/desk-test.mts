@@ -6,6 +6,7 @@ import {deskOf, isErrand, type DeskItem, type DeskMessage, type DeskRecord, type
 import {deskTool} from '../src/desk/tools/index.ts';
 import {needsYou} from '../src/desk/tools/needs_you.ts';
 import {news} from '../src/desk/tools/news.ts';
+import {oneMoney, unclearMoney} from '../src/desk/money.ts';
 import {headline, plain, tablesIn} from '../src/desk/words.ts';
 import {sentFromContext} from '../src/t3/sent-from.ts';
 import {settled, type Projection} from '../src/t3/backend.ts';
@@ -23,7 +24,7 @@ const at = (minute: number) => new Date(Date.UTC(2026, 11, 26, 10, minute)).toIS
 const item = (type: string, minute: number, runId: string, more: Record<string, unknown>): DeskItem => ({id: `i${++n}`, type, status: 'completed', startedAt: at(minute), updatedAt: at(minute), runId, parentItemId: null, ...more});
 const call = (tool: string, input: unknown, minute = 1, runId = 'r1', more: Record<string, unknown> = {}) => item('dynamic_tool', minute, runId, {toolName: `mcp__t3tui__${tool}`, input, outputOmitted: true, ...more});
 // What it needs from you, and one line of news.
-const needs = (items: object[], minute = 1, runId = 'r1') => call(needsYou.name, {items}, minute, runId);
+const needs = (items: object[], minute = 1, runId = 'r1', answer: string | null = null) => call(needsYou.name, {answer, items}, minute, runId);
 const tell = (kind: string, text: string, minute = 1, detail?: string, more: Record<string, unknown> = {}) => call(news.name, {items: [{kind, text, ...(detail && {detail})}]}, minute, 'r1', more);
 const wrote = (text: string, minute = 1, runId = 'r1') => item('assistant_message', minute, runId, {text});
 const messages: DeskMessage[] = [];
@@ -106,6 +107,41 @@ const answering = (key: string, text: string, minute = 3) => you(text, minute, '
 	check('a turn you stopped changes nothing', desk([needs([]), reply(2), wrote('On it.', 4, 'r2')], [done('r1'), {id: 'r2', status: 'interrupted'}]).needsAre === 'said');
 	const two = [reply(2), reply(5, 'r2'), wrote('On it.', 7, 'r3')];
 	check('its latest reply is the last one that ended a turn', desk(two, [done('r1'), done('r2'), {id: 'r3', status: 'running'}]).reply === two[1]!.id);
+}
+
+// ---- the answer to what you asked ----------------------------------------------------------------
+{
+	const done: DeskRun[] = [{id: 'r1', status: 'completed'}, {id: 'r2', status: 'completed'}];
+	const EARTH = 'Yes, **black is earth**: the loose black wire, not the one from the thick cable.';
+	const ask = you('Which colour is earth?  Black?', 5, 'r2');
+	const reply = wrote('Yes, black is earth. Your plug has two black wires, though.', 8, 'r2');
+	const before = [you('Fix it'), needs([], 1), wrote('Done.', 2)];
+	const d = desk([...before, ask, needs([], 7, 'r2', EARTH), reply], done);
+	same('it is there with what you asked, and the reply that says more', [d.answer?.text, d.answer?.asked, d.answer?.reply, d.answer?.filed], [EARTH, 'Which colour is earth? Black?', reply.id, false]);
+	check('and isn’t news', d.news.length === 0, d.news);
+	check('it is there before the reply is, which it then has none of', desk([...before, ask, needs([], 7, 'r2', EARTH)], [done[0]!, {id: 'r2', status: 'running'}]).answer?.reply === null);
+	check('your next message ends it', desk([...before, ask, needs([], 7, 'r2', EARTH), reply, you('Thanks', 9, 'r3')], done).answer === null);
+	check('but one that never reached the agent doesn’t', desk([...before, ask, needs([], 7, 'r2', EARTH), reply, {...you('Thanks', 9, 'r3'), status: 'cancelled'}], done).answer !== null);
+	check('nor another call in the turn that has none', desk([ask, needs([], 6, 'r2', EARTH), needs([], 7, 'r2'), reply], done).answer?.text === EARTH);
+	check('a turn that filed a result with it is known for that', desk([ask, call('result', {id: 'a', title: 'A', columns: ['x', 'y'], rows: [['1', '2']]}, 6, 'r2'), needs([], 7, 'r2', EARTH), reply], done).answer?.filed === true);
+	check('nothing asked is no answer', desk([...before], done).answer === null);
+	const old = call(needsYou.name, {items: [{id: 'a', kind: 'action', text: 'Plug it in'}]});
+	check('a list from before calls had an answer in them still holds', desk([old]).needs.length === 1);
+	check('what a fork was made from was answered there', deskOf({items: [{item: needs([], 1, 'r1', EARTH), own: false}], runs: [], messages: []}).answer === null);
+}
+
+// ---- whose money it is ----------------------------------------------------------------------------
+for (const [text, want] of [
+	['$4.53', '$4.53'], ['about $ 1,020.50.', '$ 1,020.50'], ['Price ($)', '$'], ['$ each, for 100', '$'], ['$/kg', '$'], ['¥4,321', '¥4,321'], ['6¢ of pins', '6¢'], ['US$4.53 or $5', '$5'],
+	['US$4.53', null], ['A$16 a month', null], ['AU$ each', null], ['$4.53 USD', null], ['USD $4.53', null], ['CN¥45', null], ['£66.71', null], ['€3', null], ['$HOME/bin', null], ['`$1`', null], ['${x}', null], ['31.6 s', null], ['', null],
+] as const)
+	same(`whose money ${JSON.stringify(text)} is`, unclearMoney(text), want);
+same('one way to write each', ['A$16', 'AUD $3', 'USD$1,000', 'US$4', 'RMB 45', 'CN¥45', 'JPY 450', '£3', 'SA $ 4'].map(oneMoney), ['AU$16', 'AU$3', 'US$1,000', 'US$4', 'CN¥45', 'CN¥45', 'JP¥450', '£3', 'SA $ 4']);
+{
+	const priced = call('result', {id: 'bom', title: 'Parts, for 100', columns: ['Part', 'Each'], rows: [['PY32F071', 'A$0.60'], ['ATXMEGA32A4U', 'A$6.90']], measure: {column: 'Each', better: 'lower'}});
+	same('a result is written the one way, and still has its bars', [desk([priced]).results[0]!.rows.map(r => r[1]), desk([priced]).results[0]!.measure?.column], [['AU$0.60', 'AU$6.90'], 1]);
+	check('one in the record from before it was asked for stays', desk([call('result', {id: 'old', title: 'Old', columns: ['a', 'b'], rows: [['x', '$4.53']]})]).results.length === 1);
+	check('and a table in a reply too', desk([wrote('| Part | Each |\n|---|---|\n| x | A$0.60 |')]).results[0]!.rows[0]![1] === 'AU$0.60');
 }
 
 const first_eta = (i: DeskItem) => desk([i]).eta!.over;

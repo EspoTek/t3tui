@@ -198,6 +198,8 @@ export type Thread = {
 	// (src/desk), and whether it has said that nothing does.
 	needs: number;
 	clear: boolean;
+	// Whether what you last asked in it has been answered.
+	answered: boolean;
 	shelved: boolean;
 	updatedAt: number;
 	// When you last wrote in the thread, or null if you never have. T3 also

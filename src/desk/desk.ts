@@ -1,9 +1,11 @@
 import {deskTool} from './tools/index.ts';
+import {oneMoney} from './money.ts';
 import type {Entry, Measure, NeedItem} from './tools/tool.ts';
-import {lastSentence, tablesIn, type Table} from './words.ts';
+import {lastSentence, plain, tablesIn, type Table} from './words.ts';
 
-// What a thread has put on your desk: what it needs from you, its news, what is
-// left to do, what hasn't been tested, and its results. All of it is worked out
+// What a thread has put on your desk: the answer to what you last asked, what it
+// needs from you, its news, what is left to do, what hasn't been tested, and its
+// results. All of it is worked out
 // from T3's record of the thread, by the one function below, each time that
 // record changes. Nothing is kept anywhere else, so a rewind, a fork or a move
 // to another machine needs no care, and the agents' tools (server.ts) read back
@@ -43,7 +45,12 @@ export type Result = {id: string; place: string; at: number; title: string | nul
 // last wrote to it. `over`: the run it was said in has ended, so once it is past
 // it says nothing about the next.
 export type Eta = {finish: number; first: number; at: number; over: boolean};
+// The agent's direct answer to your last message, `asked` in its first line, until
+// you write the next. `reply` is the reply that ended that turn, by its place, or
+// null while the turn goes on. `filed`: it filed a result in it as well.
+export type Reply = {text: string; asked: string | null; at: number; place: string; reply: string | null; filed: boolean};
 export type Desk = {
+	answer: Reply | null;
 	// Oldest first.
 	news: News[];
 	needs: Need[];
@@ -62,7 +69,7 @@ export type Desk = {
 	// news as new as that.
 	now: {text: string; at: number; place: string} | null;
 };
-export const EMPTY: Desk = {news: [], needs: [], needsAre: 'off', reply: null, todo: [], untested: [], results: [], eta: null, now: null};
+export const EMPTY: Desk = {answer: null, news: [], needs: [], needsAre: 'off', reply: null, todo: [], untested: [], results: [], eta: null, now: null};
 
 // T3's records, as far as the desk reads them.
 export type DeskItem = {id: string; type: string; status: string; startedAt: string | null; updatedAt: string; [k: string]: unknown};
@@ -143,6 +150,8 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 
 	const news: News[] = [];
 	let needs: Need[] = [];
+	let asked: string | null = null;
+	let answer = null as Reply | null;
 	const results = new Map<string, Result>();
 	let todo: Todo[] = [];
 	let untested: string[] = [];
@@ -169,11 +178,13 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			// One T3 couldn't get to the agent before the turn was stopped answers
 			// nothing, and T3 says so in the thread.
 			if (it.status === 'cancelled') continue;
-			for (const [n, answer] of answersOf(m).entries()) {
-				const need = needs.find(x => x.key === answer.key);
+			asked = plain(String(it['text'] ?? '')) || null;
+			answer = null;
+			for (const [n, given] of answersOf(m).entries()) {
+				const need = needs.find(x => x.key === given.key);
 				if (!need) continue;
 				needs = needs.filter(x => x !== need);
-				news.push({id: `${it.id}:${n}`, kind: 'answer', at, text: need.text, detail: answer.text, place: it.id});
+				news.push({id: `${it.id}:${n}`, kind: 'answer', at, text: need.text, detail: given.text, place: it.id});
 			}
 			continue;
 		}
@@ -183,7 +194,7 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			if (!filed.has(run)) tables.forEach((t, n) => {
 				// One with the name and the columns of an earlier one is that one, newer.
 				const key = t.title === null || tables.some((o, i) => i < n && o.title === t.title) ? `reply:${it.id}:${n}` : `reply:${t.title.toLowerCase()}\n${t.columns.join('\n')}`;
-				file(key, {id: key, place: it.id, at, title: t.title, takeaway: null, columns: t.columns, rows: t.rows, measure: null});
+				file(key, {id: key, place: it.id, at, title: t.title, takeaway: null, columns: t.columns.map(oneMoney), rows: t.rows.map(r => r.map(oneMoney)), measure: null});
 			});
 			continue;
 		}
@@ -209,7 +220,9 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			case 'needs':
 				// One that stays in the same words is the same one, asked when it first was;
 				// what you answered and the agent still lists is asked again.
-				if (own) needs = entry.items.map((x, n) => needs.find(o => o.id === x.id && o.text === x.text) ?? {...x, key: `${it.id}:${n}`, place: placeOf(it.id, n), at}).map((o, n) => ({...o, ...entry.items[n]!}));
+				if (!own) break;
+				if (entry.answer !== null) answer = {text: entry.answer, asked, at, place: it.id, reply: status === 'completed' ? (last.get(run)?.id ?? null) : null, filed: filed.has(run)};
+				needs = entry.items.map((x, n) => needs.find(o => o.id === x.id && o.text === x.text) ?? {...x, key: `${it.id}:${n}`, place: placeOf(it.id, n), at}).map((o, n) => ({...o, ...entry.items[n]!}));
 				break;
 			case 'news':
 				for (const [n, x] of entry.items.entries()) news.push({id: placeOf(it.id, n), kind: x.kind, at, text: x.text, detail: x.detail, place: placeOf(it.id, n)});
@@ -235,6 +248,7 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 	const turn = runs.filter(r => said.has(r.id) || (r.status === 'completed' && last.has(r.id))).at(-1);
 	const reply = runs.filter(r => r.status === 'completed').map(r => last.get(r.id)).filter(it => it !== undefined).at(-1);
 	return {
+		answer,
 		news,
 		needs,
 		needsAre: turn === undefined ? 'off' : said.has(turn.id) ? 'said' : 'unsaid',

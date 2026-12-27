@@ -59,6 +59,22 @@ check('it fits every width and height it was tried at', true);
 	check('also under what it said before', old.order.join() === `a,${REPLY}` && shown(old.rows).includes('didn’t say'), text(old.rows));
 }
 {
+	const answer = {text: 'Yes, **black is earth**: the loose black wire beside the red and yellow, not the one that comes out of the thick black cable, which is the antenna.', asked: 'Which colour is earth? Black? I have the meter in my other hand and it is getting dark', at: min(1), place: 'c', reply: 'a', filed: false};
+	const d = of({answer, news: twenty, needs: five, needsAre: 'said'});
+	const {rows, order} = newsRows(d, 50, 60, NOW, opts);
+	const says = text(rows);
+	check('the answer to what you asked is over everything else', says[0]!.startsWith('ANSWER') && says[1]!.startsWith('Which colour is earth?') && says[2]!.startsWith('Yes, black is earth') && order.slice(0, 2).join() === `${REPLY},a`, says.slice(0, 9));
+	check('whole, with what you asked in one line', shown(rows).replace(/\s+/g, ' ').includes('which is the antenna.') && says.findIndex(r => r.startsWith('NEEDS YOU')) === says.indexOf('') + 1, says.slice(0, 9));
+	for (const w of [34, 50, 90]) for (const h of [6, 12, 40]) {
+		const l = newsRows(d, w, h, NOW, opts);
+		if (l.rows.some(r => widthOf(r) > w) || l.order.some(k => !l.at.has(k) || l.at.get(k)!.to >= l.rows.length)) check(`the answer at ${w}×${h}`, false, text(l.rows));
+	}
+	check('and in a small window what needs you is still there', shown(newsRows(d, 50, 12, NOW, opts).rows).includes('NEEDS YOU'));
+	const alone = newsRows(of({answer, needsAre: 'said'}), 50, 40, NOW, opts);
+	check('with nothing else, that nothing needs you is under it', text(alone.rows).at(-1)!.includes('Nothing needs you'), text(alone.rows));
+	check('there is one way to the reply, also when the agent didn’t say what it needs', newsRows(of({answer, needsAre: 'unsaid'}), 50, 40, NOW, opts).order.join() === REPLY);
+}
+{
 	const {rows, at} = newsRows(of({news: twenty}), 50, 12, NOW, opts);
 	check('each message of the news is one line', twenty.every(n => at.get(n.id)!.from === at.get(n.id)!.to), [...at]);
 	check('cut where it doesn’t fit, at the width it has', text(rows)[at.get('n0')!.from]!.includes('…') && widthOf(rows[at.get('n0')!.from]!) === 50, text(rows)[at.get('n0')!.from]);

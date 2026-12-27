@@ -41,7 +41,7 @@ const thread = (id: string, title: string, wroteAgo: number | null, extra: Parti
 	runId: null,
 	status: 'settled',
 	reason: null,
-	asking: 0, needs: 0, clear: false,
+	asking: 0, needs: 0, clear: false, answered: false,
 	shelved: false,
 	updatedAt: now - 60_000,
 	lastWroteAt: wroteAgo === null ? null : now - wroteAgo,

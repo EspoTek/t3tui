@@ -36,7 +36,7 @@ import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} fro
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
-import {ListStrip, NewsColumn, ResultsColumn, SideBar, VerticalRule, restOf, stripWidth, type PaneMouse} from './Desk.tsx';
+import {ListStrip, NewsColumn, ResultsColumn, SideBar, VerticalRule, restOf, stripWidth, type PaneMouse, type Side} from './Desk.tsx';
 import {REPLY, deskAction, type DeskAction} from './deskRows.ts';
 import {hideNews, markSeen, newsHidden, pinsOf, seenUpTo, togglePin} from './deskStore.ts';
 import {seenOnScreen} from './activity.ts';
@@ -97,6 +97,8 @@ const TWO_COLUMNS_MIN = 86;
 const newsWidth = (mainW: number) => Math.max(36, Math.min(64, Math.round((mainW - 1) * 0.42)));
 // The most of the height that band takes.
 const BAND = 0.4;
+// One list for a right side without them, so that it isn't drawn anew each time.
+const NO_RESULTS: Result[] = [];
 // This many of the newest results start open; the ones before them, folded.
 const RESULTS_OPEN = 3;
 // A question the agent put on your desk and worked on past.
@@ -286,7 +288,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// results if its agent had filed any by then, and otherwise the conversation,
 	// until you say. (A thread with only tables from replies opens on the end of
 	// its last reply, which may ask you something.)
-	const [sides, setSides] = useState<ReadonlyMap<string, 'results' | 'conversation'>>(() => new Map());
+	const [sides, setSides] = useState<ReadonlyMap<string, Side>>(() => new Map());
 	// Results you folded or opened yourself, by thread and result.
 	const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 	const [newsOff, setNewsOff] = useState(newsHidden);
@@ -923,7 +925,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	// Tool output is in the conversation, so with the results there it is shown first.
 	const toggleExpanded = () => {
-		const away = !!view && side === 'results';
+		const away = !!view && side !== 'conversation';
 		if (away) showSide('conversation');
 		const next = away || !expanded;
 		setExpanded(next);
@@ -1105,17 +1107,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A settled thread needs nothing of you, and one with no news either has
 	// nothing to put beside its conversation.
 	const noNews = newsOff || (shelved && !desk.news.length && !desk.untested.length);
-	// The right side is for what the agent has to show: its results, or without
-	// any its own words for what you are on. The conversation is there when you ask
-	// for it, and while there is nothing else.
-	const side: 'results' | 'conversation' = dialog === 'find' || noNews ? 'conversation' : ((current && sides.get(current.id)) ?? (desk.results.length || desk.reply ? 'results' : 'conversation'));
-	const showSide = (to: 'results' | 'conversation') => current && setSides(s => new Map(s).set(current.id, to));
+	// The right side is for what the agent has to show: its results, or its last
+	// reply whole when that answered you and filed no result with it, when it ended
+	// its turn without saying what it needs, and when there are no results. The
+	// conversation is there when you ask for it, and while there is nothing else.
+	const replied = desk.reply !== null && (!desk.results.length || desk.needsAre === 'unsaid' || (desk.answer !== null && desk.answer.reply !== null && !desk.answer.filed));
+	const shows: Side = replied ? 'reply' : desk.results.length ? 'results' : 'conversation';
+	const side: Side = dialog === 'find' || noNews ? 'conversation' : ((current && sides.get(current.id)) ?? shows);
+	const showSide = (to: Side) => current && setSides(s => new Map(s).set(current.id, to));
 	// News up to here had been seen when you came to the thread, and stays so
 	// marked until you leave it, so nothing turns grey under your eyes.
 	const seenAt = useMemo(() => (current ? seenUpTo(current.id, current.lastWroteAt) : 0), [current?.id]);
 	// Leaving a thread, however you do, counts its news as seen, if you were
 	// there for more than a moment.
-	if (visit.current && visit.current.id === current?.id) newestShown.current = desk.news.reduce((at, n) => Math.max(at, n.at), 0);
+	if (visit.current && visit.current.id === current?.id) newestShown.current = desk.news.reduce((at, n) => Math.max(at, n.at), desk.answer?.at ?? 0);
 	const leaveVisit = () => {
 		const v = visit.current;
 		const until = v && seenOnScreen(v.at, Date.now());
@@ -1135,7 +1140,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const d = snap.details[t.id]?.desk;
 		if (!d) return {news: 0, finish: null};
 		const from = seenUpTo(t.id, t.lastWroteAt);
-		return {news: t.id === visit.current?.id || t.status === 'settled' ? 0 : d.news.filter(n => n.at > from && COUNTED.has(n.kind)).length, finish: d.eta?.finish ?? null};
+		return {news: t.id === visit.current?.id || t.status === 'settled' ? 0 : d.news.filter(n => n.at > from && COUNTED.has(n.kind)).length + (d.answer && d.answer.at > from ? 1 : 0), finish: d.eta?.finish ?? null};
 	};
 	const newsOn = shownDesk.news.find(n => n.id === onNews) ?? null;
 	const needOn = shownDesk.needs.find(n => n.key === onNews) ?? null;
@@ -1169,10 +1174,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const reading = useMemo(() => {
 		if (newsOn) return restOf(newsOn, wroteBefore);
 		// With no results to show, its latest reply is what there is.
-		const place = needOn ? null : desk.results.length && onNews !== REPLY ? null : desk.reply;
+		const place = needOn || (side === 'results' && onNews !== REPLY) ? null : desk.reply;
 		const text = needOn ? (replyAfter(needOn.place) ?? wroteBefore(needOn.place)) : place && messageAt(place);
 		return text ? {id: needOn?.key ?? place!, title: copy.desk.reply, markdown: text, link: null} : null;
-	}, [newsOn, needOn, onNews, desk.reply, desk.results.length, detail?.messages]);
+	}, [newsOn, needOn, onNews, side, desk.reply, detail?.messages]);
 	// The keys go back to the input, or the prompt in its place, from the
 	// terminal or the thread list.
 	const takeKeys = () => {
@@ -1308,6 +1313,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				asking: 0,
 				needs: 0,
 				clear: false,
+				answered: false,
 				shelved: false,
 				updatedAt: 0,
 				lastWroteAt: null,
@@ -1738,7 +1744,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					if (!view) return true;
 					if (key.shift) toggleNews();
 					else if (newsOff) toggleNews();
-					else showSide(side === 'results' ? 'conversation' : 'results');
+					else showSide(side !== 'conversation' ? 'conversation' : shows === 'conversation' ? 'results' : shows);
 					return true;
 			}
 		}
@@ -2352,8 +2358,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const right = (
 			<>
 				<SideBar width={sideW} view={side} about={jumpTo !== null ? copy.desk.thereSaid : copy.desk.live} results={desk.results.length} folded={allFolded} expanded={expanded} mouse={mouse('side')} />
-				{side === 'results' ? (
-					<ResultsColumn results={desk.results} threadId={view.id} width={sideW} pins={pins} folded={folded} about={resultOn?.id ?? null} seenAt={seenAt} reading={reading} mouse={mouse('results')} readingMouse={mouse('reading')} />
+				{side !== 'conversation' ? (
+					<ResultsColumn results={side === 'reply' ? NO_RESULTS : desk.results} threadId={view.id} width={sideW} pins={pins} folded={folded} about={resultOn?.id ?? null} seenAt={seenAt} reading={reading} mouse={mouse('results')} readingMouse={mouse('reading')} />
 				) : (
 					<Box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1}>
 						{conversation(sideW - 2)}
@@ -2372,7 +2378,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			</Box>
 		) : (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
-				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + shownDesk.needs.length * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
+				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + (shownDesk.answer ? 6 : 0) + shownDesk.needs.length * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
 					{news}
 				</Box>
 				<Text color={c.subtle}>{'─'.repeat(mainW)}</Text>

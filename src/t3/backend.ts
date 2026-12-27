@@ -1808,11 +1808,13 @@ export const createT3Backend = (): Backend => {
 		const sent = [...pendingSends.filter(s => s.threadId === threadId).map(s => ({id: s.messageId, answers: s.answers})), ...queuedMessages(p)];
 		const keys = new Set(sent.flatMap(s => (withdrawn.has(s.id) ? [] : s.answers.map(a => a.key))));
 		const needs = base.needs.filter(n => !keys.has(n.key));
-		if (needs.length === base.needs.length) return base;
-		const under = needs.map(n => n.key).join(' ');
+		// What you asked before the message you have just sent is over.
+		const asking = pendingSends.some(s => s.threadId === threadId && !s.queued && !arrived(p, s));
+		if (needs.length === base.needs.length && !(asking && base.answer)) return base;
+		const under = `${needs.map(n => n.key).join(' ')} ${asking}`;
 		const before = nowDesks.get(threadId);
 		if (before?.base === base && before.under === under) return before.desk;
-		const desk = {...base, needs};
+		const desk = {...base, needs, answer: asking ? null : base.answer};
 		nowDesks.set(threadId, {base, under, desk});
 		return desk;
 	};
@@ -1823,7 +1825,7 @@ export const createT3Backend = (): Backend => {
 		const told = reportedThread(env, t);
 		const p = projections.get(t.id);
 		const desk = told && told.status !== 'settled' && p ? deskNow(t.id, p) : null;
-		const bare = told && desk ? {...told, needs: desk.needs.length, clear: desk.needsAre === 'said' && !desk.needs.length} : told;
+		const bare = told && desk ? {...told, needs: desk.needs.length, clear: desk.needsAre === 'said' && !desk.needs.length, answered: desk.answer !== null} : told;
 		const asking = desk?.needs.filter(n => !isErrand(n)).length ?? 0;
 		// What waits on you anyway keeps its own reason (an approval, a failure).
 		const reported = bare && asking ? {...bare, asking, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
@@ -2006,6 +2008,7 @@ export const createT3Backend = (): Backend => {
 			asking: 0,
 			needs: 0,
 			clear: false,
+			answered: false,
 			shelved: kicked(status, t.tags),
 			updatedAt: time(t.updatedAt),
 			lastWroteAt: t.latestUserAuthoredMessageAt ? Date.parse(t.latestUserAuthoredMessageAt) : null,
@@ -2344,7 +2347,7 @@ export const createT3Backend = (): Backend => {
 				const p = projections.get(id);
 				if (!p) continue;
 				const desk = deskNow(id, p);
-				const now = [desk.news.at(-1)?.id, ...desk.needs.map(n => n.key), desk.needsAre, ...queuedMessages(p).map(q => q.id), desk.eta?.at].join(' ');
+				const now = [desk.answer?.place, desk.answer?.reply, desk.news.at(-1)?.id, ...desk.needs.map(n => n.key), desk.needsAre, ...queuedMessages(p).map(q => q.id), desk.eta?.at].join(' ');
 				if (deskSeen.get(id) !== now) news = true;
 				deskSeen.set(id, now);
 			}

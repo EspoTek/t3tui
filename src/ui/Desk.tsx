@@ -1,22 +1,21 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode} from 'react';
 import {Box, Text, measureElement, type DOMElement} from 'ink';
-import type {Desk, News, Result} from '../desk/desk.ts';
+import type {Desk, Result, Turn} from '../desk/desk.ts';
 import {copy} from './copy.ts';
-import {barRow, clamped, deskLink, etaText, listRows, newsRows, resultRows, type NewsLayout} from './deskRows.ts';
+import {barRow, clamped, deskLink, etaText, inboxRows, listRows, messageRows, resultsRows, when, type InboxLayout} from './deskRows.ts';
 import {useEverySecond} from './keys.tsx';
-import {markdownRows} from './markdown.tsx';
 import type {Row} from './rows.ts';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {SPINNER} from './spinners.ts';
 import {c} from './theme.ts';
-import {RowView, duration, plainRows, verbFor} from './Transcript.tsx';
+import {RowView, duration, verbFor} from './Transcript.tsx';
 import {MOD} from './ui.tsx';
 
-// A thread as you follow it (src/desk): its news on the left, with what waits
-// for you above it and its lists below, and on the right its results or the
-// conversation. The panes here take rows from deskRows.ts and do what every
-// pane of t3tui does: text in them can be selected and copied, links open, and
-// the wheel scrolls the one it is over.
+// A thread as you follow it (src/desk): its inbox on the left, with what waits
+// for you near the top of it and its lists below, and on the right what its agent
+// has to show you, the message you are on, whole, or the conversation. The panes here
+// take rows from deskRows.ts and do what every pane of t3tui does: text in them can be
+// selected and copied, links open, and the wheel scrolls the one it is over.
 
 export type PaneMouse = {pane: {current: PaneHandle | null}; selected: Range | null; onChanged: () => void};
 
@@ -113,24 +112,24 @@ const NowLine = ({desk, width, seed, startedAt, brief}: {desk: Desk; width: numb
 	);
 };
 
-// The news, with the questions above it and the lists below, which keep their
-// place whatever else is on screen. `onLayout` hears which messages are in it,
-// top to bottom, for the keys that step through them.
+// The inbox, with the lists below it, which keep their place whatever else is on
+// screen. `onLayout` hears which lines are in it, top to bottom, for the keys that
+// step through them.
 // The most of the height the lists take, and in a short window.
-const MOST_LISTS = 0.45;
-const MOST_LISTS_SHORT = 0.25;
+const MOST_LISTS = 0.35;
+const MOST_LISTS_SHORT = 0.2;
 const SHORT = 18;
-export const NewsColumn = ({
+export const InboxColumn = ({
 	desk,
 	threadId,
 	width,
 	on,
+	open,
 	seenAt,
-	earlier,
+	passedOpen,
 	allNeeds,
 	working,
 	compact,
-	withLists,
 	mouse,
 	listsMouse,
 	onLayout,
@@ -138,18 +137,17 @@ export const NewsColumn = ({
 	desk: Desk;
 	threadId: string;
 	width: number;
-	// The message or question you are on.
+	// The line you are on, and the turn the right side has open.
 	on: string | null;
+	open: string | null;
 	seenAt: number;
-	earlier: boolean;
+	passedOpen: boolean;
 	// Whether every one of what needs you is shown, however many there are.
 	allNeeds: boolean;
 	// The run in progress, or null.
 	working: {seed: string; startedAt: number} | null;
 	// In a narrow window it is a band over the rest: no lists there.
 	compact: boolean;
-	// Not while they are beside a question (ListStrip).
-	withLists: boolean;
 	mouse: PaneMouse;
 	listsMouse: PaneMouse;
 	onLayout: (order: string[]) => void;
@@ -157,10 +155,10 @@ export const NewsColumn = ({
 	const [box, height] = useHeight();
 	const w = width - 2;
 	const day = new Date().toDateString();
-	const lists = useMemo(() => (height === null || compact || !withLists ? [] : listRows(desk, w, Math.floor(height * (height < SHORT ? MOST_LISTS_SHORT : MOST_LISTS)))), [desk.todo, desk.untested, withLists, w, height, compact]);
+	const lists = useMemo(() => (height === null || compact ? [] : listRows(desk, w, Math.floor(height * (height < SHORT ? MOST_LISTS_SHORT : MOST_LISTS)))), [desk.todo, desk.untested, w, height, compact]);
 	const top = !working ? 0 : compact ? 1 : NOW_ROWS;
 	const room = height === null ? 0 : Math.max(0, height - top - (lists.length ? lists.length + 1 : 0));
-	const layout: NewsLayout = useMemo(() => newsRows(desk, w, room, Date.now(), {on, seenAt, earlier, allNeeds}), [desk.answer, desk.news, desk.needs, desk.secrets, desk.needsAre, allNeeds, w, room, on, seenAt, earlier, day]);
+	const layout: InboxLayout = useMemo(() => inboxRows(desk, w, room, Date.now(), {on, open, seenAt, passedOpen, allNeeds}), [desk.turns, desk.since, desk.needs, desk.passed, desk.secrets, desk.needsAre, allNeeds, passedOpen, w, room, on, open, seenAt, day]);
 	const report = useRef(onLayout);
 	report.current = onLayout;
 	// Braces: an effect may only return a cleanup function, never the callback's result.
@@ -186,34 +184,20 @@ export const NewsColumn = ({
 	);
 };
 
-// The lists beside the question that takes the input's place, where they take no
-// height from the results. Null when there is nothing in them.
-const STRIP_ROWS = 14;
-export const stripWidth = (desk: Desk, main: number): number => (main >= STRIP_MIN && listRows(desk, 40, STRIP_ROWS).length ? Math.round(main * 0.38) : 0);
-const STRIP_MIN = 96;
-export const ListStrip = ({desk, threadId, width, mouse}: {desk: Desk; threadId: string; width: number; mouse: PaneMouse}) => {
-	const rows = listRows(desk, width - 2, STRIP_ROWS);
-	return (
-		<Box width={width} flexShrink={0} flexDirection="column">
-			<Text color={c.subtle}>{'─'.repeat(width)}</Text>
-			<Box paddingLeft={1}>
-				<RowsPane rows={rows} width={width - 1} height={rows.length} mouse={mouse} about={threadId} />
-			</Box>
-		</Box>
-	);
-};
-
-// What the right side shows: the results, the last reply whole, or the conversation.
-export type Side = 'results' | 'reply' | 'conversation';
-// The line over it, with what a click shows instead.
-export const SideBar = ({width, view, about, results, folded, expanded, mouse}: {width: number; view: Side; about: string; results: number; folded: boolean; expanded: boolean; mouse: PaneMouse}) => {
+// What the right side shows: what the agent has up, the message you are on, or the
+// conversation.
+export type Side = 'shown' | 'message' | 'conversation';
+// The line over it: what is there, with what a click shows instead.
+export const SideBar = ({width, view, turn, about, shown, expanded, mouse}: {width: number; view: Side; turn: Turn | null; about: string; shown: number; expanded: boolean; mouse: PaneMouse}) => {
 	const key = `${MOD}+j`;
+	const toConversation = {text: copy.desk.showConversation, key, link: deskLink('conversation')};
+	const toShown = {text: copy.desk.showShown(shown), key, link: deskLink('shown')};
 	const row =
-		view === 'reply'
-			? barRow(width - 2, copy.desk.reply, '', [...(results ? [{text: copy.desk.showResults(results), link: deskLink('results')}] : []), {text: copy.desk.showConversation, key, link: deskLink('conversation')}])
-			: view === 'results'
-			? barRow(width - 2, copy.desk.results, String(results), [{text: folded ? copy.desk.openAll : copy.desk.foldAll, link: deskLink('foldAll')}, {text: copy.desk.showConversation, key, link: deskLink('conversation')}])
-			: barRow(width - 2, copy.desk.conversation, about, [{text: expanded ? copy.desk.foldOutput : copy.desk.expandOutput, key: 'ctrl+o', link: deskLink('output')}, {text: copy.desk.showResults(results), key, link: deskLink('results')}]);
+		view === 'shown'
+			? barRow(width - 2, copy.desk.shownTitle, '', [toConversation])
+			: view === 'message'
+			? barRow(width - 2, copy.desk.message, turn ? `${when(turn.at, Date.now())}  ${turn.yours ? `“${turn.yours.text}”` : copy.desk.byItself}` : '', [shown ? toShown : toConversation])
+			: barRow(width - 2, copy.desk.conversation, about, [{text: expanded ? copy.desk.foldOutput : copy.desk.expandOutput, key: 'ctrl+o', link: deskLink('output')}, ...(shown ? [toShown] : [])]);
 	return (
 		<Box paddingLeft={1} flexShrink={0}>
 			<RowsPane rows={[row]} width={width - 1} height={1} mouse={mouse} about="" />
@@ -221,62 +205,67 @@ export const SideBar = ({width, view, about, results, folded, expanded, mouse}: 
 	);
 };
 
-// The rest of a message: a heading for it, its Markdown, and what a click opens.
-export type Reading = {id: string; title: string; markdown: string; link: string | null};
-// The results, and under them the rest of the message you are on, which takes
-// at most this much of the height.
-const MOST_READING = 0.45;
-// With fewer rows than this there is one pane and not two: the message, while
-// you are on one.
-const TWO_PANES_MIN = 8;
-export const ResultsColumn = ({
+// What the agent has up, the ones you pinned first.
+export const ShownColumn = ({results, pins, opened, width, on, seenAt, threadId, mouse}: {results: Result[]; pins: string[]; opened: (r: Result) => boolean; width: number; on: string | null; seenAt: number; threadId: string; mouse: PaneMouse}) => {
+	const [box, height] = useHeight();
+	const w = width - 3;
+	const {rows, at} = useMemo(() => resultsRows([...results.filter(r => pins.includes(r.id)), ...results.filter(r => !pins.includes(r.id))], w, {on, seenAt, opened, pinned: r => pins.includes(r.id)}), [results, pins, w, on, seenAt, opened]);
+	const place = on === null ? undefined : at.get(on);
+	return (
+		<Box ref={box} width={width} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1} overflow="hidden">
+			{height ? <RowsPane rows={rows} width={width - 1} height={height} mouse={mouse} about={threadId} jump={place ? {...place, id: on!} : null} /> : null}
+		</Box>
+	);
+};
+
+// A message whole, under the results you pinned, which stay over any message and
+// take at most this much of the height.
+const MOST_PINNED = 0.5;
+export const MessageColumn = ({
+	turn,
 	results,
-	threadId,
-	width,
 	pins,
-	folded,
-	about,
+	opened,
+	width,
+	on,
 	seenAt,
-	reading,
 	mouse,
-	readingMouse,
+	pinnedMouse,
 }: {
+	turn: Turn | null;
+	// Every result of the thread, and the ones you pinned, by id.
 	results: Result[];
-	threadId: string;
-	width: number;
 	pins: string[];
-	folded: (r: Result, nth: number) => boolean;
-	// The result the message you are on is about.
-	about: string | null;
+	// Whether a result that isn't this message's own is open.
+	opened: (r: Result) => boolean;
+	width: number;
+	// The line of the inbox you are on.
+	on: string | null;
 	seenAt: number;
-	reading: Reading | null;
 	mouse: PaneMouse;
-	readingMouse: PaneMouse;
+	pinnedMouse: PaneMouse;
 }) => {
 	const [box, height] = useHeight();
 	const w = width - 3;
-	const {rows, at} = useMemo(() => (results.length ? resultRows(results, w, {pinned: r => pins.includes(r.id), folded, on: about, seenAt}) : {rows: plainRows(copy.desk.noResults, w, {color: c.muted}), at: new Map<string, number>()}), [results, w, pins, folded, about, seenAt]);
-	const text = useMemo(
-		() => (reading ? [...(reading.link ? [[{text: copy.desk.openPage, color: c.accent, underline: true, link: reading.link}], [{text: ''}]] : []), ...markdownRows(reading.markdown, w)] : []),
-		[reading?.id, reading?.markdown, reading?.link, w],
+	const day = new Date().toDateString();
+	const pinned = useMemo(() => resultsRows(results.filter(r => pins.includes(r.id)), w, {on, seenAt, opened, pinned: () => true}).rows, [results, pins, w, on, seenAt, opened]);
+	const {rows, at} = useMemo(
+		() => (turn ? messageRows(turn, results.filter(r => r.turn !== turn.id && !pins.includes(r.id)), w, {on, seenAt, now: Date.now(), pinned: r => pins.includes(r.id), opened}) : {rows: [[{text: copy.desk.noMessage, color: c.muted}]], at: new Map<string, {from: number; to: number}>()}),
+		[turn, results, pins, w, on, seenAt, opened, day],
 	);
-	const under = !text.length || height === null ? 0 : height < TWO_PANES_MIN || !results.length ? height : Math.min(text.length + 2, Math.max(4, Math.floor(height * MOST_READING)));
-	// Its heading and the blank row under that, where there is room for them. By
-	// itself it has the line over this side for a heading.
-	const headed = results.length && under > (height !== null && height < TWO_PANES_MIN ? 3 : 0) ? 2 : 0;
-	const from = about === null ? undefined : at.get(about);
+	const over = pinned.length && height !== null ? Math.min(pinned.length + 1, Math.max(3, Math.floor(height * MOST_PINNED))) : 0;
+	const place = on === null ? undefined : at.get(on);
 	return (
 		<Box ref={box} width={width} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1} overflow="hidden">
 			{height === null ? null : (
 				<>
-					{height > under ? <RowsPane rows={rows} width={width - 1} height={height - under} mouse={mouse} about={`${threadId} ${pins.join(' ')}`} jump={from === undefined ? null : {from, to: from + 3, id: about!}} /> : null}
-					{under ? (
+					{over ? (
 						<>
-							{headed ? <RowView row={[{text: '── ', color: c.subtle}, {text: reading!.title, color: c.muted, bold: true}, {text: ` ${'─'.repeat(Math.max(0, w - reading!.title.length - 4))}`, color: c.subtle}]} /> : null}
-							{headed ? <RowView row={[]} /> : null}
-							<RowsPane rows={text} width={width - 1} height={under - headed} mouse={readingMouse} about={reading!.markdown} />
+							<RowsPane rows={pinned} width={width - 1} height={over - 1} mouse={pinnedMouse} about={pins.join(' ')} />
+							<Text color={c.subtle}>{'─'.repeat(w)}</Text>
 						</>
 					) : null}
+					{height > over ? <RowsPane rows={rows} width={width - 1} height={height - over} mouse={mouse} about={turn?.id ?? ''} jump={place ? {...place, id: on!} : null} /> : null}
 				</>
 			)}
 		</Box>
@@ -288,13 +277,3 @@ export const VerticalRule = ({children}: {children: ReactNode}) => (
 		{children}
 	</Box>
 );
-
-// The rest of a message, for the pane under the results: what it came with, or
-// else what the agent wrote just before it. Null when the line said it all.
-export const restOf = (n: News, before: (place: string) => string | null): Reading | null => {
-	const link = n.link ?? null;
-	const rest = (title: string, markdown: string | null) => (markdown === null ? null : {id: n.id, title, markdown, link});
-	if (link !== null) return rest(copy.desk.page, n.detail ?? '');
-	if (n.detail !== null && n.kind !== 'answer') return rest(copy.desk.wholeMessage, n.detail);
-	return n.kind === 'found' || n.kind === 'did' || n.kind === 'decided' || n.kind === 'problem' ? rest(copy.desk.wrote, before(n.place)) : null;
-};

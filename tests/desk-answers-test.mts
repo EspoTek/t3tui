@@ -1,7 +1,9 @@
 // Answers to what a thread's agent needs from you, against a made-up T3 that takes
 // messages as the real one does: into the turn that is running, behind it, or as
-// a new turn. Something is off your desk for exactly as long as an answer to it
-// stands, in every window of t3tui, and back when the answer is taken back.
+// a new turn. Something is off your desk for exactly as long as an answer to it, or
+// anything else you wrote after it, stands, in every window of t3tui, and back when
+// that is taken back. What you dismiss is off this machine's, and its agent is told
+// with your next message.
 //   npx tsx tests/desk-answers-test.mts
 import {createServer} from 'node:http';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -10,7 +12,10 @@ import {join} from 'node:path';
 import {WebSocketServer, type WebSocket} from 'ws';
 import {fakeT3Process} from './fake-t3.mts';
 import {until} from './until.mts';
-import {needsYou} from '../src/desk/tools/needs_you.ts';
+import {EARLIER} from '../src/desk/tools/earlier.ts';
+
+// The calls here are as builds 115 to 121 made them, which are in T3's record for good.
+const needsYou = EARLIER[0]!;
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-answers-'));
 for (const [name, file] of [['HOME', ''], ['T3CODE_HOME', 't3'], ['T3TUI_TOKENS', 'tokens.json'], ['T3TUI_SETTINGS', 'settings.json'], ['T3TUI_DESK', 'desk.json']] as const) process.env[name] = join(dir, file);
@@ -160,13 +165,13 @@ const state = (b: typeof here, id: string) => {
 	const s = b.snapshot();
 	const d = s.details[id];
 	const t = s.threads.find(x => x.id === id);
-	return d && t ? {asking: t.asking, reason: t.reason, listed: d.desk.needs.length, prompts: d.requests.length, news: d.desk.news.map(n => n.kind).join()} : null;
+	return d && t ? {needs: t.needs, reason: t.reason, listed: d.desk.needs.length, prompts: d.requests.length, given: d.desk.turns.flatMap(t => t.asked.map(a => a.answer)).join()} : null;
 };
-const both = async (name: string, id: string, open: boolean, news: string) => {
+const both = async (name: string, id: string, open: boolean, given: string) => {
 	const want = open ? 1 : 0;
 	const right = (b: typeof here) => {
 		const s = state(b, id);
-		return s !== null && s.asking === want && s.listed === want && s.prompts === want && s.news === news;
+		return s !== null && s.needs === want && s.listed === want && s.prompts === want && s.given === given;
 	};
 	await until(() => right(here) && right(other));
 	check(name, right(here) && right(other), Object.fromEntries(Object.entries(windows).map(([k, b]) => [k, state(b, id)])));
@@ -182,7 +187,7 @@ other.openThread('steers');
 await both('a question its agent asked and stopped at waits, in both windows', 'idle', true, '');
 here.openThread('idle');
 await answer('idle');
-await both('answered, it is off the desk and in the news', 'idle', false, 'answer');
+await both('answered, it is off the desk, and in the message that asked', 'idle', false, 'B');
 const mine = threads.get('idle')!.items.at(-1)!['id'] as string;
 await here.rewind('idle', mine);
 await both('rewound to before the answer, it waits again', 'idle', true, '');
@@ -194,14 +199,14 @@ await answer('queues');
 await both('with your answer still in the queue, no window asks again', 'queues', false, '');
 const third = createT3Backend();
 await until(() => state(third, 'queues') !== null);
-check('nor does a t3tui started since', state(third, 'queues')?.asking === 0 && state(third, 'queues')?.news === '', state(third, 'queues'));
+check('nor does a t3tui started since', state(third, 'queues')?.needs === 0 && state(third, 'queues')?.given === '', state(third, 'queues'));
 await here.cancelQueued('queues');
 await both('taken back out of the queue, it is asked again', 'queues', true, '');
 
 other.openThread('idle');
 here.openThread('steers');
 await answer('steers');
-await both('an answer on its way into the turn counts', 'steers', false, 'answer');
+await both('an answer on its way into the turn counts', 'steers', false, 'B');
 await here.interrupt('steers');
 await both('stopped before the agent read it, it doesn’t', 'steers', true, '');
 
@@ -210,11 +215,11 @@ const seen = (b: typeof here, id: string) => {
 	const s = b.snapshot();
 	const d = s.details[id];
 	const t = s.threads.find(x => x.id === id);
-	return d && t && {needs: t.needs, asking: t.asking, clear: t.clear, are: d.desk.needsAre, listed: d.desk.needs.map(n => n.id).join(), prompts: d.requests.map(r => (r.kind === 'question' ? r.items.length : 0)).join()};
+	return d && t && {needs: t.needs, reason: t.reason, clear: t.clear, are: d.desk.needsAre, listed: d.desk.needs.map(n => n.id).join(), prompts: d.requests.map(r => (r.kind === 'question' ? r.items.length : 0)).join()};
 };
 await until(() => seen(here, 'several')?.needs === 4 && seen(here, 'silent') !== undefined);
 const all = seen(here, 'several')!;
-check('all of it counts on its thread, and what to do away from here isn’t asked', all.needs === 4 && all.asking === 3 && !all.clear, all);
+check('all of it counts on its thread', all.needs === 4 && !all.clear, all);
 check('what to answer and to run is one prompt, and an errand one of its own', all.prompts === '3,1', all);
 const quiet = seen(here, 'silent')!;
 check('an agent that only wrote it in its reply hasn’t said, and isn’t taken to need nothing', quiet.are === 'unsaid' && quiet.needs === 0 && !quiet.clear, quiet);
@@ -237,6 +242,43 @@ event(threads.get('approving')!, 'turn-item', item('list-2', 'dynamic_tool', 'r1
 await until(() => kinds() === 'What next?');
 check('what the agent needs takes the place of an approval you have just given', kinds() === 'What next?', kinds());
 
+// ---- anything else you write ---------------------------------------------------------------------
+const listed = (b: typeof here, id: string) => {
+	const d = b.snapshot().details[id]?.desk;
+	return d && `${d.needs.map(n => n.id).join()}|${d.passed.map(n => n.id).join()}`;
+};
+here.openThread('several');
+await until(() => listed(here, 'several') === 'old,|' || listed(here, 'several') === 'old|');
+const sending = here.send('several', 'Keep it. And make it blue.', []);
+check('what was asked before no longer waits, from the moment you send it', listed(here, 'several') === '|old' && here.snapshot().threads.find(t => t.id === 'several')!.needs === 0, listed(here, 'several'));
+await sending;
+await until(() => listed(other, 'several') === '|old');
+check('nor in the other window, once T3 has it', listed(here, 'several') === '|old' && listed(other, 'several') === '|old', [listed(here, 'several'), listed(other, 'several')]);
+const asks = (id: string, items: Rec[]) => event(several, 'turn-item', item(id, 'dynamic_tool', several.runs.at(-1)!['id'], {toolName: `t3tui.${needsYou.name}`, input: {answer: null, items}, startedAt: iso(Date.now())}));
+asks('list-3', [{id: 'old', kind: 'question', text: 'Keep the old one?'}, {id: 'plug', kind: 'action', text: 'Plug the board in'}]);
+await until(() => listed(here, 'several') === 'old,plug|' && listed(other, 'several') === 'old,plug|');
+check('listed again by its agent, it waits again', listed(here, 'several') === 'old,plug|' && listed(other, 'several') === 'old,plug|', [listed(here, 'several'), listed(other, 'several')]);
+
+here.dismissNeeds('several', here.snapshot().details['several']!.desk.needs.filter(n => n.id === 'plug'));
+check('one you dismiss is off the list at once, and sends nothing', listed(here, 'several') === 'old|' && here.snapshot().threads.find(t => t.id === 'several')!.needs === 1 && several.messages.at(-1)!['text'] === 'Keep it. And make it blue.', listed(here, 'several'));
+asks('list-4', [{id: 'old', kind: 'question', text: 'Keep the old one?'}, {id: 'plug', kind: 'action', text: 'Plug in the board'}]);
+await until(() => several.items.at(-1)!['id'] === 'list-4' && listed(here, 'several') === 'old|');
+check('and stays off when its agent, which hasn’t heard, lists it again', listed(here, 'several') === 'old|', listed(here, 'several'));
+await here.send('several', 'Go on.', []);
+const payload = (m: Rec) => m['context'].records[0].payload as Rec;
+check('its agent is told with your next message', JSON.stringify(payload(several.messages.at(-1)!)['dismissed']) === '[{"id":"plug","text":"Plug the board in"}]', payload(several.messages.at(-1)!));
+await until(() => listed(here, 'several') === '|old');
+await here.send('several', 'And on.', []);
+check('once', payload(several.messages.at(-1)!)['dismissed'] === undefined, payload(several.messages.at(-1)!));
+
+here.openThread('silent');
+const starting = here.send('silent', 'Which is faster?', []);
+const begun = here.snapshot().details['silent']!.desk;
+check('one that starts a turn is the start of the news at once', begun.turns.length === 2 && begun.turns[begun.since]?.yours?.text === 'Which is faster?' && begun.turns[0]!.line === 'It works. Shall I deploy it?', begun.turns);
+await starting;
+await until(() => here.snapshot().details['silent']!.desk.turns[1]?.id === 'r2');
+check('and stays so when T3 has it', here.snapshot().details['silent']!.desk.turns.map(t => t.yours?.text).join() === 'go,Which is faster?', here.snapshot().details['silent']!.desk.turns);
+
 // ---- a secret T3 asks for ----------------------------------------------------------------------
 const secretNow = (b: typeof here) => {
 	const s = seen(b, 'secret');
@@ -247,7 +289,7 @@ other.openThread('secret');
 await until(() => secretNow(here)?.prompt === 'secret' && secretNow(other)?.secrets !== '');
 const card = secretNow(here)!;
 check('T3’s card for a password is under what needs you, by its label, and its masked prompt is up', card.secrets === 'Laptop login password' && card.prompt === 'secret' && card.listed === '', card);
-check('and it counts on its thread, as something to answer', card.needs === 1 && card.asking === 1 && !card.clear && card.reason === 'question', card);
+check('and it counts on its thread, as something to answer', card.needs === 1 && !card.clear && card.reason === 'question', card);
 await here.answerSecret(here.snapshot().details['secret']!.requests[0] as Parameters<typeof here.answerSecret>[0], {'': 'not-a-real-one'});
 check('typed, it is gone at once, before T3 says so', secretNow(here)?.secrets === '' && secretNow(here)?.needs === 0 && secretNow(here)?.prompt === '', secretNow(here));
 event(secret, 'turn-item', {...secret.items[1]!, status: 'completed', secretStatus: 'saved'});

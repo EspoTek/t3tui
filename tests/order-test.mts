@@ -1,9 +1,10 @@
 // The thread list keeps its order: a thread moves only when it changes section.
+import {sectionOf} from '../src/ui/ui.tsx';
 import {navOrder} from '../src/ui/Sidebar.tsx';
 import {kicked} from '../src/t3/backend.ts';
 import type {Thread} from '../src/ui/model.ts';
 const t = (id: string, status: Thread['status'], updatedAt: number, startedAt: number | null = null): Thread =>
-	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status, reason: null, asking: 0, needs: 0, clear: false, answered: false, shelved: false, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
+	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status, reason: null, needs: 0, clear: false, answered: false, shelved: false, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
 let failures = 0;
 const eq = (name: string, got: string, want: string) => { const ok = got === want; if (!ok) failures++; console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : `got ${got}, want ${want}`); };
 const ids = (ts: Thread[]) => navOrder(ts).map(x => x.id).join(' ');
@@ -26,4 +27,8 @@ eq('a kicked thread that needs attention is in Kicked', String(kicked('attention
 eq('a kicked thread that is working stays in Kicked', String(kicked('working', ['shelved'])), 'true');
 eq('a kicked thread that was settled is not in Kicked', String(kicked('settled', ['shelved'])), 'false');
 eq('nor is a settled thread without the tag', String(kicked('settled', [])), 'false');
+// What waits on you is in Needs attention, whatever its agent is doing meanwhile.
+eq('a thread at work that waits on you is in Needs attention', sectionOf({...t('x', 'working', 1), needs: 1}), 'attention');
+eq('one that waits on nobody is in Working', sectionOf(t('x', 'working', 1)), 'working');
+eq('and a kicked one stays kicked', sectionOf({...t('x', 'working', 1), needs: 1, shelved: true}), 'shelved');
 process.exit(failures ? 1 : 0);

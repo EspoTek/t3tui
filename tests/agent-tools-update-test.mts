@@ -5,8 +5,9 @@ import {execFileSync, spawn} from 'node:child_process';
 import {cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {news} from '../src/desk/tools/news.ts';
-import {todo} from '../src/desk/tools/todo.ts';
+import {TOOLS} from '../src/desk/tools/index.ts';
+import {progress} from '../src/desk/tools/progress.ts';
+import {tell} from '../src/desk/tools/tell.ts';
 import {until} from './until.mts';
 
 let failures = 0;
@@ -63,19 +64,19 @@ const start = (newer: boolean) => {
 	};
 };
 
-// The next version: the news tool described another way, and no todo tool any more.
+// The next version: one tool described another way, and one gone.
 const next = join(work, 'next');
 cpSync(installed, next, {recursive: true});
 const file = join(next, 'agent-tools-offer.mjs');
 const before = readFileSync(file, 'utf8');
-const after = before.replace('NEWS, under NEEDS YOU', 'NEWS OF THE NEXT VERSION, under NEEDS YOU').replace(/server: SERVER,/, 'server: SERVER, next: TOOLS.splice(TOOLS.findIndex((t) => t.name === "todo"), 1),');
+const after = before.replace('One line on the user', 'NEXT VERSION: one line on the user').replace(/server: SERVER,/, 'server: SERVER, next: TOOLS.splice(TOOLS.findIndex((t) => t.name === "how_far_along_you_are"), 1),');
 check('the next version is another one', after.includes('NEXT VERSION') && after.includes('next: TOOLS.splice'));
 writeFileSync(file, after);
 
 const agents = [start(false), start(true)];
 await Promise.all(agents.map(a => a.open()));
-const line = {items: [{kind: 'did', text: 'It works.'}]};
-for (const a of agents) check('an agent starts with the tools that are installed', (await a.tools()).some(t => t.name === todo.name) && !(await a.call(news.name, line)).isError);
+const line = {kind: 'done', line: 'It works.'};
+for (const a of agents) check('an agent starts with the tools that are installed', (await a.tools()).some(t => t.name === progress.name) && !(await a.call(tell.name, line)).isError);
 await until(() => agents.every(a => a.told() === 0));
 
 renameSync(installed, join(work, 'before'));
@@ -84,13 +85,13 @@ rmSync(join(work, 'before'), {recursive: true});
 await until(() => agents.every(a => a.told() > 0));
 for (const [a, how] of [[agents[0]!, 'the older protocol'], [agents[1]!, 'the newer one']] as const) {
 	const tools = await a.tools();
-	check(`an update reaches a program that is running, over ${how}`, tools.some(t => t.description.startsWith('NEWS OF THE NEXT VERSION')), tools.map(t => t.description.slice(0, 40)));
-	check('with a tool that was dropped gone', !tools.some(t => t.name === todo.name) && tools.length === 3, tools.map(t => t.name));
+	check(`an update reaches a program that is running, over ${how}`, tools.some(t => t.description.startsWith('NEXT VERSION')), tools.map(t => t.description.slice(0, 40)));
+	check('with a tool that was dropped gone', !tools.some(t => t.name === progress.name) && tools.length === TOOLS.length - 1, tools.map(t => t.name));
 	check('its agent is told once', a.told() === 1, a.told());
-	check('and its calls go on being answered', (await a.call(news.name, line)).content[0]!.text.startsWith('On their screen.'));
+	check('and its calls go on being answered', (await a.call(tell.name, line)).content[0]!.text.startsWith('On their screen.'));
 }
 renameSync(installed, join(work, 'removed'));
-check('with t3tui removed it goes on', !(await agents[1]!.call(news.name, line)).isError);
+check('with t3tui removed it goes on', !(await agents[1]!.call(tell.name, line)).isError);
 check('and it ends when T3 closes it', (await Promise.all(agents.map(a => a.end()))).every(code => code === 0));
 
 rmSync(work, {recursive: true});

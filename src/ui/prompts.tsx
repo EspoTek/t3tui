@@ -8,6 +8,7 @@ import {RowView, plainRows, planBoxRows} from './Transcript.tsx';
 import {isCtrl, isText, useKeys, type Handler, type PasteHandler} from './keys.tsx';
 import {markdownOpens} from './links.ts';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import {markdownRows} from './markdown.tsx';
 import type {Row, Span} from './rows.ts';
 import {trunc, wrapText} from './ui.tsx';
 import * as ed from './editor.ts';
@@ -365,7 +366,7 @@ export const QuestionPrompt = ({
 	};
 	// The typed answer of each question as it is edited; drafts hold its text.
 	const lines = useLive<Record<string, Line>>(() => Object.fromEntries(items.map(q => [q.id, newLine(draftOf(q).custom)])));
-	const rows = useLive<number[]>(() => items.map(q => (before[q.id]?.custom ? q.options.length : 0)));
+	const rows = useLive<number[]>(() => items.map(q => (before[q.id]?.custom || (q.typeFirst && !before[q.id]?.selected.length) ? q.options.length : 0)));
 	const questionAt = (t: number) => (t < items.length ? items[t]! : null);
 	const answersNow = () => Object.fromEntries(items.map(x => [x.id, resolveAnswer(x, drafts.get()[x.id]!)]));
 	const setRow = (r: number) => rows.set(rs => rs.map((x, i) => (i === tab.get() ? r : x)));
@@ -420,9 +421,11 @@ export const QuestionPrompt = ({
 				if (key.return) submit();
 				return;
 			}
-			const last = Math.max(0, q.options.length - (q.allowCustom ? 0 : 1));
+			const last = Math.max(0, q.options.length - (q.allowCustom ? 0 : 1) + (q.leave ? 1 : 0));
+			const leaveRow = q.leave ? last : -1;
 			if (key.upArrow) return setRow(Math.max(0, row - 1));
 			if (key.downArrow) return setRow(Math.min(last, row + 1));
+			if (row === leaveRow && key.return) return q.leave!.run();
 			if (row === customRow) {
 				if (key.return) return advance(q);
 				const edited = editField(line, input, key);
@@ -435,6 +438,7 @@ export const QuestionPrompt = ({
 				setRow(Number(input) - 1);
 				return pick(q, Number(input) - 1);
 			}
+			if (q.leave && input === String(last + 1)) return setRow(leaveRow), q.leave.run();
 			// Anything else typed goes to the typed answer.
 			if (q.allowCustom && (isText(input, key) || key.backspace)) {
 				setRow(customRow);
@@ -493,7 +497,7 @@ export const QuestionPrompt = ({
 			}),
 			BLANK,
 			optionRow({selected: true, n: 1, label: copy.question.submit, width}),
-			...footerRows([copy.question.footer.send, copy.question.footer.tabs, request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel].join(' · ')),
+			...footerRows([copy.question.footer.send, copy.question.footer.tabs, request.ask ? copy.question.footer.later : request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel].join(' · ')),
 		];
 		return <PromptRows rows={reviewRows} width={width} mouse={mouse} />;
 	}
@@ -517,7 +521,7 @@ export const QuestionPrompt = ({
 				check: q.multiSelect || draft.selected.length ? draft.selected.includes(o.value) : undefined,
 				round: !q.multiSelect,
 			}),
-			...(o.description ? [[gap(6), {text: trunc(o.description, listW - 7), color: c.muted}]] : []),
+			...(o.description ? plainRows(o.description, listW - 7, {color: c.muted}).map((row): Row => [gap(6), ...row]) : []),
 		]),
 		...(q.allowCustom
 			? [
@@ -530,6 +534,7 @@ export const QuestionPrompt = ({
 					],
 				]
 			: []),
+		...(q.leave ? [optionRow({selected: row === q.options.length + (q.allowCustom ? 1 : 0), n: q.options.length + (q.allowCustom ? 2 : 1), label: q.leave.label, width: listW}), [gap(6), {text: q.leave.description, color: c.muted}] as Row] : []),
 	];
 	const border = (text: string): Row => [{text, color: c.muted, chrome: true}];
 	const previewBox: Row[] =
@@ -546,12 +551,13 @@ export const QuestionPrompt = ({
 	const footer = [
 		q.multiSelect ? copy.question.footer.toggle : copy.question.footer.select,
 		...(tabs > 1 ? [copy.question.footer.tabs] : []),
-		request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel,
+		request.ask ? copy.question.footer.later : request.dismissible ? copy.question.footer.dismiss : copy.question.footer.cancel,
 	].join(' · ');
 	const drawn: Row[] = [
 		...headRows(q.header || q.question, request.from, more, width),
 		...tabBar,
-		...(q.header || tabs > 1 ? [BLANK, ...textRows(q.question, width)] : []),
+		...(q.header || tabs > 1 ? [BLANK, ...textRows(q.question, width, q.about ? {bold: true} : {})] : []),
+		...(q.about ? [BLANK, ...inset(markdownRows(q.about, width - 2))] : []),
 		BLANK,
 		...(side ? beside(list, listW, previewBox) : [...list, ...(previewBox.length ? [BLANK, ...inset(previewBox, 2)] : [])]),
 		...footerRows(footer),

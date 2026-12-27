@@ -43,9 +43,11 @@ export const modeLook = (mode: string) => {
 };
 
 export type Section = 'attention' | 'working' | 'shelved' | 'settled';
-// A thread at work whose agent is asking you something needs you, and carries
-// on meanwhile.
-export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.asking && t.status === 'working' ? 'attention' : t.status);
+// A thread at work in which something waits on you needs you, and carries on
+// meanwhile: a question, and just as much something only you can do. (It was only the
+// questions until 27 Dec 2026, when three threads waited on you under Working, one of
+// them held up until you plugged a phone in.)
+export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.needs && t.status === 'working' ? 'attention' : t.status);
 export const sectionColor: Record<Section, string | undefined> = {
 	attention: c.attention,
 	working: c.working,

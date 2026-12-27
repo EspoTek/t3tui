@@ -1,39 +1,46 @@
+import {createHash} from 'node:crypto';
 import {deskTool} from './tools/index.ts';
-import {oneMoney} from './money.ts';
-import type {Entry, Measure, NeedItem} from './tools/tool.ts';
-import {lastSentence, plain, tablesIn, type Table} from './words.ts';
+import type {Body, Correction, Entry, NeedItem} from './tools/tool.ts';
+import {CONTINUE_TEXT} from '../ui/model.ts';
+import {headline, lastSentence, plain} from './words.ts';
 
-// What a thread has put on your desk: the answer to what you last asked, what it
-// needs from you, its news, what is left to do, what hasn't been tested, and its
-// results. All of it is worked out
-// from T3's record of the thread, by the one function below, each time that
-// record changes. Nothing is kept anywhere else, so a rewind, a fork or a move
-// to another machine needs no care, and the agents' tools (server.ts) read back
-// exactly what you see.
+// What a thread has for you, as an inbox: each turn of its agent is one message
+// to you, which holds its reply, what it told you on the way, the results it filed
+// and what it asked. Above them is what still waits on you, and below what is left
+// to do and what hasn't been tested. All of it is worked out from T3's record of
+// the thread, by the one function below, each time that record changes. Nothing is
+// kept anywhere else, so a rewind, a fork or a move to another machine needs no
+// care, and the agents' tools (server.ts) read back exactly what you see.
 //
-// The agent running the thread puts it there with its tools (tools/), and nothing
-// is read out of what it writes, except that a table in a reply is a result. So
-// what it hasn't said isn't known, and the desk says that rather than nothing.
+// A reply is a message whatever its agent did with the tools (tools/), so a thread
+// whose agent has none, or forgets them, has its inbox all the same. The tools are
+// for what a reply can't do: tell you something while the work goes on, say what
+// waits on you, and keep a table up to date. No other model reads or sums up what
+// an agent writes.
+//
+// What an agent tells you while it works is a guess at what will matter. When it
+// hands a turn over it says, with hindsight, what still does, and that takes the
+// place of the rest.
 
-export type NewsKind =
+export type NoteKind =
 	// Told with the tools.
-	| 'found' | 'did' | 'decided' | 'problem' | 'result'
+	| 'found' | 'did' | 'decided' | 'problem'
+	// What is true instead of something it told you before.
+	| 'correction'
 	// A run that failed.
 	| 'failed'
 	// A message it sent you with T3's own tool for that, and a page it made.
-	| 'sent' | 'page'
-	// A question with what you answered.
-	| 'answer';
-// `place` is the T3 item it is from: where it is in the conversation. `detail`
-// is Markdown, and null when `text` says it all. For an answer, `text` is the
-// question and `detail` what you said. `link` is what a page opens by.
-export type News = {id: string; kind: NewsKind; at: number; text: string; detail: string | null; place: string; link?: string};
-// The kinds that are counted as news, here and in the thread list: all but
-// what you said yourself.
-export const COUNTED = new Set<NewsKind>(['found', 'did', 'decided', 'problem', 'result', 'failed', 'sent', 'page']);
-// Something that waits on you. `place` and `at` are where and when the agent first
-// put it in these words, and `key` tells it from anything else on any desk.
-export type Need = NeedItem & {key: string; place: string; at: number};
+	| 'sent' | 'page';
+// Something it told you in a turn, on one line. `place` is the T3 item it is from:
+// where it is in the conversation. `detail` is Markdown, and null when `text` says
+// it all. `link` is what a page opens by.
+// `takenBack`: its agent has since said that it isn't true, and what is, if it said.
+export type Note = {id: string; kind: NoteKind; at: number; text: string; detail: string | null; place: string; takenBack: TakenBack; link?: string};
+export type TakenBack = {now: string | null} | null;
+// Something that waits on you. `turn`, `place` and `at` are where and when the
+// agent first put it in these words, and `key` tells it from anything else on any
+// desk.
+export type Need = NeedItem & {key: string; turn: string; place: string; at: number};
 // Something to do away from this screen, for when you get to it: nothing to answer,
 // and no command to run here.
 export const isErrand = (n: Need) => n.kind === 'action' && n.command === null;
@@ -45,22 +52,52 @@ export type Secret = {key: string; label: string; reason: string; place: string;
 // Whether a turn item is such a card, still waiting for you.
 export const isPendingSecret = (it: {type: string; [k: string]: unknown}): boolean => it.type === 'secret_request' && it['secretStatus'] === 'pending';
 export type Todo = {text: string; state: 'open' | 'doing' | 'done'};
-// `before` is the rows as they were before the last change to them, when the
-// columns are still the same ones; null for a result that hasn't changed.
-export type Result = {id: string; place: string; at: number; title: string | null; takeaway: string | null; columns: string[]; rows: string[][]; measure: Measure | null; before: string[][] | null};
+// Something the agent made to be looked at, as it is now. `turn` is the one it last
+// changed in. `up`: it is still right and useful, as its agent said when it last
+// handed over. `before` is the rows of a table as they were before the last change to
+// them, when its columns are still the same ones; null for one that hasn't changed.
+export type Result = {id: string; turn: string; place: string; at: number; title: string; takeaway: string | null; body: Body; up: boolean; before: string[][] | null};
 // When the agent expects to finish, and when it first said it would, since you
 // last wrote to it. `over`: the run it was said in has ended, so once it is past
 // it says nothing about the next.
 export type Eta = {finish: number; first: number; at: number; over: boolean};
-// The agent's direct answer to your last message, `asked` in its first line, until
-// you write the next. `reply` is the reply that ended that turn, by its place, or
-// null while the turn goes on. `filed`: it filed a result in it as well.
-export type Reply = {text: string; asked: string | null; at: number; place: string; reply: string | null; filed: boolean};
-export type Desk = {
-	answer: Reply | null;
+// One turn of the agent, as the message it is to you.
+export type Turn = {
+	// T3's run.
+	id: string;
+	// When it was last heard from in it.
+	at: number;
+	// What you wrote in it, in plain words, and when you last did; null when the agent
+	// went on by itself, as it does when something it left running has finished.
+	yours: {text: string; at: number; place: string} | null;
+	// What it comes to, for a line of the list: the answer the agent gave with its
+	// tool, or else the first sentence of its reply. Null until there is either.
+	line: string | null;
+	// Whether that is the agent's own answer.
+	answered: boolean;
+	// Whether its agent has taken that back since, as of a note.
+	takenBack: TakenBack;
+	// The reply that ended it, whole. Null while it goes on, and when it was stopped
+	// or failed.
+	reply: {text: string; at: number; place: string} | null;
+	going: boolean;
 	// Oldest first.
-	news: News[];
+	notes: Note[];
+	// Those that last changed in it.
+	results: Result[];
+	// What it asked that you have answered.
+	asked: {question: string; answer: string}[];
+};
+export type Desk = {
+	// Oldest first. Only the ones with something in them for you.
+	turns: Turn[];
+	// Where in `turns` your last message is: from there on it is news.
+	since: number;
 	needs: Need[];
+	// What waited on you when you last wrote something of your own, and its agent
+	// hasn't listed again since. What you wrote may well have settled it, and only
+	// the agent can tell, so it no longer counts as waiting.
+	passed: Need[];
 	// T3's own cards that wait for a secret from you, oldest first: listed and
 	// counted with what needs you, though the agent never put them there.
 	secrets: Secret[];
@@ -68,18 +105,20 @@ export type Desk = {
 	// that turn without saying. `off`: there is nothing to say yet, or an empty list
 	// would be no news (the thread is settled, or T3 itself waits on you in it).
 	needsAre: 'said' | 'unsaid' | 'off';
-	// Its latest reply, by its place. Null when it hasn't replied yet.
-	reply: string | null;
 	todo: Todo[];
 	untested: string[];
-	// The one that changed last comes first.
+	// All the agent has shown you. The one that changed last comes first.
 	results: Result[];
 	eta: Eta | null;
 	// The last thing the agent wrote in the run that is going now, until there is
 	// news as new as that.
 	now: {text: string; at: number; place: string} | null;
 };
-export const EMPTY: Desk = {answer: null, news: [], needs: [], secrets: [], needsAre: 'off', reply: null, todo: [], untested: [], results: [], eta: null, now: null};
+export const EMPTY: Desk = {turns: [], since: 0, needs: [], passed: [], secrets: [], needsAre: 'off', todo: [], untested: [], results: [], eta: null, now: null};
+// Its latest message with a reply in it, or an answer.
+export const latestOf = (d: Pick<Desk, 'turns'>): Turn | null => d.turns.findLast(t => t.line !== null) ?? null;
+// When you last wrote in the thread, or 0.
+export const wroteAt = (d: Pick<Desk, 'turns'>): number => d.turns.findLast(t => t.yours !== null)?.yours?.at ?? 0;
 
 // T3's records, as far as the desk reads them.
 export type DeskItem = {id: string; type: string; status: string; startedAt: string | null; updatedAt: string; [k: string]: unknown};
@@ -100,20 +139,46 @@ export type DeskRecord = {
 
 // Your answers go to the agent as a message, with a record of which needs they are
 // to beside the machine it was sent from (sent-from.ts), in the context T3 keeps
-// with a message.
+// with a message. What you dismissed since the message before goes in it too, so
+// that the agent hears of it without a turn of its own.
 export type Answer = {key: string; text: string};
-export const answersOf = (m: DeskMessage | undefined): Answer[] => {
-	const payload = m?.context?.records?.find(r => r.kind === 't3tui')?.payload as {answers?: Answer[]} | undefined;
-	return payload?.answers ?? [];
+export type Told = {answers: Answer[]; dismissed: {id: string; text: string}[]};
+export const toldIn = (m: DeskMessage | undefined): Told => {
+	const payload = m?.context?.records?.find(r => r.kind === 't3tui')?.payload as Partial<Told> | undefined;
+	return {answers: payload?.answers ?? [], dismissed: payload?.dismissed ?? []};
+};
+
+// Something you dismissed without answering it (deskStore.ts). It stays away while
+// its agent lists it in the same words, and in any words until you next write.
+export type Dismissed = {id: string; text: string; at: number};
+export const withoutDismissed = (d: Desk, all: Dismissed[]): Desk => {
+	const wrote = wroteAt(d);
+	const left = (list: Need[]) => list.filter(n => !all.some(x => x.id === n.id && (x.text === n.text || wrote < x.at)));
+	const [needs, passed] = [left(d.needs), left(d.passed)];
+	return needs.length === d.needs.length && passed.length === d.passed.length ? d : {...d, needs, passed};
 };
 
 // Whether you wrote a message yourself: T3's own follow-ups and another agent's
 // messages are user messages too.
 export const isYours = (it: DeskItem, m: DeskMessage | undefined): boolean => (it['createdBy'] ?? m?.createdBy ?? 'user') === 'user' && m?.delegatedCompletion === undefined && m?.notification === undefined;
 
+// A command to the agent's program, or t3tui's own word for picking a turn up again:
+// a message from you with nothing in it for the agent, so it settles nothing.
+export const saysNothing = (text: string): boolean => text.trim() === CONTINUE_TEXT || /^\/[\w:-]+$/.test(text.trim());
+
 const RUNNING = new Set(['preparing', 'starting', 'running', 'waiting']);
 const time = (it: DeskItem) => Date.parse(it.startedAt ?? it.updatedAt);
 const same = (a: string[][], b: string[][]) => a.length === b.length && a.every((r, i) => r.length === b[i]!.length && r.every((x, j) => x === b[i]![j]));
+
+// The short code an agent names something it told you by, to take it back or replace
+// it. It is worked out from where that is in T3's record, so that the tools, which read
+// less of the record, come to the same one.
+export const codeOf = (id: string): string => createHash('sha1').update(id).digest('hex').slice(0, 4);
+export const answerCode = (t: Pick<Turn, 'id'>): string => codeOf(`${t.id}:answer`);
+// Whether that is what an agent means: by its code, or by how it begins, which is how
+// Codex names it.
+const BEGINS = 12;
+export const means = (of: string, code: string, line: string): boolean => of === code || (of.length >= BEGINS && line.toLowerCase().startsWith(of.replace(/[…. ]+$/, '')));
 
 // What each item comes to is remembered against the item, which T3's records
 // keep the same object for until it changes (see `kept` in backend.ts).
@@ -122,22 +187,25 @@ export const entryOf = (it: DeskItem): Entry | null => {
 	if (it.type !== 'dynamic_tool') return null;
 	let entry = entries.get(it);
 	if (entry === undefined) {
-		// A subagent's calls are its own business, and a refused or failed one
-		// never reached you. One still running counts: an agent that calls several
-		// tools at once has them all marked so until the slowest ends.
-		const theirs = it['parentItemId'] == null && it.status !== 'failed' && it.status !== 'cancelled';
-		entry = (theirs && deskTool(String(it['toolName'] ?? ''))?.entry(it['input'])) || null;
+		// A subagent's calls are its own business. One still running counts: an agent
+		// that calls several tools at once has them all marked so until the slowest ends.
+		// So does one that failed on its way, since T3 has all that was in it: 37 of 229
+		// calls in one afternoon failed because the tools' program had gone (27 Dec 2026).
+		// Only one the tools sent back is left out, which is told by asking them again.
+		const tool = it['parentItemId'] == null && it.status !== 'cancelled' ? deskTool(String(it['toolName'] ?? '')) : undefined;
+		const sentBack = it.status === 'failed' && (tool?.check?.(it['input']) ?? null) !== null;
+		entry = (!sentBack && tool?.entry(it['input'])) || null;
 		entries.set(it, entry);
 	}
 	return entry;
 };
-type Written = {lately: string; tables: Table[]};
+type Written = {first: string; lately: string};
 const written = new WeakMap<DeskItem, Written>();
 const read = (it: DeskItem): Written => {
 	let w = written.get(it);
 	if (!w) {
 		const text = String(it['text'] ?? '');
-		written.set(it, (w = {lately: lastSentence(text), tables: text.includes('|') ? tablesIn(text).filter(t => t.columns.length > 1 && t.rows.length > 0) : []}));
+		written.set(it, (w = {first: headline(text), lately: lastSentence(text)}));
 	}
 	return w;
 };
@@ -145,42 +213,35 @@ const read = (it: DeskItem): Written => {
 export const deskOf = ({items, runs, messages, answered = () => null, gave = () => null}: DeskRecord): Desk => {
 	const messageById = new Map(messages.map(m => [m.id, m]));
 	const statusOf = new Map(runs.map(r => [r.id, r.status]));
-	// What each run wrote last, and which runs filed results or said what they need
-	// themselves.
-	const last = new Map<string, DeskItem>();
-	const filed = new Set<string>();
-	const said = new Set<string>();
-	for (const {item: it} of items) {
-		const run = String(it['runId']);
-		if (it.type === 'assistant_message' && String(it['text'] ?? '').trim()) last.set(run, it);
-		const type = entryOf(it)?.type;
-		if (type === 'result') filed.add(run);
-		if (type === 'needs') said.add(run);
+	// In T3's order, which is that of the first thing in each.
+	const turns = new Map<string, Turn>();
+	const turnOf = (id: string): Turn => turns.get(id)!;
+	for (const {item} of items) {
+		const id = String(item['runId']);
+		if (!turns.has(id)) turns.set(id, {id, at: 0, yours: null, line: null, answered: false, takenBack: null, reply: null, going: RUNNING.has(statusOf.get(id) ?? ''), notes: [], results: [], asked: []});
 	}
-
-	const news: News[] = [];
+	// What each run wrote last, and which said what they need.
+	const last = new Map<string, DeskItem>();
+	const said = new Set<string>();
+	// What each handed over that you should still know.
+	const known = new Map<string, Note[]>();
+	const corrections = new Map<string, (Correction & {id: string; at: number})[]>();
+	let yours: Turn | null = null;
 	let needs: Need[] = [];
+	let passed: Need[] = [];
 	const secrets: Secret[] = [];
-	let asked: string | null = null;
-	let answer = null as Reply | null;
 	const results = new Map<string, Result>();
 	let todo: Todo[] = [];
 	let untested: string[] = [];
 	let eta = null as Eta | null;
-	const file = (key: string, r: Omit<Result, 'before'>) => {
-		const old = results.get(key);
-		const before = !old || old.columns.join('\n') !== r.columns.join('\n') ? null : same(old.rows, r.rows) ? old.before : old.rows;
-		// Taken out first, so that the one that changed last is the last one in.
-		results.delete(key);
-		results.set(key, {...r, before});
-	};
 
 	for (const {item: it, own} of items) {
 		const at = time(it);
 		const run = String(it['runId']);
-		// A fork has what it was made with, but not the runs, which had ended.
-		const status = statusOf.get(run) ?? (own ? undefined : 'completed');
-		const add = (kind: NewsKind, text: string, detail: string | null) => text && news.push({id: it.id, kind, at, text, detail, place: it.id});
+		const turn = turnOf(run);
+		// Told twice in a turn, as when a call failed and was made again: once, the
+		// way it was told last. A page made again takes the place of the one before.
+		const add = (note: Omit<Note, 'takenBack'>) => (turn.notes = [...turn.notes.filter(n => n.text !== note.text || n.kind !== note.kind), {...note, takenBack: null}]);
 		if (it.type === 'user_message') {
 			const m = messageById.get(String(it['messageId']));
 			// The answer to a question T3 asked is with that question.
@@ -188,29 +249,32 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			eta = null;
 			// One T3 couldn't get to the agent before the turn was stopped answers
 			// nothing, and T3 says so in the thread.
-			if (it.status === 'cancelled') continue;
-			asked = plain(String(it['text'] ?? '')) || null;
-			answer = null;
-			for (const [n, given] of answersOf(m).entries()) {
-				const need = needs.find(x => x.key === given.key);
+			if (it.status === 'cancelled' || saysNothing(String(it['text'] ?? ''))) continue;
+			const {answers} = toldIn(m);
+			yours = turn;
+			const wrote = answers.length ? answers.map(a => plain(a.text)).join(' · ') : plain(String(it['text'] ?? ''));
+			turn.yours = {text: turn.yours ? `${turn.yours.text} · ${wrote}` : wrote, at, place: it.id};
+			// Answers are to what they name, and leave the rest waiting. Anything else you
+			// write may be about any of it, or mean you have moved on.
+			if (!answers.length) {
+				passed = [...passed, ...needs];
+				needs = [];
+			}
+			for (const given of answers) {
+				const need = [...needs, ...passed].find(x => x.key === given.key);
 				if (!need) continue;
 				needs = needs.filter(x => x !== need);
-				news.push({id: `${it.id}:${n}`, kind: 'answer', at, text: need.text, detail: given.text, place: it.id});
+				passed = passed.filter(x => x !== need);
+				turnOf(need.turn).asked.push({question: need.text, answer: given.text});
 			}
 			continue;
 		}
 		if (it.type === 'assistant_message') {
-			const {tables} = read(it);
-			// An agent that filed its results repeats them in its reply.
-			if (!filed.has(run)) tables.forEach((t, n) => {
-				// One with the name and the columns of an earlier one is that one, newer.
-				const key = t.title === null || tables.some((o, i) => i < n && o.title === t.title) ? `reply:${it.id}:${n}` : `reply:${t.title.toLowerCase()}\n${t.columns.join('\n')}`;
-				file(key, {id: key, place: it.id, at, title: t.title, takeaway: null, columns: t.columns.map(oneMoney), rows: t.rows.map(r => r.map(oneMoney)), measure: null});
-			});
+			if (String(it['text'] ?? '').trim()) last.set(run, it);
 			continue;
 		}
 		if (it.type === 'user_input_request') {
-			for (const [n, a] of (answered(it) ?? []).entries()) news.push({id: `${it.id}:${n}`, kind: 'answer', at, text: a.question, detail: a.answer, place: it.id});
+			turn.asked.push(...(answered(it) ?? []));
 			continue;
 		}
 		if (isPendingSecret(it)) {
@@ -219,57 +283,106 @@ export const deskOf = ({items, runs, messages, answered = () => null, gave = () 
 			continue;
 		}
 		if (it.type === 'error' && it.status === 'failed') {
-			add('failed', String((it['failure'] as {message?: string} | undefined)?.message ?? ''), null);
+			const text = String((it['failure'] as {message?: string} | undefined)?.message ?? '');
+			if (text) add({id: it.id, kind: 'failed', at, text, detail: null, place: it.id});
 			continue;
 		}
 		const given = gave(it);
 		if (given) {
-			// A page made again takes the place of the one before.
-			const old = given.kind === 'page' ? news.findIndex(x => x.kind === 'page' && x.text === given.text) : -1;
-			if (old !== -1) news.splice(old, 1);
-			news.push({id: it.id, at, place: it.id, ...given});
+			add({id: it.id, at, place: it.id, ...given});
 			continue;
 		}
 		const entry = entryOf(it);
 		if (!entry) continue;
 		switch (entry.type) {
-			case 'needs':
+			case 'handover': {
+				said.add(run);
+				// What it doesn't name of what it showed before is over.
+				if (entry.keep !== null) for (const [id, r] of results) if (r.turn !== run) results.set(id, {...r, up: entry.keep.includes(id)});
+				if (entry.untested !== null) untested = entry.untested;
+				if (entry.ahead !== null) todo = entry.ahead.map(text => ({text, state: 'open'}));
+				if (entry.know !== null) {
+					eta = null;
+					known.set(run, entry.know.map((x, n) => ({id: `${it.id}:know:${n}`, kind: x.kind, at, text: x.text, detail: x.detail, place: it.id, takenBack: null})));
+				}
+				corrections.set(run, entry.corrections.map(x => ({...x, id: it.id, at})));
+				if (!own) break;
+				if (entry.answer !== null) Object.assign(turn, {line: plain(entry.answer), answered: true});
 				// One that stays in the same words is the same one, asked when it first was;
 				// what you answered and the agent still lists is asked again.
+				const before = [...needs, ...passed];
+				needs = entry.needs.map((x, n) => ({...(before.find(o => o.id === x.id && o.text === x.text) ?? {key: `${it.id}:${n}`, turn: run, place: placeOf(it.id, n), at}), ...x}));
+				passed = [];
+				break;
+			}
+			case 'ask':
 				if (!own) break;
-				if (entry.answer !== null) answer = {text: entry.answer, asked, at, place: it.id, reply: status === 'completed' ? (last.get(run)?.id ?? null) : null, filed: filed.has(run)};
-				needs = entry.items.map((x, n) => needs.find(o => o.id === x.id && o.text === x.text) ?? {...x, key: `${it.id}:${n}`, place: placeOf(it.id, n), at}).map((o, n) => ({...o, ...entry.items[n]!}));
+				// First, since it is what holds the work up.
+				needs = [{...entry.need, key: `${it.id}:0`, turn: run, place: it.id, at}, ...needs.filter(n => n.id !== entry.need.id)];
+				passed = passed.filter(n => n.id !== entry.need.id);
 				break;
 			case 'news':
-				for (const [n, x] of entry.items.entries()) news.push({id: placeOf(it.id, n), kind: x.kind, at, text: x.text, detail: x.detail, place: placeOf(it.id, n)});
+				if (entry.insteadOf !== null) turn.notes = turn.notes.filter(n => !means(entry.insteadOf!, codeOf(n.id), n.text));
+				for (const [n, x] of entry.items.entries()) add({id: placeOf(it.id, n), kind: x.kind, at, text: x.text, detail: x.detail, place: placeOf(it.id, n)});
 				break;
 			case 'lists':
 				if (entry.todo) todo = entry.todo;
 				if (entry.untested) untested = entry.untested;
-				if (entry.minutesLeft !== null) eta = entry.minutesLeft === 0 ? null : {finish: at + entry.minutesLeft * 60_000, first: eta?.first ?? at + entry.minutesLeft * 60_000, at, over: !RUNNING.has(status ?? '')};
+				if (entry.minutesLeft !== null) eta = entry.minutesLeft === 0 ? null : {finish: at + entry.minutesLeft * 60_000, first: eta?.first ?? at + entry.minutesLeft * 60_000, at, over: !turn.going};
 				break;
-			case 'result': {
-				file(`tool:${entry.id}`, {...entry, id: `tool:${entry.id}`, place: it.id, at});
-				// One line for a result, at the place it last changed.
-				const line = news.findIndex(x => x.kind === 'result' && x.id === `tool:${entry.id}`);
-				if (line !== -1) news.splice(line, 1);
-				news.push({id: `tool:${entry.id}`, kind: 'result', at, text: entry.takeaway ?? entry.title, detail: null, place: it.id});
+			case 'show': {
+				const old = results.get(entry.id);
+				const [was, is] = [old?.body, entry.body];
+				const before = was?.form !== 'table' || is.form !== 'table' || was.columns.join('\n') !== is.columns.join('\n') ? null : same(was.rows, is.rows) ? old!.before : was.rows;
+				const {type: _, ...shown} = entry;
+				// Taken out first, so that the one that changed last is the last one in.
+				results.delete(entry.id);
+				results.set(entry.id, {...shown, turn: run, place: it.id, at, up: true, before});
 			}
 		}
 	}
+
+	for (const [id, it] of last) {
+		// A fork has what it was made with, but not the runs, which had ended.
+		if ((statusOf.get(id) ?? 'completed') !== 'completed') continue;
+		const t = turnOf(id);
+		t.reply = {text: String(it['text']), at: time(it), place: it.id};
+		t.line ??= read(it).first || null;
+	}
+	for (const r of results.values()) turnOf(r.turn).results.push(r);
+	// Once a turn is over, what it handed over takes the place of what its agent said
+	// on the way. What T3 itself has of it, a failure or a message it sent you, stays.
+	const TOLD = new Set<NoteKind>(['found', 'did', 'decided', 'problem']);
+	for (const [id, know] of known) {
+		const t = turnOf(id);
+		if (!t.going) t.notes = [...t.notes.filter(n => !TOLD.has(n.kind)), ...know];
+	}
+	// What was taken back says so where it was said, and what is true is news.
+	for (const [id, list] of corrections)
+		for (const [n, {of, now, id: item, at}] of list.entries()) {
+			const about = [...turns.values()].filter(t => t.id !== id);
+			const turn = about.findLast(t => t.line !== null && means(of, answerCode(t), t.line));
+			const note = about.flatMap(t => t.notes).findLast(x => means(of, codeOf(x.id), x.text));
+			if (turn) turn.takenBack = {now};
+			if (note) note.takenBack = {now};
+			const was = turn?.line ?? note?.text;
+			// One that names nothing it told you is still something it wants you to know.
+			if (now !== null) turnOf(id).notes.push({id: `${item}:correction:${n}`, kind: 'correction', at, text: now, detail: was === undefined ? null : `Before: ~~${was}~~`, place: item, takenBack: null});
+		}
+	for (const t of turns.values()) t.at = t.reply?.at ?? Math.max(t.yours?.at ?? 0, ...t.notes.map(n => n.at), ...t.results.map(r => r.at));
+	const all = [...turns.values()].filter(t => t.yours || t.line !== null || t.notes.length || t.results.length || t.asked.length);
 	const going = runs.filter(r => RUNNING.has(r.status)).map(r => last.get(r.id)).filter(it => it !== undefined).at(-1);
-	const newest = news.reduce((t, x) => Math.max(t, x.at), 0);
+	const newest = Math.max(0, ...all.flatMap(t => t.notes.map(n => n.at)));
 	// The turn that counts is the last one that ended in a reply, or one since that
 	// has said it already.
-	const turn = runs.filter(r => said.has(r.id) || (r.status === 'completed' && last.has(r.id))).at(-1);
-	const reply = runs.filter(r => r.status === 'completed').map(r => last.get(r.id)).filter(it => it !== undefined).at(-1);
+	const told = runs.filter(r => said.has(r.id) || (r.status === 'completed' && last.has(r.id))).at(-1);
 	return {
-		answer,
-		news,
+		turns: all,
+		since: yours ? all.indexOf(yours) : 0,
 		needs,
+		passed,
 		secrets,
-		needsAre: turn === undefined ? 'off' : said.has(turn.id) ? 'said' : 'unsaid',
-		reply: reply?.id ?? null,
+		needsAre: told === undefined ? 'off' : said.has(told.id) ? 'said' : 'unsaid',
 		todo,
 		untested,
 		results: [...results.values()].reverse(),

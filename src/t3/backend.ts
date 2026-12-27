@@ -28,9 +28,10 @@ import {sentFromContext, thisClient} from './sent-from.ts';
 import {readLoginEnd} from './login-end.ts';
 import {claudeLogins} from './claude-login.ts';
 import {copy} from '../ui/copy.ts';
-import {answersOf, deskOf, entryOf, isErrand, isPendingSecret, placeOf, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
+import {dismiss, dismissedIn} from '../ui/deskStore.ts';
+import {deskOf, entryOf, isErrand, isPendingSecret, placeOf, saysNothing, toldIn, withoutDismissed, wroteAt, type Answer, type Desk, type DeskItem, type Need, type Turn} from '../desk/desk.ts';
 import type {Entry} from '../desk/tools/tool.ts';
-import {headline, plain, tableText} from '../desk/words.ts';
+import {headline, markdownOf, plain} from '../desk/words.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
 import {CONTINUE_TEXT, outputKey} from '../ui/model.ts';
@@ -554,15 +555,15 @@ const waiting = (it: TurnItem, request: RuntimeRequest | undefined) => (request 
 // said, and not that it was a call.
 const saidMsgs = (id: string, e: Entry): Msg[] => {
 	if (e.type === 'news') return e.items.map((x, n) => ({kind: 'said', id: placeOf(id, n), what: x.kind, text: x.text, detail: x.detail}));
-	if (e.type === 'needs')
-		return e.items.map((x, n) => ({
+	if (e.type === 'handover' || e.type === 'ask')
+		return (e.type === 'ask' ? [e.need] : e.needs).map((x, n) => ({
 			kind: 'said',
 			id: placeOf(id, n),
 			what: x.kind,
 			text: x.text,
 			detail: [x.why, x.options.map(o => `- ${o.label}${o.detail ? `: ${o.detail}` : ''}`).join('\n'), x.command && `\`\`\`sh\n${x.command.text}\n\`\`\``].filter(Boolean).join('\n\n') || null,
 		}));
-	if (e.type === 'result') return [{kind: 'said', id, what: 'result', text: [e.title, e.takeaway].filter(Boolean).join(': '), detail: tableText(e.columns, e.rows)}];
+	if (e.type === 'show') return [{kind: 'said', id, what: 'result', text: [e.title, e.takeaway].filter(Boolean).join(': '), detail: markdownOf(e.body)}];
 	return [{kind: 'said', id, what: 'lists', text: copy.desk.updatedLists(e.todo?.filter(t => t.state !== 'done').length ?? null, e.untested?.length ?? null), detail: null}];
 };
 
@@ -584,14 +585,16 @@ const gaveYou = (it: DeskItem): ReturnType<NonNullable<Parameters<typeof deskOf>
 	return m?.kind === 'open' && m.what === 'page' ? {kind: 'page', text: m.title, detail: null, link: m.target} : null;
 };
 // T3 sends a new version of a thread for every change to it, most of which are
-// no change to its desk, so each of its lists stays the same object until
-// something in it differs. What draws them is made again only then.
-const alike = (a: object, b: object) => {
-	const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
-	const keys = Object.keys(x);
-	return keys.length === Object.keys(y).length && keys.every(k => x[k] === y[k]);
+// no change to its desk, so whatever in it says the same as before stays the same
+// object. What draws it is made again only for what differs.
+const sameAs = <T>(old: T, now: T): T => {
+	if (old === now || typeof old !== 'object' || typeof now !== 'object' || old === null || now === null || Array.isArray(old) !== Array.isArray(now)) return now;
+	const [x, y] = [old as Record<string, unknown>, now as Record<string, unknown>];
+	const keys = Object.keys(y);
+	const merged = keys.map(k => sameAs(x[k], y[k]));
+	if (keys.length === Object.keys(x).length && merged.every((v, i) => Object.is(v, x[keys[i]!]))) return old;
+	return (Array.isArray(now) ? merged : Object.fromEntries(keys.map((k, i) => [k, merged[i]]))) as T;
 };
-const sameList = <T>(old: T[], now: T[]): T[] => (old.length === now.length && now.every((x, i) => x === old[i] || (typeof x === 'object' && alike(x as object, old[i] as object))) ? old : now);
 const desks = new WeakMap<Projection, Desk>();
 const lastDesk = new Map<string, WeakRef<Desk>>();
 export const deskOfThread = (p: Projection): Desk => {
@@ -600,7 +603,7 @@ export const deskOfThread = (p: Projection): Desk => {
 		const requests = new Map(p.runtimeRequests.map(r => [r.id, r]));
 		desk = deskOf({items: p.visibleTurnItems.map(v => ({item: v.item, own: v.visibility === 'local'})), runs: p.runs, messages: p.messages, answered: it => answersTo(it as TurnItem, requests.get(String(it['requestId']))), gave: gaveYou});
 		const old = lastDesk.get(p.thread.id)?.deref();
-		if (old) desk = {...desk, news: sameList(old.news, desk.news), needs: sameList(old.needs, desk.needs), secrets: sameList(old.secrets, desk.secrets), todo: sameList(old.todo, desk.todo), untested: sameList(old.untested, desk.untested), results: sameList(old.results, desk.results)};
+		if (old) desk = sameAs(old, desk);
 		desks.set(p, desk);
 		lastDesk.set(p.thread.id, new WeakRef(desk));
 	}
@@ -609,32 +612,40 @@ export const deskOfThread = (p: Projection): Desk => {
 // What the agent needs from you, as the prompt asks it: everything to answer, and
 // every command to run, together, so that your answers go in one message. What you
 // have to do away from the screen has a prompt of its own, for when you have done
-// it. T3 knows nothing of these, so their request ids are t3tui's own.
-const needsRequest = (threadId: string, needs: Need[]): Question => ({
+// it, and so has what was asked before you last wrote. T3 knows nothing of these,
+// so their request ids are t3tui's own.
+//
+// The answers to pick from are the agent's, and t3tui adds only that a task is
+// done: anything else it could offer would be a guess at what fits (it used to
+// offer "You decide" for what your username is). With none of the agent's own, you
+// start in the line you type in.
+const needsRequest = (threadId: string, requestId: string, needs: Need[]): Question => ({
 	kind: 'question',
 	threadId,
 	from: null,
-	requestId: needs.every(isErrand) ? `desk:${needs[0]!.key}` : 'desk',
+	requestId,
 	live: true,
 	dismissible: true,
 	ask: needs,
 	items: needs.map(n => ({
 		id: n.key,
 		header: copy.desk.needsYou,
-		question: [n.text, n.why && plain(n.why)].filter(Boolean).join('\n\n'),
+		question: n.text,
+		about: n.why,
 		options: [
 			...n.options.map(o => ({label: o.label, description: o.detail ?? '', value: o.label, preview: null})),
-			...(n.kind === 'action' ? copy.desk.didIt.map(label => ({label, description: '', value: label, preview: null})) : [{label: copy.desk.youDecide, description: copy.desk.youDecideHint, value: copy.desk.youDecide, preview: null}]),
+			...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : []),
 		],
 		multiSelect: false,
 		allowCustom: true,
+		typeFirst: n.options.length === 0 && n.command === null,
 		initialAnswer: null,
 		required: null,
 	})),
 });
-const needsRequests = (threadId: string, needs: Need[]): Question[] => {
+const needsRequests = (threadId: string, {needs, passed}: Pick<Desk, 'needs' | 'passed'>): Question[] => {
 	const here = needs.filter(n => !isErrand(n));
-	return [...(here.length ? [needsRequest(threadId, here)] : []), ...needs.filter(isErrand).map(n => needsRequest(threadId, [n]))];
+	return [...(here.length ? [needsRequest(threadId, 'desk', here)] : []), ...[...needs.filter(isErrand), ...passed].map(n => needsRequest(threadId, `desk:${n.key}`, [n]))];
 };
 
 // The lines of the conversation a turn item becomes, in T3's order. `request`
@@ -957,7 +968,7 @@ const queuedMessages = (p: Projection): QueuedMessage[] => {
 		.sort((a, b) => (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal) || a.ordinal - b.ordinal)
 		.map(r => {
 			const m = own.get(r.userMessageId!)!;
-			return {id: m.id, text: m.context?.guest?.text ?? m.text ?? '', at: time(m.createdAt), answers: answersOf(m)};
+			return {id: m.id, text: m.context?.guest?.text ?? m.text ?? '', at: time(m.createdAt), answers: toldIn(m).answers};
 		});
 };
 
@@ -1800,24 +1811,35 @@ export const createT3Backend = (): Backend => {
 		return p?.models?.find(m => m.slug === sel.model)?.name ?? sel.model;
 	};
 
-	// A thread's desk as it is now: what the agent put there, less what an answer of
-	// yours is on its way to, one you have just sent or one waiting in T3's queue. An
-	// answer that T3 refuses, or that you take back, brings its question back.
+	// A thread's desk as it is now: what the agent put there, less what you dismissed
+	// and what a message of yours is on its way to, one you have just sent or one
+	// waiting in T3's queue. A message that T3 refuses, or that you take back, brings
+	// back what it was to.
 	const nowDesks = new Map<string, {base: Desk; under: string; desk: Desk}>();
 	const deskNow = (threadId: string, p: Projection): Desk => {
-		const base = deskOfThread(p);
-		const sent = [...pendingSends.filter(s => s.threadId === threadId).map(s => ({id: s.messageId, answers: s.answers})), ...queuedMessages(p)];
-		const keys = new Set(sent.flatMap(s => (withdrawn.has(s.id) ? [] : s.answers.map(a => a.key))));
-		const needs = base.needs.filter(n => !keys.has(n.key));
+		const base = withoutDismissed(deskOfThread(p), dismissedIn(threadId));
+		const sent = [...pendingSends.filter(s => s.threadId === threadId && !arrived(p, s)).map(s => ({id: s.messageId, at: s.at, text: s.text, answers: s.answers})), ...queuedMessages(p)].filter(s => !withdrawn.has(s.id));
+		const keys = new Set(sent.flatMap(s => s.answers.map(a => a.key)));
+		// Something of your own, and not only answers: see `passed` in desk.ts.
+		const moved = sent.some(s => !s.answers.length && !saysNothing(s.text));
+		const waits = base.needs.filter(n => !keys.has(n.key));
 		// A secret you have typed goes at once, as its prompt does.
 		const secrets = base.secrets.filter(s => !answered.has(s.key));
-		// What you asked before the message you have just sent is over.
-		const asking = pendingSends.some(s => s.threadId === threadId && !s.queued && !arrived(p, s));
-		if (needs.length === base.needs.length && secrets.length === base.secrets.length && !(asking && base.answer)) return base;
-		const under = `${needs.map(n => n.key).join(' ')} ${secrets.map(s => s.key).join(' ')} ${asking}`;
+		// One that starts a turn is the start of the news from here on. T3 has the
+		// message itself in a moment, under the turn's own id.
+		const starts = pendingSends.find(s => s.threadId === threadId && !s.queued && !arrived(p, s) && !withdrawn.has(s.messageId) && !saysNothing(s.text));
+		if (!keys.size && !moved && !starts && secrets.length === base.secrets.length) return base;
+		const under = `${[...keys].join(' ')} ${moved} ${secrets.map(s => s.key).join(' ')} ${starts?.messageId ?? ''}`;
 		const before = nowDesks.get(threadId);
 		if (before?.base === base && before.under === under) return before.desk;
-		const desk = {...base, needs, secrets, answer: asking ? null : base.answer};
+		const turn: Turn[] = starts ? [{id: starts.messageId, at: starts.at, yours: {text: starts.answers.length ? starts.answers.map(a => plain(a.text)).join(' · ') : plain(starts.text), at: starts.at, place: starts.messageId}, line: null, answered: false, takenBack: null, reply: null, going: true, notes: [], results: [], asked: []}] : [];
+		const desk = {
+			...base,
+			secrets,
+			needs: moved ? [] : waits,
+			passed: [...base.passed.filter(n => !keys.has(n.key)), ...(moved ? waits : [])],
+			...(starts && {turns: [...base.turns, ...turn], since: base.turns.length}),
+		};
 		nowDesks.set(threadId, {base, under, desk});
 		return desk;
 	};
@@ -1830,10 +1852,10 @@ export const createT3Backend = (): Backend => {
 		const desk = told && told.status !== 'settled' && p ? deskNow(t.id, p) : null;
 		// A secret T3 asks for is something to answer, as a question is.
 		const waits = desk ? desk.needs.length + desk.secrets.length : 0;
-		const bare = told && desk ? {...told, needs: waits, clear: desk.needsAre === 'said' && !waits, answered: desk.answer !== null} : told;
-		const asking = desk ? desk.needs.filter(n => !isErrand(n)).length + desk.secrets.length : 0;
+		const bare = told && desk ? {...told, needs: waits, clear: desk.needsAre === 'said' && !waits, answered: desk.turns.slice(desk.since).some(t => t.answered)} : told;
+		const asked = !!desk && (desk.needs.some(n => !isErrand(n)) || desk.secrets.length > 0);
 		// What waits on you anyway keeps its own reason (an approval, a failure).
-		const reported = bare && asking ? {...bare, asking, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
+		const reported = bare && asked ? {...bare, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
 		const mine = optimistic.get(t.id);
 		const shown = reported && mine ? {...reported, ...mine.patch} : reported;
 		const waiting = waitingModes.get(t.id);
@@ -2010,7 +2032,6 @@ export const createT3Backend = (): Backend => {
 			runId: t.activeRunId ?? t.latestRunId,
 			status,
 			reason,
-			asking: 0,
 			needs: 0,
 			clear: false,
 			answered: false,
@@ -2132,9 +2153,9 @@ export const createT3Backend = (): Backend => {
 		// A request you have answered is gone from the screen at once.
 		const desk = deskNow(threadId, p);
 		const left = all.filter(r => !answered.has(requestKey(r)));
-		const requests = [...left, ...needsRequests(threadId, desk.needs)];
+		const requests = [...left, ...needsRequests(threadId, desk)];
 		const problem = staleBecause(threadId) ?? sub.problem;
-		const same = !problem && !desk.needs.length && !sub.requests.length && left.length === all.length;
+		const same = !problem && !desk.needs.length && !desk.passed.length && !sub.requests.length && left.length === all.length;
 		return detailOver(same ? reported : {...reported, requests, problem}, mine, desk);
 	};
 	// Why a thread may be out of date: the other machine it is on has lost its
@@ -2354,7 +2375,7 @@ export const createT3Backend = (): Backend => {
 				const p = projections.get(id);
 				if (!p) continue;
 				const desk = deskNow(id, p);
-				const now = [desk.answer?.place, desk.answer?.reply, desk.news.at(-1)?.id, ...desk.needs.map(n => n.key), desk.needsAre, ...queuedMessages(p).map(q => q.id), desk.eta?.at].join(' ');
+				const now = [...desk.turns.slice(-2).flatMap(t => [t.id, t.line, t.reply?.place, t.notes.at(-1)?.id]), ...desk.needs.map(n => n.key), desk.needsAre, ...queuedMessages(p).map(q => q.id), desk.eta?.at].join(' ');
 				if (deskSeen.get(id) !== now) news = true;
 				deskSeen.set(id, now);
 			}
@@ -2674,6 +2695,10 @@ export const createT3Backend = (): Backend => {
 		const t = shellThread(threadId);
 		const env = envOfThread(threadId);
 		const messageId = randomUUID();
+		// What you have taken off its list since you last wrote to it.
+		const p = projections.get(threadId);
+		const wrote = p ? wroteAt(deskOfThread(p)) : 0;
+		const dismissed = dismissedIn(threadId).filter(d => d.at > wrote).map(({id, text}) => ({id, text}));
 		// Behind the running turn, or behind a message of yours that is about to
 		// start one. Drawn in the queue until T3 records it: T3 steers it into the
 		// running turn when the agent can take it there (Claude Code reads it after
@@ -2689,7 +2714,7 @@ export const createT3Backend = (): Backend => {
 				threadId,
 				messageId,
 				text,
-				context: sentFromContext(thisClient(), answers),
+				context: sentFromContext(thisClient(), {answers, dismissed}),
 				attachments,
 				...DELIVERY[delivery],
 				...extra,
@@ -2830,6 +2855,10 @@ export const createT3Backend = (): Backend => {
 				await unshelve(listedThreadOf(request.threadId));
 				await dispatch(envOfThread(request.threadId), {type: 'runtime-request.respond', threadId: request.threadId, requestId: request.requestId, answers});
 			});
+		},
+		dismissNeeds: (threadId, needs) => {
+			dismiss(threadId, needs);
+			changed();
 		},
 		dismissQuestion: request =>
 			answering(request, () => dispatch(envOfThread(request.threadId), {type: 'thread.user-input.dismiss', threadId: request.threadId, requestId: request.requestId})),

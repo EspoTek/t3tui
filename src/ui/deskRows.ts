@@ -1,15 +1,16 @@
 import stringWidth from 'string-width';
-import {numberIn} from '../desk/tools/result.ts';
-import {COUNTED, isErrand, type Desk, type Need, type Secret, type News, type NewsKind, type Reply, type Result} from '../desk/desk.ts';
-import {plain, tableText} from '../desk/words.ts';
+import {numberIn} from '../desk/tools/show.ts';
+import type {Body, ListItem} from '../desk/tools/tool.ts';
+import {isErrand, latestOf, type Desk, type Need, type Note, type NoteKind, type Result, type Secret, type Turn} from '../desk/desk.ts';
+import {opening, plain, tableText} from '../desk/words.ts';
 import {copy} from './copy.ts';
 import {markdownRows} from './markdown.tsx';
 import type {Row, Span} from './rows.ts';
 import {c, g} from './theme.ts';
 import {SAID, duration, plainRows} from './Transcript.tsx';
 
-// What a thread has for you, as rows (rows.ts): its news, its lists and its
-// results. Only functions from what there is to what is drawn, so that the
+// What a thread has for you, as rows (rows.ts): the inbox, its lists, and one
+// message whole. Only functions from what there is to what is drawn, so that the
 // panes (Desk.tsx) have nothing to work out.
 
 // ------------------------------------------------------------- clicks
@@ -18,7 +19,7 @@ import {SAID, duration, plainRows} from './Transcript.tsx';
 // span it covers, so clicks, menus and the panes work as they do for any other
 // link (see links.ts). `on` is what it is about.
 export type DeskAction = {
-	do: 'read' | 'answer' | 'moreNeeds' | 'earlier' | 'fold' | 'pin' | 'foldAll' | 'conversation' | 'results' | 'output';
+	do: 'read' | 'answer' | 'dismiss' | 'moreNeeds' | 'passed' | 'fold' | 'pin' | 'conversation' | 'message' | 'shown' | 'output';
 	on: string;
 };
 const SCHEME = 'desk:';
@@ -85,53 +86,74 @@ export const when = (at: number, now: number): string => {
 };
 const WHEN = 6;
 
-// ------------------------------------------------------------- news
+// ------------------------------------------------------------- the inbox
 
 export const FOUND = SAID.found.color;
-const MARKS: Record<NewsKind, {glyph: string; color: string}> = {
+const REPLIED = {glyph: '↩', color: c.bullet};
+const MARKS: Record<NoteKind, {glyph: string; color: string}> = {
 	found: SAID.found,
 	did: SAID.did,
 	decided: SAID.decided,
 	problem: SAID.problem,
-	result: SAID.result,
+	correction: {glyph: '≠', color: c.attention},
 	failed: {glyph: g.cross, color: c.err},
 	sent: {glyph: '▪', color: c.bullet},
 	page: {glyph: '▣', color: FOUND},
-	answer: {glyph: '↳', color: c.muted},
+};
+// What the keys and clicks know a turn by, beside the notes (by their ids) and
+// what needs you (by its key).
+const TURN = 'turn:';
+export const turnKey = (t: Pick<Turn, 'id'>): string => `${TURN}${t.id}`;
+const noteText = (n: Note) => (n.kind === 'failed' ? `${copy.desk.failed}: ${n.text}` : plain(n.text));
+const quoted = (text: string) => `“${text}”`;
+
+// One line of the inbox: its mark, its words and when, in at most `most` rows, or in
+// full where you are on it. It is struck out once its agent has taken it back.
+const lineRows = (mark: {glyph: string; color?: string}, text: string, at: number, w: number, now: number, {here, quiet, gone, most, link}: {here: boolean; quiet: boolean; gone: boolean; most: number; link: string}): Row[] => {
+	const tone = here ? c.accent : quiet || gone ? c.muted : undefined;
+	const struck = gone ? {strikethrough: true} : {};
+	const words = clamped(text, w - 2 - WHEN, here ? 40 : most, {color: tone, ...(here && {bold: true}), ...struck});
+	return words.map((row, i) => fit(ends(w, [{text: i ? '  ' : `${mark.glyph} `, color: quiet && !here ? c.muted : mark.color, bold: !i, chrome: true}, ...row], i ? [] : [{text: when(at, now), color: here ? c.accent : c.muted, chrome: true}]), w, here ? c.userBg : undefined, link));
 };
 
-const labelOf = (n: News) => (n.kind === 'failed' ? `${copy.desk.failed}: ${n.text}` : n.kind === 'answer' && n.detail ? `${n.text} ${copy.desk.you}${plain(n.detail)}` : n.text);
-// One message: its mark, its words and when, on one line, or in full when you
-// are on it.
-const newsRow = (n: News, w: number, now: number, here: boolean, seen: boolean): Row[] => {
-	const {glyph, color} = MARKS[n.kind];
-	const tone = here ? c.accent : seen || !COUNTED.has(n.kind) ? c.muted : undefined;
-	const words: Row[] = here ? plainRows(labelOf(n), w - 2 - WHEN, {color: tone, bold: true}) : [[{text: cut(labelOf(n).replace(/\s+/g, ' '), w - 2 - WHEN), color: tone}]];
-	return words.map((row, i) =>
-		fit(ends(w, [{text: i ? '  ' : `${glyph} `, color: seen && !here ? c.muted : color, bold: !i, chrome: true}, ...row], i ? [] : [{text: when(n.at, now), color: here ? c.accent : c.muted, chrome: true}]), w, here ? c.userBg : undefined, deskLink('read', n.id)),
-	);
+type Placed = {rows: Row[]; at: [string, {from: number; to: number}][]};
+// Its latest message: what you had asked, in a line, and what it comes to, which is
+// its agent's own answer or else how the reply opens, and is cut only where it would
+// take more than `most` rows. `open` is that the right
+// side shows it.
+const latestRows = (t: Turn, w: number, now: number, most: number, here: boolean, open: boolean): Placed => {
+	const words = clamped(t.answered || !t.reply ? t.line! : opening(t.reply.text), w - 2, here ? 40 : Math.max(2, most - 2), {bold: true, color: here ? c.accent : c.text});
+	const rows = [
+		headingRow(t.yours ? copy.desk.answer : copy.desk.latest, w, c.ok, when(t.at, now)),
+		...(t.yours ? [[{text: cut(quoted(t.yours.text), w), color: c.muted, italic: true}]] : []),
+		...words.map((row, i): Row => [{text: i ? '  ' : `${REPLIED.glyph} `, color: open ? c.accent : REPLIED.color, bold: true, chrome: true}, ...row]),
+	];
+	return {rows: rows.map(row => fit(row, w, here ? c.userBg : undefined, deskLink('read', turnKey(t)))), at: [[turnKey(t), {from: 0, to: rows.length - 1}]]};
 };
 
-// ------------------------------------------------------------- what needs you
-
-// The word at the end of each says what a click does: a question is answered, and
-// something only you can do is done.
-const DO = 7;
-const needRow = (n: Need, w: number, here: boolean, whole: boolean): Row[] => {
+// Something that needs you, with a cross at its end that dismisses it. A click
+// anywhere else in it opens its question.
+const CROSS = 2;
+const DISMISS = '×';
+const needRows = (n: Need, w: number, here: boolean, whole: boolean): Row[] => {
 	const {glyph, color} = SAID[n.kind];
-	const words = clamped(n.text, w - 2 - DO, here ? 30 : 3, {bold: true, color: here ? c.accent : c.text});
-	// The prompt says why a question is asked; what you do elsewhere has no prompt up.
-	const why = n.why === null || !(here || (whole && isErrand(n))) ? [] : clamped(plain(n.why), w - 2, here ? 30 : 3, {color: c.muted});
+	const link = deskLink('answer', n.key);
+	const words = clamped(n.text, w - 2 - CROSS, here ? 30 : 3, {bold: true, color: here ? c.accent : c.text});
+	// Its prompt says why, and is up while you are on it. What you do elsewhere has
+	// none up until then.
+	const why = n.why === null || here || !whole || !isErrand(n) ? [] : clamped(plain(n.why), w - 2 - CROSS, 3, {color: c.muted});
+	const bg = here ? c.userBg : undefined;
 	return [
-		...words.map((row, i) => ends(w, [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...row], i ? [] : [{text: n.kind === 'question' ? copy.desk.answerIt : copy.desk.doneIt, color: c.accent, chrome: true}])),
+		...words.map((row, i) => ends(w, [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...row], i ? [] : [{text: DISMISS, color: c.muted, link: deskLink('dismiss', n.key), chrome: true}])),
 		...why.map(row => [{text: '  ', chrome: true}, ...row]),
-	].map(row => fit(row, w, here ? c.userBg : undefined, deskLink('answer', n.key)));
+	].map(row => fit(row, w, bg, link));
 };
 // A secret T3 asks for, with why, and that it is typed into the prompt below: that
 // prompt is up whenever there is one, so there is nothing for a click to do.
-const secretRow = (s: Secret, w: number): Row[] => {
+const BELOW = 7;
+const secretRows = (s: Secret, w: number): Row[] => {
 	const {glyph, color} = SAID.question;
-	const words = clamped(s.label, w - 2 - DO, 3, {bold: true, color: c.text});
+	const words = clamped(s.label, w - 2 - BELOW, 3, {bold: true, color: c.text});
 	const why = s.reason.trim() ? clamped(plain(s.reason), w - 2, 3, {color: c.muted}) : [];
 	return [
 		...words.map((row, i) => ends(w, [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...row], i ? [] : [{text: copy.desk.typeBelow, color: c.muted, chrome: true}])),
@@ -140,86 +162,155 @@ const secretRow = (s: Secret, w: number): Row[] => {
 };
 // Everything waiting on you, whole when it fits in `most` rows, then without what
 // is under each errand, and then as many as fit, with a line that brings out the
-// rest. When the agent ended its turn without saying, that is said, and leads to
-// its reply (REPLY): an empty list would mislead, and an old one might.
-export const REPLY = 'reply';
-type Placed = {rows: Row[]; at: [string, {from: number; to: number}][]};
-// The answer to what you last asked, over everything else, with what you asked in a
-// line above it. A click goes to the whole reply. It is cut only where it would take
-// more than `most` rows.
-export const answerRows = (a: Reply, w: number, now: number, most: number, here: boolean): Placed => {
-	const words = clamped(plain(a.text), w, here ? 40 : Math.max(2, most - 2), {bold: true, color: here ? c.accent : c.text});
-	const rows = [headingRow(copy.desk.answer, w, c.ok, when(a.at, now)), ...(a.asked === null ? [] : [[{text: cut(a.asked, w), color: c.muted, italic: true}]]), ...words];
-	return {rows: rows.map(row => fit(row, w, here ? c.userBg : undefined, deskLink('read', REPLY))), at: [[REPLY, {from: 0, to: rows.length - 1}]]};
-};
-export const needRows = ({needs, secrets, needsAre}: Pick<Desk, 'needs' | 'secrets' | 'needsAre'>, w: number, most: number, on: string | null, all: boolean): Placed => {
-	const unsaid = needsAre === 'unsaid' ? plainRows(copy.desk.unsaid, w, {color: on === REPLY ? c.accent : c.muted}).map(row => fit(row, w, on === REPLY ? c.userBg : undefined, deskLink('read', REPLY))) : [];
+// rest. What waited on you when you last wrote is a quiet line under it (`passed`
+// opens it): what you wrote may have settled it, and only its agent can tell. That
+// nothing needs you is said only when its agent has said so.
+export const waitingRows = ({needs, secrets, passed, needsAre}: Pick<Desk, 'needs' | 'secrets' | 'passed' | 'needsAre'>, w: number, most: number, {on, all, open}: {on: string | null; all: boolean; open: boolean}): Placed => {
 	const out: Placed = {rows: [], at: []};
+	const put = (n: Need, own: Row[]) => {
+		out.at.push([n.key, {from: out.rows.length, to: out.rows.length + own.length - 1}]);
+		out.rows.push(...own);
+	};
 	// The secrets come first and always whole: the agent is held up until you answer.
-	const asked = secrets.flatMap(s => secretRow(s, w));
+	const asked = secrets.flatMap(s => secretRows(s, w));
 	if (needs.length || secrets.length) {
-		const size = (of: Row[][]) => 1 + asked.length + of.reduce((n, x) => n + x.length, 0) + unsaid.length;
-		const whole = needs.map(n => needRow(n, w, on === n.key, true));
-		const list = size(whole) <= most ? whole : needs.map(n => needRow(n, w, on === n.key, false));
-		const room = all || size(list) <= most ? Infinity : most - unsaid.length - 1;
+		const size = (of: Row[][]) => 1 + asked.length + of.reduce((n, x) => n + x.length, 0);
+		const whole = needs.map(n => needRows(n, w, on === n.key, true));
+		const list = size(whole) <= most ? whole : needs.map(n => needRows(n, w, on === n.key, false));
+		const room = all || size(list) <= most ? Infinity : most - 1;
 		out.rows.push(headingRow(copy.desk.needsYou, w, c.attention, String(secrets.length + needs.length)), ...asked);
 		let shown = 0;
 		for (const own of list) {
 			if (shown && out.rows.length + own.length > room && on !== needs[shown]!.key) break;
-			out.at.push([needs[shown]!.key, {from: out.rows.length, to: out.rows.length + own.length - 1}]);
-			out.rows.push(...own);
+			put(needs[shown]!, own);
 			shown++;
 		}
 		if (shown < needs.length) out.rows.push(fit([{text: `▸ ${copy.desk.moreNeeds(needs.length - shown)}`, color: c.attention}], w, undefined, deskLink('moreNeeds')));
-	} else if (needsAre === 'said') out.rows.push([{text: `${g.check} `, color: c.ok, chrome: true}, {text: copy.desk.nothingNeeded, color: c.muted}]);
-	if (unsaid.length) {
-		out.at.push([REPLY, {from: out.rows.length, to: out.rows.length + unsaid.length - 1}]);
-		out.rows.push(...unsaid);
+	} else if (needsAre === 'said' && !passed.length) out.rows.push([{text: `${g.check} `, color: c.ok, chrome: true}, {text: copy.desk.nothingNeeded, color: c.muted}]);
+	if (passed.length) {
+		out.rows.push(fit([{text: `${open ? '▾' : '▸'} ${copy.desk.passed(passed.length)}`, color: c.muted}], w, undefined, deskLink('passed')));
+		for (const n of passed) if (open || on === n.key) put(n, needRows(n, w, on === n.key, false));
 	}
 	return out;
 };
 
-// What needs you, then the news with the newest first. What you have seen folds
-// into one line, which `earlier` opens. Being on a message (`on`) changes nothing
+// The inbox of a thread, top to bottom: its latest message, what needs you, its
+// news since you last wrote, and a line for each turn before that. A turn's own
+// notes are news while they are, and after that they are in its message. What you
+// have seen is quiet, and stays where it is. Being on a line (`on`) changes nothing
 // for the others: it takes the rows it needs, and the pane scrolls. `at` is the
 // rows each one is on, and `order` all of them top to bottom, as ⌥↑ and ⌥↓ step
 // through them.
-export type NewsLayout = {rows: Row[]; at: Map<string, {from: number; to: number}>; order: string[]};
-// The most of the pane that what needs you takes while there is news as well.
-const MOST_NEEDS = 0.7;
-// And the answer to what you asked, of all of it.
-const MOST_ANSWER = 0.5;
-export const newsRows = (desk: Pick<Desk, 'answer' | 'news' | 'needs' | 'secrets' | 'needsAre'>, w: number, height: number, now: number, {on, seenAt, earlier, allNeeds}: {on: string | null; seenAt: number; earlier: boolean; allNeeds: boolean}): NewsLayout => {
-	const news = [...desk.news].reverse();
-	const fresh = news.filter(n => n.at > seenAt);
-	const seen = news.filter(n => n.at <= seenAt);
-	const answer = desk.answer && answerRows(desk.answer, w, now, Math.floor(height * MOST_ANSWER), on === REPLY);
-	const top = answer ? answer.rows.length + 1 : 0;
-	const needs = needRows(desk, w, news.length ? Math.max(3, Math.floor(height * MOST_NEEDS) - top) : Math.max(3, height - top), on, allNeeds);
-	const rows: Row[] = [...(answer ? [...answer.rows, ...(needs.rows.length || news.length ? [[]] : [])] : []), ...needs.rows];
-	// The line that leads to the reply when an agent hasn't said is under the answer
-	// that does.
-	const placed: Placed['at'] = [...(answer?.at ?? []), ...needs.at.filter(([key]) => !answer || key !== REPLY).map(([key, {from, to}]): Placed['at'][number] => [key, {from: from + top, to: to + top}])];
-	const at: NewsLayout['at'] = new Map(placed);
-	const order: string[] = placed.map(([key]) => key);
-	if (!news.length) return {rows, at, order};
-	const put = (n: News, old: boolean) => {
-		const own = newsRow(n, w, now, on === n.id, old);
-		at.set(n.id, {from: rows.length, to: rows.length + own.length - 1});
-		order.push(n.id);
-		rows.push(...own);
+export type InboxLayout = {rows: Row[]; at: Map<string, {from: number; to: number}>; order: string[]};
+export type InboxState = {on: string | null; open: string | null; seenAt: number; passedOpen: boolean; allNeeds: boolean};
+// The most of the pane that its latest message and what needs you take.
+// The rows of one line of the news, of which there are few: it isn't worth sending if
+// its point is cut off.
+const MOST_NEWS = 2;
+const MOST_LATEST = 0.4;
+const MOST_NEEDS = 0.75;
+export const inboxRows = (desk: Pick<Desk, 'turns' | 'since' | 'needs' | 'secrets' | 'passed' | 'needsAre'>, w: number, height: number, now: number, {on, open, seenAt, passedOpen, allNeeds}: InboxState): InboxLayout => {
+	const out: InboxLayout = {rows: [], at: new Map(), order: []};
+	const put = ({rows, at}: Placed) => {
+		if (!rows.length) return;
+		if (out.rows.length) out.rows.push([]);
+		for (const [key, {from, to}] of at) {
+			out.at.set(key, {from: from + out.rows.length, to: to + out.rows.length});
+			out.order.push(key);
+		}
+		out.rows.push(...rows);
 	};
-	const count = fresh.filter(n => COUNTED.has(n.kind)).length;
+	const since = desk.turns.slice(desk.since);
+	// Not one from before you last wrote: that is what you were answering.
+	const latest = latestOf({turns: since});
+	if (latest) put(latestRows(latest, w, now, Math.floor(height * MOST_LATEST), on === turnKey(latest), open === latest.id));
+	put(waitingRows(desk, w, Math.max(3, Math.floor(height * MOST_NEEDS) - out.rows.length), {on, all: allNeeds, open: passedOpen}));
+
+	const section = (heading: Row, most: number, lines: {key: string; mark: {glyph: string; color?: string}; text: string; at: number; quiet: boolean; gone: boolean}[]) => {
+		const s: Placed = {rows: [heading], at: []};
+		for (const l of lines) {
+			const own = lineRows(l.mark, l.text, l.at, w, now, {here: on === l.key, quiet: l.quiet, gone: l.gone, most, link: deskLink('read', l.key)});
+			s.at.push([l.key, {from: s.rows.length, to: s.rows.length + own.length - 1}]);
+			s.rows.push(...own);
+		}
+		if (lines.length) put(s);
+	};
+	const replies = since.filter(t => t !== latest && t.line !== null).map(t => ({key: turnKey(t), mark: REPLIED, text: t.line!, at: t.at, quiet: t.at <= seenAt, gone: t.takenBack !== null}));
+	const notes = since.flatMap(t => t.notes.map(n => ({key: n.id, mark: MARKS[n.kind], text: noteText(n), at: n.at, quiet: n.at <= seenAt, gone: n.takenBack !== null})));
+	const news = [...replies, ...notes].sort((a, b) => a.at - b.at).reverse();
+	const fresh = news.filter(n => !n.quiet).length;
+	section(headingRow(copy.desk.news, w, FOUND, fresh ? String(fresh) : ''), MOST_NEWS, news);
+	const before = desk.turns.slice(0, desk.since).reverse().flatMap(t => {
+		const note = t.line === null ? t.notes.at(-1) : undefined;
+		if (t.line === null && !note) return [];
+		// The one the right side has open keeps its mark lit, so you can tell which it is.
+		const mark = note ? MARKS[note.kind] : REPLIED;
+		return [{key: turnKey(t), mark: open === t.id ? {...mark, color: c.accent} : mark, text: t.line ?? noteText(note!), at: t.at, quiet: t.at <= seenAt && open !== t.id, gone: t.takenBack !== null}];
+	});
+	// A turn that failed the same way as the one after it says nothing new.
+	const once = before.filter((l, i) => l.mark.glyph !== MARKS.failed.glyph || l.text !== before[i - 1]?.text || on === l.key);
+	section(headingRow(copy.desk.earlier, w, c.muted), 1, once);
+	return out;
+};
+
+// ------------------------------------------------------------- one message
+
+const rule = (w: number, name: string): Row => [{text: `── `, color: c.subtle, chrome: true}, {text: name, color: c.muted, bold: true}, {text: ` ${'─'.repeat(Math.max(0, w - stringWidth(name) - 4))}`, color: c.subtle, chrome: true}];
+// A turn as one message, whole: its reply, the results it filed, what you were
+// asked and said, and what it told you on the way, newest first as in the inbox. A
+// turn still going on has no reply, and is what it has told you so far. `others`
+// are the results it had filed before, a line each until you open one. `at` is
+// where each note and result is, for the line you are on.
+export type MessageState = {on: string | null; seenAt: number; now: number; pinned: (r: Result) => boolean; opened: (r: Result) => boolean};
+export const messageRows = (t: Turn, others: Result[], w: number, {on, seenAt, now, pinned, opened}: MessageState): {rows: Row[]; at: Map<string, {from: number; to: number}>} => {
+	const rows: Row[] = [];
+	const at = new Map<string, {from: number; to: number}>();
+	const gap = () => rows.length && rows.push([]);
+	// What has turned out wrong in it comes before all of it.
+	const back = [t.takenBack, ...t.notes.map(n => n.takenBack)].filter(x => x !== null);
+	for (const now of new Set(back.map(b => b.now))) rows.push(...plainRows(copy.desk.takenBack(now), w - 2, {color: c.attention}).map((r, i): Row => [{text: i ? '  ' : `${MARKS.correction.glyph} `, color: c.attention, bold: true, chrome: true}, ...r]));
 	if (rows.length) rows.push([]);
-	rows.push(headingRow(copy.desk.news, w, FOUND, count ? String(count) : ''));
-	for (const n of fresh) put(n, false);
-	if (seen.length) {
-		if (fresh.length) rows.push([]);
-		rows.push(fit([{text: `${earlier ? '▾' : '▸'} ${copy.desk.earlier(seen.length)}`, color: c.muted}], w, undefined, deskLink('earlier')));
-		// One you are on is there, folded or not.
-		for (const n of seen) if (earlier || n.id === on) put(n, true);
+	if (t.reply) rows.push(...markdownRows(t.reply.text, w));
+	else if (t.answered) rows.push(...plainRows(t.line!, w, {bold: true}));
+	const table = (r: Result, open: boolean) => {
+		const from = rows.length;
+		rows.push(...resultRows(r, w, {open, pinned: pinned(r), here: on === `result:${r.id}`, marked: r.at > seenAt}));
+		at.set(`result:${r.id}`, {from, to: rows.length - 1});
+	};
+	for (const r of t.results.filter(r => !pinned(r))) {
+		gap();
+		table(r, true);
 	}
-	return {rows, at, order};
+	if (t.asked.length) {
+		gap();
+		rows.push(rule(w, copy.desk.youAnswered), []);
+		for (const {question, answer} of t.asked) rows.push(...plainRows(question, w - 2, {color: c.muted}).map((r, i): Row => [{text: i ? '  ' : '? ', color: c.muted, chrome: true}, ...r]), ...plainRows(plain(answer), w - 2).map((r, i): Row => [{text: i ? '  ' : '→ ', color: c.accent, chrome: true}, ...r]));
+	}
+	const notes = [...t.notes].reverse();
+	if (notes.length) {
+		if (rows.length) {
+			gap();
+			rows.push(rule(w, copy.desk.onTheWay));
+		}
+		for (const n of notes) {
+			gap();
+			const from = rows.length;
+			const {glyph, color} = MARKS[n.kind];
+			const here = on === n.id;
+			// A message it sent you opens with the words of its line.
+			const whole = n.kind === 'sent' && n.detail !== null;
+			rows.push(...plainRows(whole ? copy.desk.wroteToYou : noteText(n), w - 2 - WHEN, {bold: true, color: here ? c.accent : undefined}).map((r, i) => fit(ends(w, [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...r], i ? [] : [{text: when(n.at, now), color: c.muted, chrome: true}]), w, here ? c.userBg : undefined)));
+			if (n.link) rows.push([{text: '  ', chrome: true}, {text: copy.desk.openPage, color: c.accent, underline: true, link: n.link}]);
+			if (n.detail) rows.push(...markdownRows(n.detail, w - 2).map((r): Row => [{text: '  ', chrome: true}, ...r]));
+			at.set(n.id, {from, to: rows.length - 1});
+		}
+	}
+	if (others.length) {
+		gap();
+		rows.push(rule(w, copy.desk.otherResults));
+		for (const r of others) table(r, opened(r));
+	}
+	return {rows, at};
 };
 
 // ------------------------------------------------------------- lists
@@ -266,19 +357,20 @@ export const listRows = (desk: Pick<Desk, 'todo' | 'untested'>, w: number, most:
 
 // ------------------------------------------------------------- results
 
+type Table = Extract<Body, {form: 'table'}>;
 // A value that has changed since the last version of the table, with what it was.
-const withOld = (r: Result, i: number, j: number, marked: boolean): string => {
-	const now = r.rows[i]![j]!;
-	const row = marked && r.before?.find(b => b[0] === r.rows[i]![0]);
+const withOld = ({rows, before}: Table & {before: string[][] | null}, i: number, j: number): string => {
+	const now = rows[i]![j]!;
+	const row = before?.find(b => b[0] === rows[i]![0]);
 	return row && j > 0 && row[j] !== now ? `${now} *(${copy.desk.was(plain(row[j]!))})*` : now;
 };
 // One column as bars: the best one starred, the chosen one marked, and the goal
 // drawn through them. The other columns go under each row.
-const barRows = (r: Result, w: number, marked: boolean): Row[] => {
+const barRows = (r: Table & {before: string[][] | null}, w: number): Row[] => {
 	const m = r.measure!;
 	const values = r.rows.map(row => numberIn(row[m.column]!)!);
 	const top = Math.max(...values.map(Math.abs), Math.abs(m.goal ?? 0)) || 1;
-	const shown = r.rows.map((_, i) => plain(withOld(r, i, m.column, marked)));
+	const shown = r.rows.map((_, i) => plain(withOld(r, i, m.column)));
 	// A value that comes with an explanation is cut in its column, and there in
 	// full among the notes under the row.
 	const valueW = Math.min(Math.max(...shown.map(s => stringWidth(s))), Math.max(8, Math.floor(w / 3)));
@@ -302,7 +394,7 @@ const barRows = (r: Result, w: number, marked: boolean): Row[] => {
 				}
 			const cutShort = stringWidth(shown[i]!) > valueW;
 			const notes = [...(cutShort ? [shown[i]!] : []), ...row
-				.map((_, j) => ({v: plain(withOld(r, i, j, marked)), j}))
+				.map((_, j) => ({v: plain(withOld(r, i, j)), j}))
 				.filter(x => x.j !== 0 && x.j !== m.column && x.v)
 				.map(({v, j}) => (v.length < 14 && numberIn(v) !== null ? `${plain(r.columns[j]!)} ${v}` : v))]
 				.join(` ${g.dot} `);
@@ -310,10 +402,10 @@ const barRows = (r: Result, w: number, marked: boolean): Row[] => {
 			const value = cut(shown[i]!, valueW);
 			return [
 				fit([
-					{text: i === m.picked ? '◆ ' : strong ? '★ ' : '  ', color: i === m.picked ? c.attention : c.ok, chrome: true},
-					{text: name + ' '.repeat(Math.max(0, nameW - stringWidth(name))), bold: strong || i === m.picked, color: strong ? c.ok : undefined},
+					{text: i === r.picked ? '◆ ' : strong ? '★ ' : '  ', color: i === r.picked ? c.attention : c.ok, chrome: true},
+					{text: name + ' '.repeat(Math.max(0, nameW - stringWidth(name))), bold: strong || i === r.picked, color: strong ? c.ok : undefined},
 					{text: '  '},
-					{text: ' '.repeat(Math.max(0, valueW - stringWidth(value))) + value, bold: strong || i === m.picked},
+					{text: ' '.repeat(Math.max(0, valueW - stringWidth(value))) + value, bold: strong || i === r.picked},
 					{text: ' ', chrome: true},
 					...bar,
 				], w),
@@ -321,62 +413,67 @@ const barRows = (r: Result, w: number, marked: boolean): Row[] => {
 			];
 		}),
 		[
-			...(m.picked === null ? [] : [{text: '◆ ', color: c.attention}, {text: `${copy.desk.picked}   `, color: c.muted}]),
+			...(r.picked === null ? [] : [{text: '◆ ', color: c.attention}, {text: `${copy.desk.picked}   `, color: c.muted}]),
 			{text: '★ ', color: c.ok},
 			{text: copy.desk.best, color: c.muted},
 			...(m.goal === null ? [] : [{text: '   ┊ ', color: c.attention}, {text: copy.desk.goal(String(m.goal)), color: c.muted}]),
 		],
 	];
 };
-export const resultBody = (r: Result, w: number, marked: boolean): Row[] => [
-	...(r.takeaway ? [...plainRows(r.takeaway, w), []] : []),
-	...(r.measure ? [[{text: plain(r.columns[r.measure.column]!), color: c.muted}] as Row, ...barRows(r, w, marked)] : markdownRows(tableText(r.columns, r.rows.map((row, i) => row.map((_, j) => withOld(r, i, j, marked)))), w)),
-];
+// A list of yours, with where each thing stands.
+const STANDS: Record<ListItem['state'], {glyph: string; color: string | undefined}> = {
+	done: {glyph: '☑', color: c.ok},
+	ready: {glyph: '◪', color: c.ok},
+	doing: {glyph: '◐', color: c.working},
+	open: {glyph: '☐', color: c.muted},
+	yours: {glyph: '☐', color: c.attention},
+	dropped: {glyph: '–', color: c.muted},
+};
+const itemRows = (i: ListItem, w: number): Row[] => {
+	const {glyph, color} = STANDS[i.state];
+	return [
+		...plainRows(i.text, w - 2, {bold: i.state === 'yours', color: i.state === 'dropped' ? c.muted : undefined}).map((row, n): Row => [{text: n ? '  ' : `${glyph} `, color, chrome: true}, ...row]),
+		...(i.note ? plainRows(plain(i.note), w - 2, {color: i.state === 'yours' ? c.attention : c.muted}).map((row): Row => [{text: '  ', chrome: true}, ...row]) : []),
+	];
+};
+export const resultBody = (r: Result, w: number, marked: boolean): Row[] => {
+	const {body} = r;
+	const head = r.takeaway ? [...plainRows(r.takeaway, w), []] : [];
+	if (body.form === 'page') return [...head, ...markdownRows(body.markdown, w)];
+	if (body.form === 'list') return [...head, ...body.items.flatMap(i => itemRows(i, w))];
+	const t = {...body, before: marked ? r.before : null};
+	if (t.measure) return [...head, [{text: plain(t.columns[t.measure.column]!), color: c.muted}], ...barRows(t, w)];
+	// The one it recommends is marked and in bold, whatever else its cells say.
+	const rows = t.rows.map((row, i) => row.map((_, j) => (i === t.picked && j === 0 ? `◆ **${plain(withOld(t, i, j))}**` : withOld(t, i, j))));
+	return [...head, ...markdownRows(tableText(t.columns, rows), w), ...(t.picked === null ? [] : [[], [{text: '◆ ', color: c.attention}, {text: copy.desk.picked, color: c.muted}] as Row])];
+};
 // The most that the end of a result's row takes: the pin, and the dot that
 // says something in it has changed.
 const TITLE_END = copy.desk.pinned.length + 3;
-export const titleOf = (r: Result) => r.title ?? (r.columns.map(plain).filter(Boolean).join(` ${g.dot} `) || copy.desk.noTitle);
-
-// Every result, the pinned ones first and then the newest. A result's name
-// folds it to a line, which still says what it came to. `on` is the one a
-// message you are reading is about, which is open while you are on it.
-export const resultRows = (results: Result[], w: number, {pinned, folded, on, seenAt}: {pinned: (r: Result) => boolean; folded: (r: Result, nth: number) => boolean; on: string | null; seenAt: number}): {rows: Row[]; at: Map<string, number>} => {
+// One result: its name, which folds it to a line that still says what it came to,
+// and the table under it. `here` is that you are on the line about it.
+export const resultRows = (r: Result, w: number, {open, pinned, here, marked}: {open: boolean; pinned: boolean; here: boolean; marked: boolean}): Row[] => {
+	const bg = here ? c.userBg : undefined;
+	const fold = deskLink('fold', r.id);
+	const end: Row = [...(marked && r.before ? [{text: '● ', color: c.accent, chrome: true}] : []), {text: pinned ? copy.desk.pinned : copy.desk.pin, color: pinned ? c.attention : c.muted, bold: pinned, link: deskLink('pin', r.id), chrome: true}];
+	if (!open) return [fit(ends(w, [{text: '▸ ', color: c.muted, chrome: true}, {text: r.title, bold: true, color: here ? c.accent : undefined}, ...(r.takeaway ? [{text: `  ${r.takeaway}`, color: c.muted}] : [])], end), w, bg, fold)];
+	return [
+		...plainRows(r.title, w - 2 - TITLE_END, {bold: true, color: here ? c.accent : c.attention}).map((row, i) => fit(i ? [{text: '  ', chrome: true}, ...row] : ends(w, [{text: '▾ ', color: c.muted, chrome: true}, ...row], end), w, bg, fold)),
+		[],
+		...resultBody(r, w, marked),
+	];
+};
+// Several, one under the other: what the agent has up on the right, the newest first,
+// or the ones you pinned. `at` is the row each starts on.
+export const resultsRows = (results: Result[], w: number, {on, seenAt, opened, pinned}: {on: string | null; seenAt: number; opened: (r: Result) => boolean; pinned: (r: Result) => boolean}): {rows: Row[]; at: Map<string, {from: number; to: number}>} => {
 	const rows: Row[] = [];
-	const at = new Map<string, number>();
-	let before: boolean | null = null;
-	for (const r of [...results.filter(pinned), ...results.filter(x => !pinned(x))]) {
-		const here = r.id === on;
-		const open = here || !folded(r, results.indexOf(r));
-		if (before && open) rows.push([], [{text: '─'.repeat(w), color: c.subtle, chrome: true}], []);
-		else if (before !== null && before !== open) rows.push([]);
-		before = open;
-		at.set(r.id, rows.length);
-		const isPinned = pinned(r);
-		const gist = open ? '' : (r.takeaway ?? (r.title === null ? '' : r.columns.map(plain).filter(Boolean).join(` ${g.dot} `)));
-		rows.push(
-			fit(
-				ends(
-					w,
-					[{text: open ? '▾ ' : '▸ ', color: c.muted, chrome: true}, {text: titleOf(r), bold: true, color: here ? c.accent : open ? c.attention : undefined}, ...(gist ? [{text: `  ${gist}`, color: c.muted}] : [])],
-					[
-						...(r.at > seenAt && r.before ? [{text: '● ', color: c.accent, chrome: true}] : []),
-						{text: isPinned ? copy.desk.pinned : copy.desk.pin, color: isPinned ? c.attention : c.muted, bold: isPinned, link: deskLink('pin', r.id), chrome: true},
-					],
-				),
-				w,
-				here ? c.userBg : undefined,
-				deskLink('fold', r.id),
-			),
-		);
-		if (!open) continue;
-		// The row takes as much of the name as fits, and the rest goes under it.
-		const lines = plainRows(titleOf(r), w - 2 - TITLE_END, {bold: true, color: here ? c.accent : c.attention});
-		if (lines.length > 1) {
-			const last = rows.length - 1;
-			rows[last] = fit(ends(w, [{text: '▾ ', color: c.muted, chrome: true}, ...lines[0]!], rows[last]!.filter(s => s.link === deskLink('pin', r.id) || s.text === '● ')), w, here ? c.userBg : undefined, deskLink('fold', r.id));
-			rows.push(...lines.slice(1).map(x => fit([{text: '  ', chrome: true}, ...x], w, here ? c.userBg : undefined, deskLink('fold', r.id))));
-		}
-		rows.push([], ...resultBody(r, w, r.at > seenAt));
+	const at = new Map<string, {from: number; to: number}>();
+	for (const [i, r] of results.entries()) {
+		if (i) rows.push([]);
+		const key = `result:${r.id}`;
+		const own = resultRows(r, w, {open: opened(r), pinned: pinned(r), here: on === key, marked: r.at > seenAt});
+		at.set(key, {from: rows.length, to: rows.length + own.length - 1});
+		rows.push(...own);
 	}
 	return {rows, at};
 };
@@ -384,13 +481,15 @@ export const resultRows = (results: Result[], w: number, {pinned, folded, on, se
 // ------------------------------------------------------------- the edges
 
 // A name on the left and things to click on the right. What is said beside the
-// name is left out where there isn't the room for it, and then the keys.
+// name is cut to the room there is for it, and the keys are left out before that.
+const LEAST_ABOUT = 12;
 export const barRow = (w: number, name: string, about: string, items: {text: string; key?: string; link: string}[]): Row => {
 	const left = (said: string): Row => [{text: name.toUpperCase(), color: FOUND, bold: true, chrome: true}, ...(said ? [{text: `  ${said}`, color: c.muted, chrome: true}] : [])];
 	const right = (keys: boolean) => items.flatMap((x, i): Row => [...(i ? [{text: '   ', chrome: true}] : []), {text: x.text, color: c.accent, link: x.link, chrome: true}, ...(keys && x.key ? [{text: ` ${x.key}`, color: c.muted, link: x.link, chrome: true}] : [])]);
 	const fits = (l: Row, r: Row) => widthOf(l) + 1 + widthOf(r) <= w;
-	const keys = fits(left(''), right(true));
-	return ends(w, fits(left(about), right(keys)) ? left(about) : left(''), right(keys));
+	const keys = fits(left(cut(about, LEAST_ABOUT)), right(true));
+	const room = w - widthOf(left('')) - widthOf(right(keys)) - 4;
+	return ends(w, left(room < LEAST_ABOUT ? '' : cut(about, room)), right(keys));
 };
 // When the agent expects to finish, and how much later that is than it first said.
 export const etaText = (eta: Desk['eta'], now: number): {text: string; late: boolean} | null => {

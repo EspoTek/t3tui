@@ -1,4 +1,4 @@
-import type {Answer, Desk, Need, NewsKind} from '../desk/desk.ts';
+import type {Answer, Desk, Need, NoteKind} from '../desk/desk.ts';
 
 // What the UI draws. A data source (the T3 client, or the fake one the mockups
 // use) turns its own data into these shapes; components never see T3's types.
@@ -42,7 +42,7 @@ export type Msg =
 	| {kind: 'assistant'; id: string; text: string}
 	// What the agent told you with one of t3tui's own tools (src/desk), as it
 	// did: a message, a question, its lists or a result.
-	| {kind: 'said'; id: string; what: Extract<NewsKind, 'found' | 'did' | 'decided' | 'problem' | 'result'> | 'question' | 'action' | 'lists'; text: string; detail: string | null}
+	| {kind: 'said'; id: string; what: Extract<NoteKind, 'found' | 'did' | 'decided' | 'problem'> | 'result' | 'question' | 'action' | 'lists'; text: string; detail: string | null}
 	// `full` names the item whose whole output T3 left out of the
 	// conversation, which the expanded view (ctrl+o) reads (see ToolOutput).
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]; full: OutputRef | null}
@@ -107,7 +107,10 @@ export type Approval = Asked & {
 // is shown beside the options while it is highlighted.
 // One with `run` does something here and answers nothing.
 export type QuestionOption = {label: string; description: string; value: string; preview: string | null; run?: () => void};
-export type QuestionItem = {id: string; header: string; question: string; options: QuestionOption[]; multiSelect: boolean; allowCustom: boolean; initialAnswer: string | null; required: boolean | null};
+// `about` is what you need to know to answer, in Markdown, and `typeFirst` that
+// you start in the line you type in, and not on the first option. `leave` is one
+// more thing to choose, after that line, which answers nothing.
+export type QuestionItem = {id: string; header: string; question: string; about?: string | null; options: QuestionOption[]; multiSelect: boolean; allowCustom: boolean; typeFirst?: boolean; leave?: {label: string; description: string; run: () => void}; initialAnswer: string | null; required: boolean | null};
 // One request can hold several questions; they are answered together.
 // `dismissible`: T3 lets you dismiss it rather than answer (an agent that
 // asked and kept working); otherwise Esc interrupts the agent. `ask` is set
@@ -190,12 +193,10 @@ export type Thread = {
 	runId: string | null;
 	status: Status;
 	reason: AttentionReason | null;
-	// How many of its agent's questions wait for you while it works (see
-	// Question.ask). A thread at work with any is in Needs attention all the
-	// same (sectionOf), and its status stays 'working'.
-	asking: number;
-	// How many things its agent says wait on you, those questions among them
-	// (src/desk), and whether it has said that nothing does.
+	// How many things wait on you in it: what its agent says does, to answer or to do
+	// (src/desk), and secrets T3 asks for. A thread at work with any is in Needs
+	// attention all the same (sectionOf), and its status stays 'working'. And whether
+	// its agent has said that nothing does.
 	needs: number;
 	clear: boolean;
 	// Whether what you last asked in it has been answered.
@@ -427,6 +428,9 @@ export type Backend = {
 	// chosen for a multi-select question, or the text typed for it.
 	answerQuestion: (request: Question, answers: Record<string, string | string[]>) => Promise<void>;
 	dismissQuestion: (request: Question) => Promise<void>;
+	// Takes something an agent needs from you off its list, unanswered. The agent
+	// is told with your next message, so it costs no turn.
+	dismissNeeds: (threadId: string, needs: Need[]) => void;
 	// The values for a secret request by field name, or null to decline it.
 	answerSecret: (request: SecretRequest, values: Record<string, string> | null) => Promise<void>;
 	// The machines a link request could link, best match first.

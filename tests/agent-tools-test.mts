@@ -9,9 +9,10 @@ import {DatabaseSync} from 'node:sqlite';
 import * as z from 'zod/v4';
 import {INSTRUCTIONS} from '../src/desk/instructions.ts';
 import {launch, programOf} from '../src/desk/switch.ts';
+import {EARLIER} from '../src/desk/tools/earlier.ts';
+import {handOver} from '../src/desk/tools/hand_over.ts';
 import {TOOLS} from '../src/desk/tools/index.ts';
-import {needsYou} from '../src/desk/tools/needs_you.ts';
-import {news} from '../src/desk/tools/news.ts';
+import {tell} from '../src/desk/tools/tell.ts';
 
 // What each tool has taken in any version so far. After a change that takes more,
 // write it again: npx tsx tests/agent-tools-test.mts --write
@@ -67,8 +68,10 @@ db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?,
 thread('sub', {lineage: {parentThreadId: 'T', relationshipToParent: 'subagent'}});
 thread('sent', {delegatedFrom: {environmentId: 'e', threadId: 'T'}});
 thread('other');
-const question = (id: string, text: string) => ({id, kind: 'question', text});
-called('other', needsYou.name, {items: [question('elsewhere', 'In another thread?')]});
+const question = (id: string, text: string) => ({id, kind: 'question', text, why: 'It is all you need to know.'});
+// The whole of a hand-over, with nothing in it but what a test is about.
+const over = (more: object = {}) => ({answer: 'Yes.', waiting_on_them: [], also_know: [], corrections: [], not_tested_yet: [], still_to_come: [], still_showing: [], ...more});
+called('other', handOver.name, over({waiting_on_them: [question('elsewhere', 'In another thread?')]}));
 
 // A server and what it answers, by the id of what it was asked.
 const serve = async (threadId: string | undefined, dir = home) => {
@@ -118,40 +121,53 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 	check('each with what it takes', tools.every(t => t.inputSchema.type === 'object' && t.description.length > 100), tools.map(t => t.inputSchema));
 	check('and is told what they are for', own.hello.result?.instructions === INSTRUCTIONS, own.hello);
 	const first = INSTRUCTIONS.split('\n')[0]!;
-	check('in a first line that says it all and that Codex shows whole', first.length <= 240 && first.includes(needsYou.name) && first.includes(news.name) && first.includes('EVERY turn'), first);
-	check('and the rest within what Claude Code shows', Buffer.byteLength(INSTRUCTIONS) < 2000);
-	const told = (await own.call(news.name, {items: [{kind: 'did', text: 'It works.'}]})).text;
-	check('news is shown, and what is still to be said this turn is asked for', told.includes('NEEDS YOU: nothing.') && told.includes(`call ${needsYou.name}`), told);
-	const asked = (await own.call(needsYou.name, {answer: 'Yes.', items: [question('which', 'Which one?')]})).text;
-	check('it hears what their screen says now', asked.includes('which (“Which one?”)') && !asked.includes('Before you end this turn'), asked);
+	check('in a first line that says it all and that Codex shows whole', first.length <= 240 && first.includes(handOver.name) && first.includes(tell.name) && first.includes('EVERY turn'), first);
+	check('and all of it within what Claude Code shows, as each tool is', Buffer.byteLength(INSTRUCTIONS) < 2048 && TOOLS.every(t => Buffer.byteLength(t.description) < 2048), TOOLS.map(t => Buffer.byteLength(t.description)));
+	const line = (text: string, more: object = {}) => ({kind: 'found', line: text, ...more});
+	const told = (await own.call(tell.name, line('The seal leaks.'))).text;
+	check('a line is shown, and how to end the turn is said', told.includes('NEEDS YOU: nothing.') && told.includes('The seal leaks.') && told.includes(`End this turn with ${handOver.name}`), told);
+	const asked = (await own.call(handOver.name, over({waiting_on_them: [question('which', 'Which one?')]}))).text;
+	check('it hears what their screen says now', asked.includes('which (“Which one?”)') && !asked.includes('End this turn'), asked);
 	check('one thread’s questions aren’t another’s', !asked.includes('elsewhere'), asked);
-	called('T', needsYou.name, {items: [question('which', 'Which one?')]});
-	called('T', 'todo', {todo: [{text: 'Measure it', state: 'doing'}, {text: 'Ship it', state: 'open'}, {text: 'Old', state: 'done'}], untested: ['On hardware']});
-	called('T', 'result', {id: 'speeds', title: 'Speeds', columns: ['a', 'b'], rows: [['x', 1]]});
-	const open = (await own.call('todo', {})).text;
-	check('any call reads back all that is there', ['which', 'Measure it (doing)', 'Ship it', 'On hardware', 'speeds'].every(x => open.includes(x)) && !open.includes('Old'), open);
-	check('without asking for what it has said this turn', !open.includes('Before you end this turn'), open);
-	const dropped = (await own.call(needsYou.name, {answer: 'Yes.', items: [question('other', 'Another?')]})).text;
+	called('T', tell.name, line('The seal leaks.'));
+	const code = /\[(\w{4})\] The seal leaks/.exec((await own.call(tell.name, line('It is cheap.'))).text)?.[1];
+	check('each line of the turn has a code', !!code);
+	const instead = (await own.call(tell.name, line('The hose leaks.', {instead_of: code}))).text;
+	check('which another takes the place of', instead.includes('The hose leaks.') && !instead.includes('The seal leaks.'), instead);
+	called('T', handOver.name, over({answer: null, waiting_on_them: [question('which', 'Which one?')], not_tested_yet: ['On hardware'], still_to_come: ['The long test']}));
+	called('T', 'show_their_list', {id: 'list', title: 'Your list', items: [{item: 'a', state: 'done'}, {item: 'b', state: 'open'}]});
+	const open = (await own.call('how_far_along_you_are', {stages: [{text: 'Measure it', state: 'doing'}, {text: 'Old', state: 'done'}]})).text;
+	check('any call reads back all that is there', ['which', 'Measure it (doing)', 'On hardware', 'list (“Your list”)'].every(x => open.includes(x)) && !open.includes('Old'), open);
+	const mid = (await own.call('ask_them_while_you_work', question('phone', 'Is it plugged in?'))).text;
+	check('one more thing can be asked in the middle, and the rest still waits', mid.includes('phone (“Is it plugged in?”)') && mid.includes('which (“Which one?”)'), mid);
+	const dropped = (await own.call(handOver.name, over({waiting_on_them: [question('other', 'Another?')]}))).text;
 	check('one left out unanswered is pointed out, in case it was forgotten', /Taken off, though they hadn't answered it here: which/.test(dropped) && dropped.includes('Another?'), dropped);
-	check('one kept isn’t', !(await own.call(needsYou.name, {answer: 'Yes.', items: [question('which', 'Which one?')]})).text.includes('Taken off'));
-	const answered = (await own.call(needsYou.name, {answer: 'Yes, black is earth.', items: [question('which', 'Which one?')]})).text;
-	check('it hears that the answer is there', answered.startsWith('Their screen now says:\nANSWER: “Yes, black is earth.”'), answered);
-	check('and is told when it left a question of yours without one', (await own.call(needsYou.name, {answer: null, items: [question('which', 'Which one?')]})).text.includes('Their last message has a question in it') && !answered.includes('has a question in it'));
-	check('but it has to say so', (await own.call(needsYou.name, {items: []})).error);
-	for (const [where, more] of [['row 1', {}], ['the title', {title: 'Parts, $ each', rows: [['x', 'US$4.53']]}], ['heading 2', {columns: ['a', 'Price ($)'], rows: [['x', '4.53']]}]] as const) {
-		const money = await own.call('result', {id: 'bom', title: 'Parts', columns: ['a', 'b'], rows: [['x', '$4.53']], ...more});
+	check('what isn’t said again is gone', !dropped.includes('On hardware') && !dropped.includes('The long test'), dropped);
+	check('one kept isn’t', !(await own.call(handOver.name, over({waiting_on_them: [question('which', 'Which one?')]}))).text.includes('Taken off'));
+	const answered = (await own.call(handOver.name, over({answer: 'Yes, black is earth: the loose wire.', also_know: [{kind: 'found', line: 'The loose black wire is earth'}, {kind: 'found', line: 'The fuse is a 5 amp one'}]}))).text;
+	check('it hears that the answer is there', answered.includes('ANSWER: “Yes, black is earth: the loose wire.”'), answered);
+	check('and which line says it again', answered.includes('“The loose black wire is earth” seems to say what the answer says') && !answered.includes('“The fuse is a 5 amp one” seems'), answered);
+	check('and is told when it left a question of yours without one', (await own.call(handOver.name, over({answer: null}))).text.includes('Their last message has a question in it') && !answered.includes('has a question in it'));
+	check('but it has to say each part, if only that it is nothing', (await own.call(handOver.name, {answer: 'Yes.'})).error);
+	const bom = (more: object) => own.call('show_options', {id: 'bom', title: 'Parts', verdict: 'The first.', columns: ['Each'], options: [{name: 'x', values: ['US$4.53']}, {name: 'y', values: ['US$5']}], ...more});
+	for (const [where, more] of [['“x”', {options: [{name: 'x', values: ['$4.53']}, {name: 'y', values: ['US$5']}]}], ['the title', {title: 'Parts, $ each'}], ['column 1', {columns: ['Price ($)']}]] as const) {
+		const money = await bom(more);
 		check(`money that doesn’t say whose it is is sent back, from ${where}`, money.error && money.text.includes(`in ${where} doesn't say whose money it is`) && money.text.includes('AU$4.53'), money);
 	}
-	check('and shown once it does', !(await own.call('result', {id: 'bom', title: 'Parts', columns: ['a', 'b'], rows: [['x', 'US$4.53']]})).error);
-	const bad = await own.call('result', {id: 'x', title: 'X', columns: ['a', 'b'], rows: [['only one']]});
-	check('a result that doesn’t add up is sent back, saying why', bad.error && bad.text.includes('row 1 has 1 values for 2 columns'), bad);
-	const where = await own.call(needsYou.name, {answer: null, items: [{id: 'run', kind: 'action', text: 'Run this', command: 'sudo true'}]});
+	check('and shown once it does', !(await bom({})).error);
+	const page = await own.call('show_page', {id: 'plan', title: 'Plan', markdown: 'It costs $5.\n\n```sh\necho $HOME $1\n```'});
+	check('in a page too, but not in a command', page.error && page.text.includes('in line 1') && !(await own.call('show_page', {id: 'plan', title: 'Plan', markdown: '```sh\necho $1\n```'})).error, page);
+	const bad = await bom({columns: ['Each', 'Arrives']});
+	check('a comparison that doesn’t add up is sent back, saying why', bad.error && bad.text.includes('"x" has 1 values for 2 columns'), bad);
+	const bare = await own.call(handOver.name, over({waiting_on_them: [{id: 'which', kind: 'question', text: 'Which one?'}]}));
+	check('a question without its background is sent back', bare.error && bare.text.includes('why'), bare);
+	const where = await own.call(handOver.name, over({waiting_on_them: [{id: 'run', kind: 'action', text: 'Run this', why: 'To see.', command: 'ls'}]}));
 	check('a command without where it runs is sent back', where.error && where.text.includes('say where the command runs'), where);
 	// A password is asked for with T3's request_secret, never as text to read or a
 	// command that asks for it in their terminal. The first is the shape of a real
 	// call (27 Dec 2026), with made-up words.
 	const refused = async (name: string, item: Record<string, unknown>) => {
-		const got = await own.call(needsYou.name, {answer: null, items: [{id: 'it', kind: 'action', text: 'Do it', ...item}]});
+		const got = await own.call(handOver.name, over({waiting_on_them: [{id: 'it', kind: 'action', text: 'Do it', why: 'It has to be done.', ...item}]}));
 		check(name, got.error && got.text.startsWith('Not shown') && got.text.includes('request_secret') && got.text.includes('sudo -S'), got);
 	};
 	await refused('a command that asks for their password is sent back, with what to do instead', {text: 'Type the laptop’s password so it never sleeps, even unplugged', command: "sudo sh -c 'pmset -a sleep 0'", runs_on: 'Laptop (lap)'});
@@ -163,19 +179,19 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 		['a word that only has sudo in it', {command: 'pseudo-sudoku --solve', runs_on: 'this machine'}],
 		['a password they change themselves', {text: 'Reset the router’s admin password'}],
 	] as const)
-		check(`but not ${what}`, !(await own.call(needsYou.name, {answer: null, items: [{id: 'it', kind: 'action', text: 'Do it', ...item}]})).error, item);
-	const big = await own.call(news.name, {items: [{kind: 'did', text: 'Big.', detail: '字'.repeat(5900)}]});
+		check(`but not ${what}`, !(await own.call(handOver.name, over({waiting_on_them: [{id: 'it', kind: 'action', text: 'Do it', why: 'It has to be done.', ...item}]}))).error, item);
+	const big = await own.call(tell.name, line('Big.', {detail: '字'.repeat(5900)}));
 	check('one T3 would cut short is sent back', big.error && /Not shown: that is 18 KB/.test(big.text), big);
 }
 for (const [who, server] of [['a subagent', sub], ['an agent another machine sent work to', sent]] as const) {
 	const tools = await server.tools();
-	const told = await server.call(needsYou.name, {answer: null, items: [question('which', 'Which one?')]});
+	const told = await server.call(handOver.name, over());
 	// The same tools as any other thread, since T3 may hand on what one was offered.
 	check(`${who} is offered the same, and told that nobody would see it`, tools.length === TOOLS.length && told.error && told.text.includes('you work for another agent'), {tools: tools?.length, told});
 }
 check('outside a thread it says what is missing', none.hello.exited === 1 && none.hello.errors.includes('T3CODE_THREAD_ID is not set'), none.hello);
 {
-	const told = await gone.call(news.name, {items: [{kind: 'did', text: 'It works.'}]});
+	const told = await gone.call(tell.name, {kind: 'done', line: 'It works.'});
 	check('without T3’s database a message still arrives, and it says what it couldn’t read', !told.error && told.text.startsWith('On their screen.') && told.text.includes('nowhere/userdata/statev2.sqlite'), told);
 }
 {
@@ -185,17 +201,38 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 	run('kept', 'completed');
 	run('undone', 'rolled_back');
 	run('waiting', 'queued');
-	put('kept', 'dynamic_tool', {toolName: `t3tui.${needsYou.name}`, input: {items: [question('first', 'Still open?')]}});
+	put('kept', 'dynamic_tool', {toolName: `t3tui.${handOver.name}`, input: over({waiting_on_them: [question('first', 'Still open?')]})});
 	const asked = `i${n}`;
-	put('undone', 'dynamic_tool', {toolName: 't3tui.todo', input: {todo: [{text: 'A step you took back', state: 'open'}]}});
+	put('undone', 'dynamic_tool', {toolName: 't3tui.how_far_along_you_are', input: {stages: [{text: 'A step you took back', state: 'open'}]}});
 	db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)').run('m1', 'back', 'user', at, JSON.stringify({id: 'm1', createdBy: 'user', context: {records: [{kind: 't3tui', payload: {answers: [{key: `${asked}:0`, text: 'Yes'}]}}]}}));
 	put('waiting', 'user_message', {messageId: 'm1', text: 'Yes', inputIntent: 'queued_turn'});
 	const back = await serve('back');
-	const open = (await back.call('todo', {})).text;
+	const open = (await back.call(tell.name, {kind: 'done', line: 'x'})).text;
 	check('what a rewind took back is gone, and an answer still in the queue hasn’t been given', open.includes('Still open?') && !open.includes('took back'), open);
+	// What you wrote since something was asked, and what you dismissed.
+	thread('wrote');
+	const runW = (id: string, status: string) => db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?)').run(id, 'wrote', ++n, JSON.stringify({id, status}));
+	const putW = (runId: string, type: string, more: object) => db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?)').run(`i${++n}`, 'wrote', n, type, JSON.stringify({id: `i${n}`, type, status: 'completed', startedAt: at, updatedAt: at, runId, parentItemId: null, ...more}));
+	runW('w1', 'completed');
+	runW('w2', 'running');
+	putW('w1', 'dynamic_tool', {toolName: `t3tui.${handOver.name}`, input: over({answer: 'The gate is shut.', waiting_on_them: [question('first', 'Still open?'), question('second', 'Blue or green?')], also_know: [{kind: 'found', line: 'It opens at nine'}]})});
+	putW('w1', 'dynamic_tool', {toolName: 't3tui.show_page', input: {id: 'hours', title: 'Hours', markdown: 'Nine to five.'}});
+	db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, ?, ?, ?)').run('m2', 'wrote', 'user', at, JSON.stringify({id: 'm2', createdBy: 'user', context: {records: [{kind: 't3tui', payload: {dismissed: [{id: 'second', text: 'Blue or green?'}]}}]}}));
+	putW('w2', 'user_message', {messageId: 'm2', text: 'It is closed now.'});
+	const wrote = await serve('wrote');
+	const during = (await wrote.call(tell.name, {kind: 'done', line: 'x'})).text;
+	check('what was asked before you wrote is off, and it is told so', during.includes('NEEDS YOU: nothing.') && /Asked before their last message, and off their screen since: first.*second/.test(during), during);
+	const relisted = (await wrote.call(handOver.name, over({waiting_on_them: [question('second', 'Blue or green?')]}))).text;
+	check('and at the end of its turn, what it left out, and what it lists again though you dismissed it', /off their screen since: first/.test(relisted) && /They dismissed second/.test(relisted), relisted);
+	const codes = Object.fromEntries([...during.matchAll(/\[(\w{4})\] ([^·.]+)/g)].map(m => [m[2]!.trim(), m[1]!]));
+	check('it is shown what it told them in earlier turns, each with a code', !!codes['The gate is shut'] && !!codes['It opens at nine'], during);
+	const back2 = (await wrote.call(handOver.name, over({corrections: [{of: codes['It opens at nine'], now: 'It opens at eight.'}, {of: 'zzzz', now: null}]}))).text;
+	check('to take back, after which it no longer stands', back2.includes('Correction: It opens at eight.') && back2.includes('The gate is shut') && !back2.includes('It opens at nine') && back2.includes('There is no line “zzzz”'), back2);
+	check('what it showed them before comes down unless it says otherwise', back2.includes('Down from the right: hours') && back2.includes('ON THE RIGHT: nothing.') && (await wrote.call(handOver.name, over({still_showing: ['hours']}))).text.includes('ON THE RIGHT: hours'), back2);
+	await wrote.end();
 	thread('fork', {lineage: {parentThreadId: 'T', relationshipToParent: 'fork'}});
 	const fork = await serve('fork');
-	check('a fork is told its earlier lists aren’t in what it reads', (await fork.call('todo', {})).text.includes('forked') && !(await fork.call('todo', {untested: ['All of it']})).text.includes('forked'));
+	check('a fork is told its earlier lists aren’t in what it reads', (await fork.call(tell.name, {kind: 'done', line: 'x'})).text.includes('forked') && !(await fork.call(handOver.name, over({not_tested_yet: ['All of it']}))).text.includes('forked'));
 	await Promise.all([back.end(), fork.end()]);
 }
 {
@@ -211,10 +248,12 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 	check('one that build 119 wrote is known to run the same', programOf({command, args: ['-c', `${args[1]} # 119 24de16d4`]}) === programOf({command, args}) && programOf({command: '/bin/sh', args: ['-c', 'exec other']}) === '/bin/sh');
 }
 {
-	// An agent can go on with the tools of an earlier version (src/desk/server.ts).
+	// An agent can go on with the tools of an earlier version (src/desk/server.ts). One
+	// that is gone had another take its place, which an agent has at once, and its calls
+	// in the record are still read.
 	const taken = JSON.parse(readFileSync(TAKEN, 'utf8')) as Record<string, Schema>;
 	const now = Object.fromEntries(TOOLS.map(t => [t.name, z.toJSONSchema(t.input, {io: 'input'}) as Schema]));
-	const refused = Object.entries(taken).flatMap(([name, before]) => (now[name] ? narrower(before, now[name], name) : [`${name} is gone`]));
+	const refused = Object.entries(taken).flatMap(([name, before]) => (now[name] ? narrower(before, now[name], name) : EARLIER.some(t => t.name === name) ? [] : [`${name} is gone`]));
 	check('a call as it was taken before is still taken', refused.length === 0, refused);
 	if (process.argv.includes('--write') && refused.length === 0) writeFileSync(TAKEN, `${JSON.stringify(now, null, '\t')}\n`);
 	else check('and what is taken now is on file, for the next version (npx tsx tests/agent-tools-test.mts --write)', JSON.stringify(taken) === JSON.stringify(now));

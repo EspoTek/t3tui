@@ -2,7 +2,7 @@ import {existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {deskOf, entryOf, isYours, type Desk, type DeskItem, type DeskMessage, type DeskRun} from './desk.ts';
+import {deskOf, entryOf, isYours, toldIn, type Desk, type DeskItem, type DeskMessage, type DeskRun, type Told, type Turn} from './desk.ts';
 
 // The desk of a thread on this machine, for the agents' tools: they answer
 // each call with what is still open, so an agent never has to remember it from
@@ -26,8 +26,10 @@ const rows = <T>(db: DatabaseSync, sql: string, threadId: string): T[] => (db.pr
 // questions. `before`: it was forked from another, whose lists you still see on
 // its desk but which aren't in this record. `saidNeeds`: the agent has said in the
 // turn it is in what it needs from you. `asked`: your last message has a question
-// mark in it.
-export type ThreadDesk = {desk: Desk; forAnother: boolean; before: boolean; saidNeeds: boolean; asked: boolean};
+// mark in it. `answer` is what the agent has answered to it so far, and `dismissed`
+// what that message says you took off the list unanswered. `turn` is the one it is in,
+// or null before there is anything in it.
+export type ThreadDesk = {desk: Desk; forAnother: boolean; before: boolean; saidNeeds: boolean; asked: boolean; answer: string | null; turn: Turn | null; dismissed: Told['dismissed']};
 type ThreadRecord = {lineage?: {relationshipToParent?: string | null}; delegatedFrom?: unknown};
 type Run = DeskRun & {userMessageId?: string | null};
 
@@ -50,12 +52,16 @@ export const readThread = (threadId: string): ThreadDesk => {
 		const turn = runs.findLast(r => r.status !== 'queued' && r.status !== 'cancelled' && r.status !== 'rolled_back');
 		const record = new Map(messages.map(m => [m.id, m]));
 		const last = items.filter(inThread).findLast(it => it.type === 'user_message' && it.status !== 'cancelled' && isYours(it, record.get(String(it['messageId']))));
+		const desk = deskOf({items: items.filter(inThread).map(item => ({item, own: true})), runs, messages});
 		return {
-			desk: deskOf({items: items.filter(inThread).map(item => ({item, own: true})), runs, messages}),
+			desk,
+			turn: desk.turns.find(t => t.id === turn?.id) ?? null,
+			answer: desk.turns.slice(desk.since).findLast(t => t.answered)?.line ?? null,
+			dismissed: toldIn(record.get(String(last?.['messageId']))).dismissed,
 			forAnother: thread.lineage?.relationshipToParent === 'subagent' || !!thread.delegatedFrom,
 			before: thread.lineage?.relationshipToParent === 'fork',
 			asked: String(last?.['text'] ?? '').includes('?'),
-			saidNeeds: items.some(it => it['runId'] === turn?.id && entryOf(it)?.type === 'needs'),
+			saidNeeds: items.some(it => it['runId'] === turn?.id && entryOf(it)?.type === 'handover'),
 		};
 	} finally {
 		db.close();

@@ -56,7 +56,7 @@ const base: Thread = {
 	runId: 'run-1',
 	status: 'attention',
 	reason: 'finished',
-	asking: 0, needs: 0, clear: false, answered: false,
+	needs: 0, clear: false, answered: false,
 	shelved: false,
 	updatedAt: Date.now() - 5 * 60_000,
 	lastWroteAt: Date.now() - 5 * 60_000,

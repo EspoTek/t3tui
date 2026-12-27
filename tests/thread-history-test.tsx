@@ -58,7 +58,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
-	asking: 0, needs: 0, clear: false, answered: false,
+	needs: 0, clear: false, answered: false,
 	shelved: false,
 	updatedAt,
 	lastWroteAt: updatedAt,

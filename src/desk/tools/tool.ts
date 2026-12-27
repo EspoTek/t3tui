@@ -1,41 +1,57 @@
 import * as z from 'zod/v4';
 
 // What an agent puts on your screen. You follow many agents, and see of each
-// thread what needs you, what is new, what is left and what its results are, with
-// the conversation a key away. So the agent running the thread is given a tool for
-// each of those parts, under the name the part has on your screen, and told what
-// you see there (server.ts). It fills them itself, in every turn: nothing else
-// reads its replies or guesses at them.
+// thread what it answered, what needs you, what else you should know, and what it
+// has to show. The agent running the thread is given a tool for each of those, and
+// taught with it what is worth your attention and what isn't (instructions.ts and
+// each tool's description): it fills them itself, and nothing else reads its replies
+// or guesses at them.
 //
 // t3tui reads the calls out of the thread, where T3 records every one with what
 // was sent and when (desk.ts). A call changes nothing by itself: the tools have no
 // state, and what is on your desk is worked out from the thread each time.
 //
-// Each tool is a file in this folder and a line in index.ts. To drop one,
-// delete both: agents stop being offered it, and calls made earlier show in the
-// conversation as any other tool's do.
+// Each tool is a line in index.ts. To drop one, delete it there: agents stop being
+// offered it, and calls made earlier show in the conversation as any other tool's do.
 
 // What one call puts on the desk.
 export type Entry =
-	// The answer to what you last asked, if you asked anything, and the whole list
-	// of what waits on you, in place of the one before.
-	| {type: 'needs'; answer: string | null; items: NeedItem[]}
-	| {type: 'news'; items: {kind: 'found' | 'did' | 'decided' | 'problem'; text: string; detail: string | null}[]}
+	// The end of a turn, with the whole of your screen as it is then: the answer to what
+	// you last asked, if you asked anything; all that waits on you; what else you should
+	// know, in place of what it told you while it worked; what it takes back of what it
+	// told you before; what isn't tested; what is still to come; and which of what it
+	// showed you before stays up. Null for what a call of an earlier version hadn't.
+	| {type: 'handover'; answer: string | null; needs: NeedItem[]; know: NoteItem[] | null; corrections: Correction[]; untested: string[] | null; ahead: string[] | null; keep: string[] | null}
+	// One more thing that waits on you, while the work goes on.
+	| {type: 'ask'; need: NeedItem}
+	// `insteadOf` is the line of the same turn it takes the place of.
+	| {type: 'news'; items: NoteItem[]; insteadOf: string | null}
 	| {type: 'lists'; todo: {text: string; state: 'open' | 'doing' | 'done'}[] | null; untested: string[] | null; minutesLeft: number | null}
-	| {type: 'result'; id: string; title: string; takeaway: string | null; columns: string[]; rows: string[][]; measure: Measure | null};
-export type NeedItem = {id: string; kind: 'question' | 'action'; text: string; why: string | null; options: {label: string; detail: string | null}[]; command: Command | null};
+	| {type: 'show'; id: string; title: string; takeaway: string | null; body: Body};
+export type NoteItem = {kind: 'found' | 'did' | 'decided' | 'problem'; text: string; detail: string | null};
+// `of` is the code of the line it takes back (codeOf in desk.ts), and `now` what is
+// true instead, or null when the rest of the screen says it.
+export type Correction = {of: string; now: string | null};
+// `lookAt` is what it shows that you need in front of you for it, by its id.
+export type NeedItem = {id: string; kind: 'question' | 'action'; text: string; why: string | null; options: {label: string; detail: string | null}[]; command: Command | null; lookAt: string | null};
 // A command for you to run. `on` is the machine it is for, as the agent named it,
 // or null for the one the agent works on.
 export type Command = {text: string; on: string | null};
-// Which column of a result is drawn as bars, and what good looks like in it.
-// `picked` is the row that was chosen.
-export type Measure = {column: number; better: 'lower' | 'higher'; goal: number | null; picked: number | null};
+// Something shown on the right: a table, with one column of it as bars if it has a
+// measure; things you asked for with where each stands; or a page to read.
+export type Body =
+	| {form: 'table'; columns: string[]; rows: string[][]; measure: Measure | null; picked: number | null}
+	| {form: 'list'; items: ListItem[]}
+	| {form: 'page'; markdown: string};
+export type ListItem = {text: string; state: 'done' | 'ready' | 'doing' | 'open' | 'yours' | 'dropped'; note: string | null};
+// Which column of a table is drawn as bars, and what good looks like in it.
+export type Measure = {column: number; better: 'lower' | 'higher'; goal: number | null};
 
 export type DeskTool = {
-	// The part of the screen, and where it matters when to call it, that too: the
-	// name is all that Antigravity shows its agent of a tool until it looks it up.
+	// What it is for, and where it matters when to call it, that too: the name is all
+	// that Antigravity shows its agent of a tool until it looks it up.
 	// Neon called needs_you in no turn under that name alone, and in every one
-	// under this.
+	// under needs_you_call_before_every_final_reply.
 	name: string;
 	// What the agent reads when it decides whether to call it.
 	description: string;

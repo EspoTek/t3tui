@@ -554,66 +554,66 @@ export const copy = {
 	// What a thread has for you (src/desk): the news column, the results beside
 	// it, and the questions on your desk.
 	desk: {
-		news: 'News',
-		// What needs you, at the top of a thread. All but the first line of these is
-		// for when there is nothing to list, or it isn't known.
+		// The inbox of a thread, top to bottom: its latest message, what needs you,
+		// the news since you last wrote, and the turns before that.
 		answer: 'Answer',
+		latest: 'Latest',
 		answered: 'answered',
 		needsYou: 'Needs you',
 		nothingNeeded: 'Nothing needs you',
-		// The agent ended its turn without saying, so an empty list would mislead.
-		unsaid: 'It didn’t say what it needs from you: read its last reply',
-		answerIt: 'answer',
-		doneIt: 'done',
+		news: 'News',
+		earlier: 'Earlier',
 		// A secret T3 asks for: it is typed into the prompt that takes the input's place.
 		typeBelow: 'below',
 		moreNeeds: (n: number) => `${n} more`,
+		passed: (n: number) => `${n} asked before you wrote`,
 		waitsOnYou: 'waits on you',
-		results: 'Results',
-		noResults: 'No results yet. Tables from the agent’s replies show here.',
+		// One message, whole, and what else its side can show.
+		shownTitle: 'To look at',
+		showShown: (n: number) => (n === 1 ? 'what it has to show' : `${n} things to look at`),
+		message: 'Message',
+		byItself: 'It went on by itself',
+		noMessage: 'Nothing from it yet',
+		// Over a message with something in it that its agent took back since.
+		takenBack: (now: string | null) => (now === null ? 'Some of this is no longer true' : `No longer true. Now: ${now}`),
+		youAnswered: 'You were asked',
+		onTheWay: 'On the way',
+		wroteToYou: 'It wrote to you',
+		otherResults: 'Other results',
 		conversation: 'Conversation',
 		live: 'live',
 		thereSaid: 'where it said this',
+		showConversation: 'conversation',
+		foldOutput: 'fold output',
+		expandOutput: 'full output',
+		openPage: 'Open the page in your browser',
+		failed: 'The turn failed',
 		todo: 'To do',
 		done: (n: number) => `${n} done`,
 		brief: (left: number) => `${left} left`,
 		untested: 'Not tested yet',
 		more: (n: number) => `${n} more`,
-		earlier: (n: number) => `${n} earlier`,
-		wrote: 'What it wrote at the time',
-		reply: 'The whole reply',
-		wholeMessage: 'The whole message',
-		page: 'A page it made',
-		openPage: 'Open the page in your browser',
-		you: 'You: ',
-		failed: 'The turn failed',
 		pin: 'pin',
 		pinned: 'pinned',
-		foldAll: 'fold all',
-		openAll: 'open all',
 		was: (old: string) => `was ${old}`,
 		goal: (n: string) => `goal ${n}`,
 		picked: 'picked',
 		best: 'best',
-		noTitle: 'Table',
 		eta: (at: string) => `done about ${at}`,
 		etaPast: (at: string) => `was due ${at}`,
 		later: (by: string) => `${by} later than it first said`,
-		showConversation: 'conversation',
-		showResults: (n: number) => (n === 0 ? 'its last reply' : n === 1 ? '1 result' : `${n} results`),
-		foldOutput: 'fold output',
-		expandOutput: 'full output',
 		// In the conversation, for a call that only changed the lists.
 		updatedLists: (todo: number | null, untested: number | null) =>
 			`Updated its lists: ${[...(todo === null ? [] : [`${todo} to do`]), ...(untested === null ? [] : [`${untested} not tested`])].join(', ') || 'when it expects to finish'}`,
-		// What a question the agent asked and worked on past says to it, and how
-		// your answer reaches it. The question goes with it, since the agent may
-		// have asked it a long way back.
-		// Your answers, each under the words it is to.
+		// Your answers, each under the words it is to: the agent may have asked a long
+		// way back.
 		answers: (all: {question: string; answer: string}[]) => all.map(({question, answer}) => `> ${question}\n\n${answer}`).join('\n\n'),
-		youDecide: 'You decide',
-		youDecideHint: 'The agent goes with what it thinks is best',
-		didIt: ['Done', 'It didn’t work', 'I won’t do this'],
+		// What t3tui adds to the answers an agent offers: that a task is done, and that
+		// something no longer matters.
+		doneIt: 'Done',
+		dismiss: 'Dismiss',
+		dismissHint: 'Takes it off the list. The agent hears of it with your next message.',
+		dismissed: 'Dismissed; the agent hears of it with your next message',
 		inTerminal: 'Put it in the terminal',
 		inTerminalHint: (machine: string) => `Opens the terminal on ${machine} with the command typed in; you press Enter`,
 		runThere: (machine: string) => `Run on ${machine}:`,
@@ -626,9 +626,9 @@ export const copy = {
 		fold: 'Fold',
 		open: 'Open',
 		unpin: 'Unpin',
-		pinTop: 'Pin to the top',
-		hidden: 'News is hidden; the same key brings it back',
-		shown: 'News is back',
+		pinTop: 'Pin over every message',
+		hidden: 'The inbox is hidden; the same key brings it back',
+		shown: 'The inbox is back',
 	},
 	aside: {
 		title: 'btw',
@@ -675,6 +675,8 @@ export const copy = {
 			send: 'Enter to send',
 			cancel: 'Esc to cancel',
 			dismiss: 'Esc to dismiss',
+			// For what waits under Needs you, which Esc leaves there.
+			later: 'Esc to leave it for later',
 		},
 		cancelled: 'Interrupted the agent instead of answering',
 		dismissed: 'Dismissed the question',
@@ -1139,8 +1141,8 @@ export const copy = {
 	},
 	// Shown under the input when you press ? on an empty input, in Claude Code's three columns.
 	help: [
-		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it', 'opt+↑ and opt+↓ for the news'],
-		['shift+tab to cycle modes', `${M}+j for results or conversation`, `${M}+shift+j to hide the news`, 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
+		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it', 'opt+↑ and opt+↓ for the inbox'],
+		['shift+tab to cycle modes', `${M}+j for the conversation, or back`, `${M}+shift+j to hide the inbox`, 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
 		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`],
 	],
 };

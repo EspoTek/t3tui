@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalSt
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type PendingRequest, type Project, type Question, type Thread} from './model.ts';
+import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type PendingRequest, type Project, type Question, type QuestionItem, type Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -36,12 +36,12 @@ import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} fro
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
-import {ListStrip, NewsColumn, ResultsColumn, SideBar, VerticalRule, restOf, stripWidth, type PaneMouse, type Side} from './Desk.tsx';
-import {REPLY, deskAction, type DeskAction} from './deskRows.ts';
+import {InboxColumn, MessageColumn, ShownColumn, SideBar, VerticalRule, type PaneMouse, type Side} from './Desk.tsx';
+import {deskAction, turnKey, type DeskAction} from './deskRows.ts';
 import {hideNews, markSeen, newsHidden, pinsOf, seenUpTo, togglePin} from './deskStore.ts';
 import {seenOnScreen} from './activity.ts';
-import {COUNTED, EMPTY, isErrand, type Desk, type Result} from '../desk/desk.ts';
-import {plain, tableText} from '../desk/words.ts';
+import {EMPTY, isErrand, type Desk, type Need, type Result, type Turn} from '../desk/desk.ts';
+import {markdownOf} from '../desk/words.ts';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
 import {canClassify, defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
@@ -67,9 +67,9 @@ const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move'];
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'news' | 'lists' | 'side' | 'results' | 'reading';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'news' | 'lists' | 'side' | 'message' | 'pinned';
 // The panes that scroll by themselves, whichever the wheel is over.
-const SCROLLED: PaneName[] = ['news', 'results', 'reading'];
+const SCROLLED: PaneName[] = ['news', 'message', 'pinned'];
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -90,17 +90,13 @@ const NOWHERE = 'nowhere';
 const missedText = (m: Missed) => (m.kind === 'gone' ? copy.newThread.missed.gone(m.machine) : copy.newThread.missed.unlinked);
 const NEW_MAX_WIDTH = 100;
 
-// How a thread is laid out (see Desk.tsx): the news in a column of its own
-// beside its results or the conversation, or, where there isn't the width for
+// How a thread is laid out (see Desk.tsx): its inbox in a column of its own beside
+// the message you are on or the conversation, or, where there isn't the width for
 // both, in a band over them.
 const TWO_COLUMNS_MIN = 86;
 const newsWidth = (mainW: number) => Math.max(36, Math.min(64, Math.round((mainW - 1) * 0.42)));
 // The most of the height that band takes.
 const BAND = 0.4;
-// One list for a right side without them, so that it isn't drawn anew each time.
-const NO_RESULTS: Result[] = [];
-// This many of the newest results start open; the ones before them, folded.
-const RESULTS_OPEN = 3;
 // A question the agent put on your desk and worked on past.
 type DeskQuestion = Question & {ask: NonNullable<Question['ask']>};
 const isAsk = (r: PendingRequest): r is DeskQuestion => r.kind === 'question' && r.ask !== undefined;
@@ -246,7 +242,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), news: useRef(null), lists: useRef(null), side: useRef(null), results: useRef(null), reading: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), news: useRef(null), lists: useRef(null), side: useRef(null), message: useRef(null), pinned: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -266,11 +262,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// asked about again.
 	const [keptPlanning, setKeptPlanning] = useState<Set<string>>(() => new Set());
 	// ---- the desk (src/desk) ----
-	// The message or question you are on in the news, by its id there; null
-	// for none, when the conversation is at its live end.
-	const [onNews, setOnNews] = useState<string | null>(null);
-	// The messages you had seen already are all listed, not only those that fit.
-	const [earlier, setEarlier] = useState(false);
+	// The line of the inbox you are on (see deskRows.ts); null for none, when the
+	// right side has the latest message and the conversation is at its live end.
+	const [onLine, setOnLine] = useState<string | null>(null);
+	// What waited on you before you last wrote is listed too, and every one of what
+	// needs you, not only those that fit.
+	const [passedOpen, setPassedOpen] = useState(false);
 	const [allNeeds, setAllNeeds] = useState(false);
 	// A place in the conversation you asked to see that isn't a message's.
 	const [lookAt, setLookAt] = useState<string | null>(null);
@@ -284,18 +281,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const asksSeen = useRef(new Set<string>());
 	// Answers you had begun to give, by what they are to.
 	const askDrafts = useRef<Record<string, AnswerDraft>>({});
-	// What each thread shows beside its news, once you have opened it: its
-	// results if its agent had filed any by then, and otherwise the conversation,
-	// until you say. (A thread with only tables from replies opens on the end of
-	// its last reply, which may ask you something.)
+	// What each thread shows beside its inbox, once you have said, until you say again.
 	const [sides, setSides] = useState<ReadonlyMap<string, Side>>(() => new Map());
-	// Results you folded or opened yourself, by thread and result.
+	// Results of an earlier message, or pinned, that you folded or opened yourself, by
+	// thread and result.
 	const [folds, setFolds] = useState<ReadonlyMap<string, boolean>>(() => new Map());
 	const [newsOff, setNewsOff] = useState(newsHidden);
 	// The pins and what you have seen are in a file (deskStore.ts): drawn again
 	// when they change.
 	const [, setKept] = useState(0);
-	const newsOrder = useRef<string[]>([]);
+	const lineOrder = useRef<string[]>([]);
 	// The thread on screen and since when, for what you have seen of it.
 	const visit = useRef<{id: string; at: number} | null>(null);
 	const newestShown = useRef(0);
@@ -723,7 +718,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		// On the all-done page the open thread isn't on screen, so it rings too.
 		const watched = dialog === 'done' ? null : current?.id;
 		for (const t of snap.threads) {
-			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId) || (t.asking > 0 && t.status === 'working' && !read.has(t.id))) continue;
+			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId) || (t.needs > 0 && t.status === 'working' && !read.has(t.id))) continue;
 			const reason = copy.reasons[t.reason ?? 'finished'];
 			if (process.env['TERM_PROGRAM'] !== 'Apple_Terminal') process.stdout.write(`\u001b]9;${copy.notify.title(t.projectName)}: ${copy.notify.body(t.title, reason)}\u0007`);
 			process.stdout.write('\u0007');
@@ -1067,7 +1062,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// it comes, or when you go to it. Until then it is in the list, and something to
 	// do away from here stays there.
 	const asks = requests.filter(isAsk);
-	const pops = asks.filter(r => r.ask.some(n => !isErrand(n) && !putAway.has(n.key)));
+	const isPassed = (n: Need) => !!detail?.desk.passed.some(p => p.key === n.key);
+	const pops = asks.filter(r => r.ask.some(n => !isErrand(n) && !isPassed(n) && !putAway.has(n.key)));
 	const askNow = asks.find(r => r.ask.some(n => n.key === askFirst)) ?? pops.find(r => keyOfRequest(r) === askUp.current) ?? (composer.text.trim() === '' ? pops[0] : undefined);
 	const answerable = [...mustAnswer, ...(askNow ? [askNow] : [])];
 	const request = current ? (answerable[0] ?? null) : null;
@@ -1084,7 +1080,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		for (const k of unseen) asksSeen.current.add(k);
 		if (unseen.length && composer.text.trim() !== '') setPutAway(s => new Set([...s, ...unseen]));
 	}, [askKeys.join('\n')]);
-	const asksWaiting = current && !(request && isAsk(request)) ? asks.flatMap(r => r.ask.filter(n => !isErrand(n))).length : 0;
+	const asksWaiting = current && !(request && isAsk(request)) ? asks.flatMap(r => r.ask.filter(n => !isErrand(n) && !isPassed(n))).length : 0;
 	// A selection in a prompt goes when another request takes its place.
 	useEffect(() => setSelection(s => (s?.pane === 'prompt' ? null : s)), [requestKey]);
 	const stale = requests.find(r => (r.kind === 'approval' || r.kind === 'question') && !r.live) ?? null;
@@ -1102,36 +1098,26 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const desk = detail?.desk ?? EMPTY;
 	const shelved = current?.status === 'settled';
 	const stands = mustAnswer.length > 0;
-	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], secrets: [], needsAre: 'off'} : stands && !desk.needs.length ? {...desk, needsAre: 'off'} : desk), [desk, shelved, stands]);
+	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], passed: [], secrets: [], needsAre: 'off'} : stands && !desk.needs.length ? {...desk, needsAre: 'off'} : desk), [desk, shelved, stands]);
 	const thereYet = !!view && !!detail;
-	// A settled thread needs nothing of you, and one with no news either has
-	// nothing to put beside its conversation.
-	const noNews = newsOff || (shelved && !desk.news.length && !desk.untested.length);
-	// The right side is for what the agent has to show: its results, or its last
-	// reply whole when that answered you and filed no result with it, when it ended
-	// its turn without saying what it needs, and when there are no results. The
-	// conversation is there when you ask for it, and while there is nothing else.
-	const replied = desk.reply !== null && (!desk.results.length || desk.needsAre === 'unsaid' || (desk.answer !== null && desk.answer.reply !== null && !desk.answer.filed));
-	const shows: Side = replied ? 'reply' : desk.results.length ? 'results' : 'conversation';
-	const side: Side = dialog === 'find' || noNews ? 'conversation' : ((current && sides.get(current.id)) ?? shows);
-	const showSide = (to: Side) => current && setSides(s => new Map(s).set(current.id, to));
-	// News up to here had been seen when you came to the thread, and stays so
-	// marked until you leave it, so nothing turns grey under your eyes.
+	const noNews = newsOff;
+	// What had been said up to here had been seen when you came to the thread, and
+	// stays so marked until you leave it, so nothing turns grey under your eyes.
 	const seenAt = useMemo(() => (current ? seenUpTo(current.id, current.lastWroteAt) : 0), [current?.id]);
-	// Leaving a thread, however you do, counts its news as seen, if you were
+	// Leaving a thread, however you do, counts its inbox as seen, if you were
 	// there for more than a moment.
-	if (visit.current && visit.current.id === current?.id) newestShown.current = desk.news.reduce((at, n) => Math.max(at, n.at), desk.answer?.at ?? 0);
+	if (visit.current && visit.current.id === current?.id) newestShown.current = desk.turns.reduce((at, t) => Math.max(at, t.at, ...t.notes.map(n => n.at)), 0);
 	const leaveVisit = () => {
 		const v = visit.current;
 		const until = v && seenOnScreen(v.at, Date.now());
-		// No further than the newest news that was there: what the agent said while
-		// its machine was out of reach comes later with an earlier time.
+		// No further than the newest that was there: what the agent said while its
+		// machine was out of reach comes later with an earlier time.
 		if (v && until !== null) markSeen(v.id, Math.min(until!, newestShown.current));
 	};
 	useEffect(() => {
-		setOnNews(null);
+		setOnLine(null);
 		setLookAt(null);
-		setEarlier(false);
+		setPassedOpen(false);
 		setAllNeeds(false);
 		visit.current = current && thereYet && !draft && dialog !== 'done' && dialog !== 'search' ? {id: current.id, at: Date.now()} : null;
 		return leaveVisit;
@@ -1140,44 +1126,38 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const d = snap.details[t.id]?.desk;
 		if (!d) return {news: 0, finish: null};
 		const from = seenUpTo(t.id, t.lastWroteAt);
-		return {news: t.id === visit.current?.id || t.status === 'settled' ? 0 : d.news.filter(n => n.at > from && COUNTED.has(n.kind)).length + (d.answer && d.answer.at > from ? 1 : 0), finish: d.eta?.finish ?? null};
+		return {news: t.id === visit.current?.id || t.status === 'settled' || t.shelved ? 0 : d.turns.reduce((n, x) => n + x.notes.filter(y => y.at > from).length + (x.line !== null && x.at > from ? 1 : 0), 0), finish: d.eta?.finish ?? null};
 	};
-	const newsOn = shownDesk.news.find(n => n.id === onNews) ?? null;
-	const needOn = shownDesk.needs.find(n => n.key === onNews) ?? null;
-	const resultOn = newsOn && (desk.results.find(r => r.id === newsOn.id) ?? desk.results.find(r => r.place === newsOn.place) ?? null);
-	// What the agent wrote just before it told you something: the nearest text
-	// above it in the same turn.
-	const wroteBefore = (place: string): string | null => {
-		const all = detail?.messages ?? [];
-		for (let i = all.findIndex(m => m.id === place) - 1; i >= 0; i--) {
-			const m = all[i]!;
-			if (m.kind === 'assistant') return m.text;
-			if (m.kind === 'user' || m.kind === 'turn') return null;
-		}
-		return null;
-	};
-	const messageAt = (place: string): string | null => {
-		const m = detail?.messages.find(x => x.id === place);
-		return m?.kind === 'assistant' ? m.text : null;
-	};
-	// The reply that ended the turn something was said in, which goes into it most:
-	// an agent says what it needs just before it writes that.
-	const replyAfter = (place: string): string | null => {
-		const all = detail?.messages ?? [];
-		let last: string | null = null;
-		for (const m of all.slice(all.findIndex(x => x.id === place) + 1)) {
-			if (m.kind === 'user' || m.kind === 'turn') break;
-			if (m.kind === 'assistant') last = m.text;
-		}
-		return last;
-	};
-	const reading = useMemo(() => {
-		if (newsOn) return restOf(newsOn, wroteBefore);
-		// With no results to show, its latest reply is what there is.
-		const place = needOn || (side === 'results' && onNews !== REPLY) ? null : desk.reply;
-		const text = needOn ? (replyAfter(needOn.place) ?? wroteBefore(needOn.place)) : place && messageAt(place);
-		return text ? {id: needOn?.key ?? place!, title: copy.desk.reply, markdown: text, link: null} : null;
-	}, [newsOn, needOn, onNews, side, desk.reply, detail?.messages]);
+	const listed = [...shownDesk.needs, ...shownDesk.passed];
+	const needOn = listed.find(n => n.key === onLine) ?? null;
+	// The turn the right side has open: the one you are on, or a note of it, or that
+	// asked what you are on, and otherwise the newest there is something of to read.
+	// Just after you write, that is still the one you were answering.
+	const turnOn = onLine === null ? null : (desk.turns.find(t => turnKey(t) === onLine || t.notes.some(n => n.id === onLine) || t.id === needOn?.turn) ?? null);
+	const openTurn: Turn | null = turnOn ?? desk.turns.findLast(t => t.reply !== null || t.line !== null || t.notes.length > 0) ?? null;
+	const noteOn = turnOn?.notes.find(n => n.id === onLine) ?? null;
+	// The right side is for what the agent has to show you, and for the conversation
+	// when that is nothing, or when you ask for it. While you are on a line of the inbox,
+	// or a question is up, it has the message that is from.
+	const pins = current ? pinsOf(current.id) : [];
+	const exhibits = useMemo(() => desk.results.filter(r => r.up || pins.includes(r.id)), [desk.results, pins]);
+	const onShown = onLine !== null && exhibits.some(r => `result:${r.id}` === onLine);
+	const questionUp = !!request && isAsk(request);
+	// A question can name what it is about, which is then there beside it.
+	const asked = needOn ?? (questionUp && request && isAsk(request) ? (request.ask[0] ?? null) : null);
+	const about = asked && exhibits.some(r => r.id === asked.lookAt) ? `result:${asked.lookAt}` : null;
+	const home: Side = about !== null ? 'shown' : openTurn && ((turnOn && !onShown) || questionUp) ? 'message' : exhibits.length ? 'shown' : 'conversation';
+	const side: Side = dialog === 'find' || noNews ? 'conversation' : ((current && sides.get(current.id)) ?? home);
+	const showSide = (to: Side | null) =>
+		current &&
+		setSides(s => {
+			const next = new Map(s);
+			if (to === null) next.delete(current.id);
+			else next.set(current.id, to);
+			return next;
+		});
+	// With nothing to go back to but the conversation, its latest message.
+	const swapSide = () => showSide(side !== 'conversation' ? 'conversation' : home === 'conversation' && openTurn ? 'message' : null);
 	// The keys go back to the input, or the prompt in its place, from the
 	// terminal or the thread list.
 	const takeKeys = () => {
@@ -1186,35 +1166,40 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const goToAsk = (key: string) => {
 		if (!asks.some(r => r.ask.some(n => n.key === key))) return showToast(copy.desk.unanswerable);
-		setOnNews(key);
+		setOnLine(key);
 		setLookAt(null);
 		setAskFirst(key);
 		takeKeys();
 	};
 	const goTo = (id: string | null) => {
-		if (id !== null && shownDesk.needs.some(n => n.key === id)) return goToAsk(id);
+		if (id !== null && listed.some(n => n.key === id)) return goToAsk(id);
 		// Away from what needs you, its prompt goes too, unless it was up by itself.
 		setAskFirst(null);
-		setOnNews(id);
+		setOnLine(id);
 		setLookAt(null);
 		if (id === null) setScroll(null);
 	};
-	// ⌥↓ and ⌥↑: down the column from its top, what needs you first and then the
-	// news, and back up. Up from the first one goes back to where the thread is.
-	const stepNews = (by: 1 | -1) => {
-		const order = newsOrder.current;
-		const at = onNews === null ? -1 : order.indexOf(onNews);
-		if (at + by < 0) return onNews === null ? undefined : goTo(null);
+	// ⌥↓ and ⌥↑: down the inbox from its top and back up. Up from the first line goes
+	// back to where the thread is.
+	const stepLine = (by: 1 | -1) => {
+		const order = lineOrder.current;
+		const at = onLine === null ? -1 : order.indexOf(onLine);
+		if (at + by < 0) return onLine === null ? undefined : goTo(null);
 		if (at + by < order.length) return goTo(order[at + by]!);
-		if (!earlier) setEarlier(true);
 	};
 	const foldKey = (r: Pick<Result, 'id'>) => `${current?.id} ${r.id}`;
-	const pins = current ? pinsOf(current.id) : [];
-	const isFolded = (r: Result, nth: number) => folds.get(foldKey(r)) ?? (nth >= RESULTS_OPEN && !pins.includes(r.id));
+	// What is up starts open, and one from an earlier message is a line in it.
 	// A new function only when what it says may have changed, for the rows made with it.
-	const folded = useMemo(() => isFolded, [folds, current?.id, pins.join(' ')]);
-	const setFold = (rs: Result[], to: boolean) => setFolds(f => new Map([...f, ...rs.map(r => [foldKey(r), to] as const)]));
-	const allFolded = desk.results.length > 0 && desk.results.every(folded);
+	const isOpen = useMemo(() => (r: Result) => folds.get(foldKey(r)) ?? (side === 'shown' || pins.includes(r.id)), [folds, current?.id, side, pins.join(' ')]);
+	const setOpened = (r: Result, to: boolean) => setFolds(f => new Map([...f, [foldKey(r), to] as const]));
+	const dismissNeed = (key: string) => {
+		const need = listed.find(n => n.key === key);
+		if (!need || !current) return;
+		if (onLine === key) goTo(null);
+		answeredAskAt.current = Date.now();
+		backend.dismissNeeds(current.id, [need]);
+		showToast(copy.desk.dismissed);
+	};
 	const toggleNews = () => {
 		hideNews(!newsOff);
 		setNewsOff(!newsOff);
@@ -1225,28 +1210,30 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		togglePin(current.id, id);
 		setKept(n => n + 1);
 	};
-	// What a click in the news, the results or the line over them does.
+	// What a click in the inbox, the message or the line over it does.
 	const onDesk = ({do: what, on}: DeskAction) => {
 		switch (what) {
 			case 'read':
-				return goTo(onNews === on ? null : on);
+				return goTo(onLine === on ? null : on);
 			case 'answer':
 				return goToAsk(on);
+			case 'dismiss':
+				return dismissNeed(on);
 			case 'moreNeeds':
 				return setAllNeeds(true);
-			case 'earlier':
-				return setEarlier(e => !e);
+			case 'passed':
+				return setPassedOpen(x => !x);
 			case 'fold': {
-				const i = desk.results.findIndex(r => r.id === on);
-				return i === -1 ? undefined : setFold([desk.results[i]!], !folded(desk.results[i]!, i));
+				const r = desk.results.find(x => x.id === on);
+				return r && setOpened(r, !isOpen(r));
 			}
 			case 'pin':
 				return pin(on);
-			case 'foldAll':
-				return setFold(desk.results, !allFolded);
 			case 'conversation':
-			case 'results':
 				return showSide(what);
+			case 'shown':
+				goTo(null);
+				return showSide(null);
 			case 'output':
 				return toggleExpanded();
 		}
@@ -1310,7 +1297,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				modeWaits: false,
 				status: 'attention',
 				reason: 'new',
-				asking: 0,
 				needs: 0,
 				clear: false,
 				answered: false,
@@ -1738,21 +1724,21 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				case 'o':
 					toggleExpanded();
 					return true;
-				// What is beside the news: the results, or the conversation. With
-				// Shift, the news itself, which gives the conversation the whole width.
+				// What is beside the inbox: a message, or the conversation. With Shift,
+				// the inbox itself, which gives the conversation the whole width.
 				case 'j':
 					if (!view) return true;
 					if (key.shift) toggleNews();
 					else if (newsOff) toggleNews();
-					else showSide(side !== 'conversation' ? 'conversation' : shows === 'conversation' ? 'results' : shows);
+					else swapSide();
 					return true;
 			}
 		}
 		if (key.shift && key.tab) return cycleMode(), true;
 		if (key.meta && !key.shift && (key.upArrow || key.downArrow)) {
 			if (!view || dialog) return false;
-			if (!newsOff) return stepNews(key.upArrow ? -1 : 1), true;
-			// With the news hidden there is still a question to go to.
+			if (!newsOff) return stepLine(key.upArrow ? -1 : 1), true;
+			// With the inbox hidden there is still a question to go to.
 			const first = shownDesk.needs[0];
 			return key.downArrow && first ? (goToAsk(first.key), true) : false;
 		}
@@ -1760,10 +1746,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (key.shift && key.downArrow) return moveThread(1), true;
 		if (key.pageUp || key.pageDown) {
 			const by = key.pageUp ? -1 : 1;
-			// The rest of a message, when there is more of it than shows, or else the
-			// results: a page is what that pane holds, less a row or two to carry on from.
-			const more = (p: PaneHandle | null) => p !== null && p.line(p.rect().height) !== undefined;
-			const beside = more(panes.reading.current) ? panes.reading.current : panes.results.current;
+			// The message, where it is there: a page is what its pane holds, less a row or
+			// two to carry on from.
+			const beside = panes.message.current;
 			if (beside) beside.scroll!(by * Math.max(1, beside.rect().height - 2));
 			else scrollBy(by * Math.max(3, H - 12));
 			return true;
@@ -2060,7 +2045,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'news', 'lists', 'side', 'reading', 'results', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'news', 'lists', 'side', 'message', 'pinned', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -2207,28 +2192,28 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const show = (place: string): MenuItem => ({
 			label: copy.desk.showThere,
 			run: () => {
-				setOnNews(desk.news.find(n => n.place === place)?.id ?? null);
 				setLookAt(place);
 				showSide('conversation');
 			},
 		});
-		const need = what === 'answer' && shownDesk.needs.find(n => n.key === on);
+		const need = (what === 'answer' || what === 'dismiss') && listed.find(n => n.key === on);
 		if (need) {
 			const place = need.place;
-			return [{title: need.text, items: [show(place), {label: copy.desk.copyText, run: () => copyText([need.text, need.why].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
+			return [{title: need.text, items: [{label: copy.desk.dismiss, run: () => dismissNeed(need.key)}, show(place), {label: copy.desk.copyText, run: () => copyText([need.text, need.why].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
 		}
-		const news = what === 'read' && desk.news.find(n => n.id === on);
-		if (news) return [{title: news.text, items: [show(news.place), {label: copy.desk.copyText, run: () => copyText([news.text, news.detail].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
-		const i = what === 'fold' || what === 'pin' ? desk.results.findIndex(r => r.id === on) : -1;
-		if (i === -1) return [];
-		const r = desk.results[i]!;
+		const turn = what === 'read' && desk.turns.find(t => turnKey(t) === on);
+		if (turn) return [{title: turn.line ?? copy.desk.failed, items: [...(turn.reply ? [show(turn.reply.place)] : []), {label: copy.desk.copyText, run: () => copyText(turn.reply?.text ?? turn.line ?? '', copy.menu.selection)}]}];
+		const note = what === 'read' && desk.turns.flatMap(t => t.notes).find(n => n.id === on);
+		if (note) return [{title: note.text, items: [show(note.place), {label: copy.desk.copyText, run: () => copyText([note.text, note.detail].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
+		const r = what === 'fold' || what === 'pin' ? desk.results.find(x => x.id === on) : undefined;
+		if (!r) return [];
 		return [
 			{
-				title: r.title ?? r.columns.map(plain).join(' '),
+				title: r.title,
 				items: [
-					{label: folded(r, i) ? copy.desk.open : copy.desk.fold, run: () => setFold([r], !folded(r, i))},
+					{label: isOpen(r) ? copy.desk.fold : copy.desk.open, run: () => setOpened(r, !isOpen(r))},
 					{label: pins.includes(r.id) ? copy.desk.unpin : copy.desk.pinTop, run: () => pin(r.id)},
-					{label: copy.desk.copyTable, run: () => copyText(tableText(r.columns, r.rows), copy.menu.selection)},
+					{label: copy.desk.copyTable, run: () => copyText(markdownOf(r.body), copy.menu.selection)},
 					show(r.place),
 				],
 			},
@@ -2331,8 +2316,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const selectionGone = (pane: PaneName) => setSelection(s => (s?.pane === pane && textIn(s) !== s.text ? null : s));
 	useEffect(() => selectionGone('conversation'), [messages]);
 
-	// The lists sit beside a question from the desk while it is up.
-	const stripW = view && !noNews && !dialog && request?.kind === 'question' && request.ask ? stripWidth(shownDesk, mainW) : 0;
 	let body;
 	if (pseudo) {
 		body = (
@@ -2346,20 +2329,24 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const beside = !noNews && mainW >= TWO_COLUMNS_MIN;
 		const newsW = beside ? newsWidth(mainW) : mainW;
 		const sideW = noNews ? mainW : beside ? mainW - newsW - 1 : mainW;
-		const jumpTo = newsOn?.place ?? needOn?.place ?? (onNews === REPLY ? desk.reply : lookAt);
+		const jumpTo = noteOn?.place ?? needOn?.place ?? turnOn?.reply?.place ?? lookAt;
 		const conversation = (width: number) => (
 			<Transcript thread={view} messages={messages} width={width} scroll={scroll} onOverflow={measured} expanded={expanded} outputs={snap.outputs} onReadOutputs={backend.readOutputs} pane={panes.conversation} selected={selectedIn('conversation')} scrollBy={scrollBy} scrollTo={setScroll} loading={loadingText} find={dialog === 'find' ? {query: findLine.value, at: findAt} : null} onFound={foundIn} jump={jumpTo}>
 				{running && noNews ? <WorkingLine seed={running.seed} startedAt={running.startedAt} /> : null}
 			</Transcript>
 		);
-		const news = <NewsColumn desk={shownDesk} threadId={view.id} width={newsW} on={onNews} seenAt={seenAt} earlier={earlier} allNeeds={allNeeds} working={running} compact={!beside} withLists={!stripW} mouse={mouse('news')} listsMouse={mouse('lists')} onLayout={order => {
-			newsOrder.current = order;
-		}} />;
+		const inbox = (
+			<InboxColumn desk={shownDesk} threadId={view.id} width={newsW} on={onLine} open={side === 'message' ? (openTurn?.id ?? null) : null} seenAt={seenAt} passedOpen={passedOpen} allNeeds={allNeeds} working={running} compact={!beside} mouse={mouse('news')} listsMouse={mouse('lists')} onLayout={order => {
+				lineOrder.current = order;
+			}} />
+		);
 		const right = (
 			<>
-				<SideBar width={sideW} view={side} about={jumpTo !== null ? copy.desk.thereSaid : copy.desk.live} results={desk.results.length} folded={allFolded} expanded={expanded} mouse={mouse('side')} />
-				{side !== 'conversation' ? (
-					<ResultsColumn results={side === 'reply' ? NO_RESULTS : desk.results} threadId={view.id} width={sideW} pins={pins} folded={folded} about={resultOn?.id ?? null} seenAt={seenAt} reading={reading} mouse={mouse('results')} readingMouse={mouse('reading')} />
+				<SideBar width={sideW} view={side} turn={openTurn} shown={exhibits.length} about={jumpTo !== null ? copy.desk.thereSaid : copy.desk.live} expanded={expanded} mouse={mouse('side')} />
+				{side === 'shown' ? (
+					<ShownColumn results={exhibits} pins={pins} opened={isOpen} width={sideW} on={about ?? onLine} seenAt={seenAt} threadId={view.id} mouse={mouse('message')} />
+				) : side === 'message' ? (
+					<MessageColumn turn={openTurn} results={desk.results} pins={pins} opened={isOpen} width={sideW} on={onLine} seenAt={seenAt} mouse={mouse('message')} pinnedMouse={mouse('pinned')} />
 				) : (
 					<Box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1}>
 						{conversation(sideW - 2)}
@@ -2372,14 +2359,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		) : beside ? (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="row" overflow="hidden">
 				<Box width={newsW} flexShrink={0} flexDirection="column">
-					{news}
+					{inbox}
 				</Box>
 				<VerticalRule>{right}</VerticalRule>
 			</Box>
 		) : (
 			<Box flexGrow={1} flexShrink={1} flexBasis={0} width={mainW} flexDirection="column" overflow="hidden">
-				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 2 + (running ? 1 : 0) + (shownDesk.answer ? 6 : 0) + (shownDesk.needs.length + shownDesk.secrets.length) * 4 + Math.min(4, shownDesk.news.length)))} flexShrink={0} flexDirection="column">
-					{news}
+				<Box height={Math.max(4, Math.min(Math.floor(colH * BAND), 3 + (running ? 1 : 0) + (openTurn ? 5 : 0) + (shownDesk.needs.length + shownDesk.secrets.length) * 4 + Math.min(4, desk.turns.slice(desk.since).flatMap(t => t.notes).length)))} flexShrink={0} flexDirection="column">
+					{inbox}
 				</Box>
 				<Text color={c.subtle}>{'─'.repeat(mainW)}</Text>
 				{right}
@@ -2651,7 +2638,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const more = answerable.length - 1;
 		const key = requestKey!;
 		prompted = true;
-		const common = {more, width: mainW - (request.kind === 'question' && request.ask ? stripW : 0), active: promptActive, onOther: globalChord, mouse: {pane: panes.prompt, selected: selectedIn('prompt'), onChanged: () => selectionGone('prompt')}};
+		const common = {more, width: mainW, active: promptActive, onOther: globalChord, mouse: {pane: panes.prompt, selected: selectedIn('prompt'), onChanged: () => selectionGone('prompt')}};
 		if (request.kind === 'approval')
 			overlay = (
 				<ApprovalPrompt
@@ -2673,9 +2660,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			// A command for you to run is shown as it is, with the machine it is for.
 			// One for the thread's own can go into the terminal there, where it waits
 			// for your Enter; any control character in it could press that itself.
+			//
+			// Any of them can be dismissed: the last thing to choose, which is no answer.
+			const withDismiss = (item: QuestionItem, need: Need): QuestionItem => ({...item, leave: {label: copy.desk.dismiss, description: copy.desk.dismissHint, run: () => dismissNeed(need.key)}});
 			const items = request.items.map((item, i) => {
 				const {command} = ask[i]!;
-				if (command === null) return item;
+				if (command === null) return withDismiss(item, ask[i]!);
 				const here = command.on === null || command.on.toLowerCase() === current.machineName.toLowerCase();
 				const inTerminal = {
 					label: copy.desk.inTerminal,
@@ -2687,18 +2677,18 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						setTerm({open: true, focused: true, command: null, client: false});
 					},
 				};
-				return {...item, question: `${item.question}\n\n${copy.desk.runThere(command.on ?? current.machineName)}\n${command.text}`, options: [...(here && !/\p{Cc}/u.test(command.text) ? [inTerminal] : []), ...item.options]};
+				return withDismiss({...item, about: [item.about, `${copy.desk.runThere(command.on ?? current.machineName)}\n\n\`\`\`sh\n${command.text}\n\`\`\``].filter(Boolean).join('\n\n'), options: [...(here && !/\p{Cc}/u.test(command.text) ? [inTerminal] : []), ...item.options]}, ask[i]!);
 			});
 			// Done with it, one way or the other: back to where the thread is. What you
 			// left stays in the list, and doesn't come back up by itself.
 			const leave = () => {
 				setPutAway(s => new Set([...s, ...askKeys]));
-				if (ask.some(n => n.key === onNews)) goTo(null);
+				if (ask.some(n => n.key === onLine)) goTo(null);
 				else setAskFirst(null);
 			};
 			const drafts = askDrafts.current;
 			const first = ask.findIndex(n => n.key === askFirst);
-			const prompt = (
+			overlay = (
 				<QuestionPrompt
 					// Made anew when the list changes, with what you had begun in it.
 					key={ask.map(n => n.key).join(' ')}
@@ -2722,14 +2712,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					}}
 				/>
 			);
-			overlay = stripW ? (
-				<Box width={mainW} flexShrink={0}>
-					<Box width={mainW - stripW} flexShrink={0} flexDirection="column">
-						{prompt}
-					</Box>
-					<ListStrip desk={shownDesk} threadId={current.id} width={stripW} mouse={{pane: panes.lists, selected: selectedIn('lists'), onChanged: () => selectionGone('lists')}} />
-				</Box>
-			) : prompt;
 		} else if (request.kind === 'question')
 			overlay = (
 				<QuestionPrompt

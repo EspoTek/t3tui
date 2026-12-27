@@ -122,7 +122,11 @@ const {bus, dispatch} = createBus();
 const stdin = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => stdin, ref: () => stdin, unref: () => stdin, setEncoding: () => stdin});
 const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
 const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
-out.on('data', (d: Buffer) => term.write(d));
+const rows = () => Array.from({length: H}, (_, y) => term.buffer.active.getLine(term.buffer.active.baseY + y)!.translateToString(true)).join('\n');
+// Every frame as it was drawn, for a notice that takes itself down again: on a
+// busy machine it can be gone before the test next looks at the screen.
+const frames: string[] = [];
+out.on('data', (d: Buffer) => term.write(d, () => frames.push(rows())));
 let app!: Instance;
 const resume = {version: 1 as const, currentId: 'T', openDraftId: null, drafts: [], draftCount: 0, typed: []};
 await acted(() => {
@@ -142,9 +146,7 @@ const type = async (text: string) => {
 const screen = async () => {
 	await app.waitUntilRenderFlush();
 	await new Promise<void>(done => term.write('', done));
-	const lines: string[] = [];
-	for (let y = 0; y < H; y++) lines.push(term.buffer.active.getLine(term.buffer.active.baseY + y)!.translateToString(true));
-	lastFrame = lines.join('\n');
+	lastFrame = rows();
 	return lastFrame;
 };
 const screenWhen = async (shows: (screen: string) => boolean) => {
@@ -167,8 +169,9 @@ await screenWhen(s => s.includes('Reading the updater now.'));
 // ---- /btw on its own says how to ask -----------------------------------------
 await type('/btw');
 await key('', {return: true});
-const how = await screenWhen(s => s.includes(copy.toasts.btwHow));
-check('/btw alone: says to type the question after it', how.includes(copy.toasts.btwHow), how);
+const saysHow = (s: string) => s.includes(copy.toasts.btwHow);
+await until(() => frames.some(saysHow));
+check('/btw alone: says to type the question after it', frames.some(saysHow), frames.at(-1));
 same('/btw alone: asks nothing yet', asked, []);
 
 // ---- a question: the box, while T3 makes the side chat ------------------------

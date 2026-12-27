@@ -189,13 +189,16 @@ export const Sidebar = ({
 		const loud = flashing || atCursor;
 		const tone = (x: string | undefined) => (flashing ? c.attention : atCursor ? c.accent : x);
 		const {news, finish} = forYou(t);
-		const pr: {text: string; color?: string; badge?: true}[] = [...(t.pr ? prParts(t.pr) : []), ...(news ? [{text: `${t.pr ? ' ' : ''}${news}`, color: c.accent}] : []), ...(t.needs ? [{text: t.pr || news ? ' ' : ''}, {text: ` ${t.needs} `, color: c.attention, badge: true as const}] : [])];
+		// You kicked a thread so as not to think about it, so its row doesn't count
+		// what waits on you in it.
+		const needs = sectionOf(t) === 'shelved' ? 0 : t.needs;
+		const pr: {text: string; color?: string; badge?: true}[] = [...(t.pr ? prParts(t.pr) : []), ...(news ? [{text: `${t.pr ? ' ' : ''}${news}`, color: c.accent}] : []), ...(needs ? [{text: t.pr || news ? ' ' : ''}, {text: ` ${needs} `, color: c.attention, badge: true as const}] : [])];
 		const prWidth = pr.reduce((n, p) => n + p.text.length, 0) + (pr.length ? 1 : 0);
 		const since = t.status === 'working' && finish !== null && finish > now ? copy.sidebar.finish(clock(finish)) : null;
 		// That it waits on you says more than that it is finished, and takes the place
 		// of that; an approval or a failure keeps its word.
-		const forMe = t.needs && twoLine ? copy.desk.waitsOnYou : '';
-		const plainly = t.needs && (t.reason === 'finished' || t.reason === 'question') ? ago(t.updatedAt, now) : why(t, now);
+		const forMe = needs && twoLine ? copy.desk.waitsOnYou : '';
+		const plainly = needs && (t.reason === 'finished' || t.reason === 'question') ? ago(t.updatedAt, now) : why(t, now);
 		const right = `${forMe}${forMe ? ' ' : ''}${since ?? plainly}`;
 		// Finished and with nothing for you is the quietest thing to be told.
 		const end = (color: string | undefined) => (
@@ -214,9 +217,9 @@ export const Sidebar = ({
 							{edge(n, isCurrent, tone)}
 							<Text color={tone(color)}>{glyph} </Text>
 							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'shelved' ? c.muted : c.text)} bold={isCurrent}>
-								{pad(t.title, W - 4 - right.length - 1 - (news || t.needs ? prWidth : 0))}
+								{pad(t.title, W - 4 - right.length - 1 - (news || needs ? prWidth : 0))}
 							</Text>
-							{news || t.needs ? pr.map((p, i) => (
+							{news || needs ? pr.map((p, i) => (
 								<Text key={i} color={tone(p.color)} bold={p.badge} inverse={p.badge && !loud}>
 									{i === 0 ? ' ' : ''}
 									{p.text}

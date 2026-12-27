@@ -385,6 +385,19 @@ const apart = async () => {
 	ws.stop();
 }
 
+// The thread list counts what waits on you in a thread, until you kick it.
+{
+	const waits = (shelved: boolean) => (s: Snapshot): Snapshot => ({...s, threads: [s.threads[0]!, thread('B', 'Bravo', {needs: 3, shelved})]});
+	const row = (s: string) => s.split('\n').find(l => l.includes('Bravo'))!.slice(0, 34);
+	const ws = await start(waits(false)(withA(detail())(snapshot())), 'A');
+	let s = await ws.when(x => x.includes('Bravo'));
+	check('a thread’s row counts what waits on you in it', /Bravo.* 3 /.test(row(s)), s);
+	await ws.change(waits(true));
+	s = await ws.when(x => x.includes(copy.sections.shelved.toUpperCase()));
+	check('a kicked one’s doesn’t', !/Bravo.*3/.test(row(s)), s);
+	ws.stop();
+}
+
 // T3's own card for a password, which its agent waits on: under what needs you, with
 // the field for it in the input's place. The values are made up.
 {

@@ -84,13 +84,17 @@ const tsx = join(import.meta.dirname, '../node_modules/.bin/tsx');
 const secondsSince = (at: number) => ((Date.now() - at) / 1000).toFixed(1);
 
 type Ran = {status: number | string; stdout: string; stderr: string; seconds: string};
+// The slowest file takes about 30 seconds, and 140 on a GitHub Mac at its slowest.
+// One still going after this long is stuck: it is ended and fails, where it would
+// otherwise hold the whole run, and a release with it, for as long as CI lets it.
+const LIMIT_MS = 5 * 60_000;
 const run = (test: string) =>
 	new Promise<Ran>((done, fail) => {
 		const started = Date.now();
 		// The prompts are drawn through Ink, which writes colours only when told a
 		// terminal takes them, and which holds back every frame but the last when
 		// it finds itself in CI; the checks read frames as a terminal shows them.
-		const child = spawn(tsx, [join(import.meta.dirname, test)], {env: {...process.env, FORCE_COLOR: '3', CI: 'false', T3TUI_DESK: join(scratch, `${test}.desk.json`)}});
+		const child = spawn(tsx, [join(import.meta.dirname, test)], {env: {...process.env, FORCE_COLOR: '3', CI: 'false', T3TUI_DESK: join(scratch, `${test}.desk.json`)}, timeout: LIMIT_MS});
 		let stdout = '';
 		let stderr = '';
 		child.stdout.setEncoding('utf8').on('data', (d: string) => (stdout += d));

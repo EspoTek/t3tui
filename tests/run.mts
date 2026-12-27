@@ -51,6 +51,7 @@ const tests = [
 	'syncing-test.tsx',
 	'logins-test.tsx',
 	'login-end-test.mts',
+	'claude-login-test.mts',
 	'find-test.mts',
 	'find-bar-test.tsx',
 	'btw-test.tsx',

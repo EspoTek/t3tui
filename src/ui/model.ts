@@ -476,8 +476,9 @@ export type Backend = {
 	// Ask T3 to check just its usage limits. Only an explicit refresh bypasses provider caches.
 	refreshUsage: (fresh: boolean) => Promise<Usage>;
 	// Signing an agent on a machine in or out, through that machine's T3 as
-	// its settings page does. followSignIn hands each state of the agent's
-	// sign-in to onState until stopped; T3 sends the current one first.
+	// its settings page does, except that Claude is signed in without ending
+	// what its threads are doing. followSignIn hands each state of the agent's
+	// sign-in to onState until stopped.
 	// signOut resolves once T3 has checked the agent again, so `logins` shows
 	// it signed out; after a sign-in succeeds, checkLogin does the same.
 	followSignIn: (machineId: string, providerInstanceId: string, onState: (s: SignIn) => void) => () => void;

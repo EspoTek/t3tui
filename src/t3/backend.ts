@@ -26,6 +26,7 @@ import {SSH_OPTIONS, sshHostOf} from './ssh.ts';
 import {activity, onActivityChange} from '../ui/activity.ts';
 import {sentFromContext, thisClient} from './sent-from.ts';
 import {readLoginEnd} from './login-end.ts';
+import {claudeLogins} from './claude-login.ts';
 import {copy} from '../ui/copy.ts';
 import {answersOf, deskOf, entryOf, isErrand, isPendingSecret, placeOf, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
 import type {Entry} from '../desk/tools/tool.ts';
@@ -2211,6 +2212,8 @@ export const createT3Backend = (): Backend => {
 		if (!env.conn || env.state.state !== 'ready') throw new Error(`${env.label} is not connected`);
 		return env as Env & {conn: RpcConnection};
 	};
+	const claude = claudeLogins();
+	const isClaude = (machineId: string, providerInstanceId: string) => envs.get(machineId)?.config?.providers.find(p => p.instanceId === providerInstanceId)?.driver === 'claudeAgent';
 	// Makes a folder in a machine's ~/git a T3 project for a thread moving
 	// there, once T3 has recognised it as the thread's own repository (the
 	// remote T3 matches projects by, which it reads after the project is made).
@@ -3012,13 +3015,16 @@ export const createT3Backend = (): Backend => {
 		// always with the page's code pasted back here ("client" callbacks):
 		// T3's own window has the machine's T3 catch the page's redirect
 		// itself only when the browser runs on that machine, which t3tui
-		// can't know of the browser you open the page in.
+		// can't know of the browser you open the page in. All but Claude's, which
+		// goes around T3 so that its threads go on working (claude-login.ts).
 		followSignIn: (machineId, providerInstanceId, onState) =>
-			readyEnv(machineId).conn.stream('provider.auth.subscribe', () => ({instanceId: providerInstanceId}), values => {
+			isClaude(machineId, providerInstanceId) ? claude.follow(`${machineId}\n${providerInstanceId}`, onState) : readyEnv(machineId).conn.stream('provider.auth.subscribe', () => ({instanceId: providerInstanceId}), values => {
 				for (const v of values as ServerSignIn[]) onState(signInOf(v));
 			}),
 		startSignIn: async (machineId, providerInstanceId) => {
-			const started = await readyEnv(machineId).conn.call<ServerSignIn>('provider.auth.start', {instanceId: providerInstanceId, callbackMode: 'client'});
+			const env = readyEnv(machineId);
+			if (isClaude(machineId, providerInstanceId)) return claude.start(`${machineId}\n${providerInstanceId}`, env.conn, providerInstanceId, env.config!.homeDirectory);
+			const started = await env.conn.call<ServerSignIn>('provider.auth.start', {instanceId: providerInstanceId, callbackMode: 'client'});
 			if (!started.flowId) throw new Error(`T3 started no sign-in for ${providerInstanceId}: ${started.message ?? `it answered with phase ${started.phase}`}`);
 			return started.flowId;
 		},
@@ -3029,9 +3035,11 @@ export const createT3Backend = (): Backend => {
 			await readyEnv(machineId).conn.call('provider.auth.respond', {instanceId: providerInstanceId, flowId, interactionId: stepId, response: {type: 'credentials', values}});
 		},
 		finishSignIn: async (machineId, providerInstanceId, flowId, code) => {
+			if (isClaude(machineId, providerInstanceId)) return claude.finish(flowId, code);
 			await readyEnv(machineId).conn.call('provider.auth.complete', {instanceId: providerInstanceId, flowId, callbackUrl: code});
 		},
 		cancelSignIn: async (machineId, providerInstanceId, flowId) => {
+			if (isClaude(machineId, providerInstanceId)) return claude.cancel(flowId);
 			await readyEnv(machineId).conn.call('provider.auth.cancel', {instanceId: providerInstanceId, flowId});
 		},
 		checkLogin: async (machineId, providerInstanceId) => {

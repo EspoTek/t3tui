@@ -6,8 +6,8 @@ import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
-import {INSTRUCTIONS} from '../src/desk/server.ts';
-import {launch} from '../src/desk/switch.ts';
+import {INSTRUCTIONS} from '../src/desk/instructions.ts';
+import {TOOLS_MARK, isStale, launch} from '../src/desk/switch.ts';
 import {TOOLS} from '../src/desk/tools/index.ts';
 import {needsYou} from '../src/desk/tools/needs_you.ts';
 import {news} from '../src/desk/tools/news.ts';
@@ -154,13 +154,20 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 }
 {
 	// What T3 is told to run for an installed t3tui, on a machine with another home.
-	const {command, args} = launch(true);
+	const {command, args} = launch(117);
 	const there = mkdtempSync(join(tmpdir(), 't3tui-home-'));
 	mkdirSync(join(there, '.local/bin'), {recursive: true});
 	writeFileSync(join(there, '.local/bin/t3tui'), '#!/bin/sh\necho "$0 $*"\n', {mode: 0o755});
 	const ran = execFileSync(command, args, {env: {HOME: there}, encoding: 'utf8'}).trim();
 	check('the setting names no machine’s own folder, and finds the t3tui of the one it is on', !JSON.stringify({command, args}).includes(homedir()) && ran === `${there}/.local/bin/t3tui agent-tools`, {command, args, ran});
 	rmSync(there, {recursive: true});
+
+	const by = (build: number, tools: string) => ({command, args: ['-c', args[1]!.replace(/# .*$/, `# ${build} ${tools}`)]});
+	check('it says which tools it is from', args[1]!.endsWith(`agent-tools # 117 ${TOOLS_MARK}`), args);
+	check('one from an older build with other tools is written again', isStale(by(116, 'abcd1234'), 117) && isStale({command, args: ['-c', args[1]!.replace(/ # .*$/, '')]}, 117));
+	check('one with the same tools isn’t, which would cut off the turns that are running for nothing', !isStale(by(116, TOOLS_MARK), 117));
+	check('nor one from a newer build, on a machine that was updated first', !isStale(by(118, 'abcd1234'), 117) && !isStale(by(117, 'abcd1234'), 117));
+	check('nor a checkout’s, or somebody else’s', !isStale(launch(null), 117) && !isStale({command: '/bin/sh', args: ['-c', 'exec other # 1 abcd1234']}, 117) && !isStale({}, 117));
 }
 check('it ends when T3 closes it', (await own.end()) === 0);
 await Promise.all([sub.end(), sent.end(), gone.end()]);

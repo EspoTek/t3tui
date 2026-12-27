@@ -1,12 +1,13 @@
 // The tools agents are given (`t3tui agent-tools`), run as T3 runs them: over
 // stdin and stdout, beside a T3 database of this test's own.
 //   npx tsx tests/agent-tools-test.mts
-import {spawn} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
+import {execFileSync, spawn} from 'node:child_process';
+import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {INSTRUCTIONS} from '../src/desk/server.ts';
+import {launch} from '../src/desk/switch.ts';
 import {TOOLS} from '../src/desk/tools/index.ts';
 import {needsYou} from '../src/desk/tools/needs_you.ts';
 import {news} from '../src/desk/tools/news.ts';
@@ -139,6 +140,16 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 	const fork = await serve('fork');
 	check('a fork is told its earlier lists aren’t in what it reads', (await fork.call('todo', {})).text.includes('forked') && !(await fork.call('todo', {untested: ['All of it']})).text.includes('forked'));
 	await Promise.all([back.end(), fork.end()]);
+}
+{
+	// What T3 is told to run for an installed t3tui, on a machine with another home.
+	const {command, args} = launch(true);
+	const there = mkdtempSync(join(tmpdir(), 't3tui-home-'));
+	mkdirSync(join(there, '.local/bin'), {recursive: true});
+	writeFileSync(join(there, '.local/bin/t3tui'), '#!/bin/sh\necho "$0 $*"\n', {mode: 0o755});
+	const ran = execFileSync(command, args, {env: {HOME: there}, encoding: 'utf8'}).trim();
+	check('the setting names no machine’s own folder, and finds the t3tui of the one it is on', !JSON.stringify({command, args}).includes(homedir()) && ran === `${there}/.local/bin/t3tui agent-tools`, {command, args, ran});
+	rmSync(there, {recursive: true});
 }
 check('it ends when T3 closes it', (await own.end()) === 0);
 await Promise.all([sub.end(), sent.end(), gone.end()]);

@@ -2,15 +2,44 @@
 // stdin and stdout, beside a T3 database of this test's own.
 //   npx tsx tests/agent-tools-test.mts
 import {execFileSync, spawn} from 'node:child_process';
-import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {homedir, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import * as z from 'zod/v4';
 import {INSTRUCTIONS} from '../src/desk/instructions.ts';
-import {TOOLS_MARK, isStale, launch} from '../src/desk/switch.ts';
+import {launch, programOf} from '../src/desk/switch.ts';
 import {TOOLS} from '../src/desk/tools/index.ts';
 import {needsYou} from '../src/desk/tools/needs_you.ts';
 import {news} from '../src/desk/tools/news.ts';
+
+// What each tool has taken in any version so far. After a change that takes more,
+// write it again: npx tsx tests/agent-tools-test.mts --write
+const TAKEN = join(import.meta.dirname, 'agent-tools-taken.json');
+type Schema = {[k: string]: any};
+// Where `after` refuses something `before` took, or no longer reads it.
+const AT_MOST = ['maxLength', 'maxItems', 'maximum'];
+const AT_LEAST = ['minLength', 'minItems', 'minimum'];
+const narrower = (before: Schema, after: Schema, at: string): string[] => {
+	const either = (s: Schema): Schema[] | undefined => s['anyOf'];
+	if (either(before)) return either(before)!.flatMap(b => narrower(b, after, at));
+	if (either(after)) {
+		const each = either(after)!.map(a => narrower(before, a, at));
+		return each.find(found => !found.length) ?? each[0]!;
+	}
+	const found: string[] = [];
+	for (const [key, value] of Object.entries(after)) {
+		const was = before[key];
+		if (key === 'description' || key === '$schema') continue;
+		if (key === 'properties') {
+			for (const [name, b] of Object.entries((was ?? {}) as Schema)) found.push(...(value[name] ? narrower(b, value[name], `${at}.${name}`) : [`${at}.${name} is gone`]));
+		} else if (key === 'items' && was) found.push(...narrower(was, value, `${at}[]`));
+		else if (key === 'required') found.push(...value.filter((r: string) => !((was ?? []) as string[]).includes(r)).map((r: string) => `${at}.${r} is required`));
+		else if (key === 'enum' && was) found.push(...was.filter((w: unknown) => !value.includes(w)).map((w: unknown) => `${at} doesn't take ${w}`));
+		else if (AT_MOST.includes(key) ? was === undefined || was > value : AT_LEAST.includes(key) ? was === undefined || was < value : JSON.stringify(was) !== JSON.stringify(value)) found.push(`${at}: ${key} is ${JSON.stringify(value)}, and was ${JSON.stringify(was)}`);
+	}
+	return found;
+};
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail: unknown = '') => {
@@ -171,7 +200,7 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 }
 {
 	// What T3 is told to run for an installed t3tui, on a machine with another home.
-	const {command, args} = launch(117);
+	const {command, args} = launch(true);
 	const there = mkdtempSync(join(tmpdir(), 't3tui-home-'));
 	mkdirSync(join(there, '.local/bin'), {recursive: true});
 	writeFileSync(join(there, '.local/bin/t3tui'), '#!/bin/sh\necho "$0 $*"\n', {mode: 0o755});
@@ -179,12 +208,20 @@ check('outside a thread it says what is missing', none.hello.exited === 1 && non
 	check('the setting names no machine’s own folder, and finds the t3tui of the one it is on', !JSON.stringify({command, args}).includes(homedir()) && ran === `${there}/.local/bin/t3tui agent-tools`, {command, args, ran});
 	rmSync(there, {recursive: true});
 
-	const by = (build: number, tools: string) => ({command, args: ['-c', args[1]!.replace(/# .*$/, `# ${build} ${tools}`)]});
-	check('it says which tools it is from', args[1]!.endsWith(`agent-tools # 117 ${TOOLS_MARK}`), args);
-	check('one from an older build with other tools is written again', isStale(by(116, 'abcd1234'), 117) && isStale({command, args: ['-c', args[1]!.replace(/ # .*$/, '')]}, 117));
-	check('one with the same tools isn’t, which would cut off the turns that are running for nothing', !isStale(by(116, TOOLS_MARK), 117));
-	check('nor one from a newer build, on a machine that was updated first', !isStale(by(118, 'abcd1234'), 117) && !isStale(by(117, 'abcd1234'), 117));
-	check('nor a checkout’s, or somebody else’s', !isStale(launch(null), 117) && !isStale({command: '/bin/sh', args: ['-c', 'exec other # 1 abcd1234']}, 117) && !isStale({}, 117));
+	check('one that build 119 wrote is known to run the same', programOf({command, args: ['-c', `${args[1]} # 119 24de16d4`]}) === programOf({command, args}) && programOf({command: '/bin/sh', args: ['-c', 'exec other']}) === '/bin/sh');
+}
+{
+	// An agent can go on with the tools of an earlier version (src/desk/server.ts).
+	const taken = JSON.parse(readFileSync(TAKEN, 'utf8')) as Record<string, Schema>;
+	const now = Object.fromEntries(TOOLS.map(t => [t.name, z.toJSONSchema(t.input, {io: 'input'}) as Schema]));
+	const refused = Object.entries(taken).flatMap(([name, before]) => (now[name] ? narrower(before, now[name], name) : [`${name} is gone`]));
+	check('a call as it was taken before is still taken', refused.length === 0, refused);
+	if (process.argv.includes('--write') && refused.length === 0) writeFileSync(TAKEN, `${JSON.stringify(now, null, '\t')}\n`);
+	else check('and what is taken now is on file, for the next version (npx tsx tests/agent-tools-test.mts --write)', JSON.stringify(taken) === JSON.stringify(now));
+
+	const text = (more: Schema = {}): Schema => ({type: 'object', properties: {a: {type: 'string', maxLength: 9, ...more}}, required: ['a']});
+	check('taking more is no trouble', !narrower(text(), {...text({maxLength: 10}), properties: {...text({maxLength: 10}).properties, b: {type: 'string'}}}, '').length);
+	check('and taking less is found', [text({maxLength: 8}), text({minLength: 1}), text({pattern: 'x'}), {...text(), required: ['a', 'b']}, {type: 'object', properties: {}}, text({type: 'number'})].every(after => narrower(text(), after, '').length === 1));
 }
 check('it ends when T3 closes it', (await own.end()) === 0);
 await Promise.all([sub.end(), sent.end(), gone.end()]);

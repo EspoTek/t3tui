@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds what every release of t3tui carries into the folder given: a pinned
 # Node, t3tui bundled into one file with the commit and build number it was
-# built from, the tools agents are given in another (agent-tools.mjs), the launcher that runs the two (bin/t3tui), the marker that
+# built from, the tools agents are given in two more (agent-tools.mjs, which
+# loads agent-tools-offer.mjs), the launcher (bin/t3tui), the marker that
 # names the release (t3tui-release.txt), the helper that swaps an update in
 # (t3tui-exchange, compiled here) and scripts/ptybridge.py. With it, nothing
 # needs installing to run or update t3tui beyond t3 and claude.
@@ -78,12 +79,7 @@ echo "build-payload: bundling t3tui"
 	--define:__T3TUI_COMMIT__="\"$COMMIT\"" --define:__T3TUI_BUILD__="$BUILD" \
 	--define:process.env.DEV='"false"' --define:process.env.NODE_ENV='"production"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
 	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
-# The tools agents are given, which T3 runs one of beside every agent, so it is
-# kept apart from the rest (src/app/agent-tools.ts).
-"$ROOT/node_modules/.bin/esbuild" "$ROOT/src/app/agent-tools.ts" --bundle --platform=node --format=esm --target=node26 \
-	--outfile="$OUT/agent-tools.mjs" --log-level=warning \
-	--define:process.env.NODE_ENV='"production"' \
-	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
+"$ROOT/scripts/bundle-agent-tools.sh" "$OUT"
 cp "$ROOT/scripts/ptybridge.py" "$OUT/ptybridge.py"
 cp "$ROOT/scripts/launcher.sh" "$OUT/bin/t3tui"
 chmod +x "$OUT/bin/t3tui" "$OUT/node"

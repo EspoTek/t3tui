@@ -4,8 +4,12 @@
 // t3tui it takes a third less memory.
 import {agentTools} from '../desk/server.ts';
 
+// Where the tools are, from here: another bundle in a release
+// (scripts/build-payload.sh), which an update replaces while this runs.
+declare const __T3TUI_OFFER__: string | undefined;
+
 try {
-	agentTools();
+	await agentTools(new URL(typeof __T3TUI_OFFER__ === 'string' ? __T3TUI_OFFER__ : '../desk/offer.ts', import.meta.url));
 } catch (error) {
 	console.error(`t3tui agent-tools: ${(error as Error).message}`);
 	process.exit(1);

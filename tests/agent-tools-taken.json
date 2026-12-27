@@ -1,0 +1,276 @@
+{
+	"needs_you_call_before_every_final_reply": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"answer": {
+				"anyOf": [
+					{
+						"type": "string",
+						"minLength": 1,
+						"maxLength": 700
+					},
+					{
+						"type": "null"
+					}
+				],
+				"description": "The direct answer to their last message, as you would say it to someone standing next to you, often in the middle of doing something: first the yes, no, number, name or verdict, then whatever would trip them up if they read nothing else. \"Yes, black is earth: the loose black wire beside the red and yellow, not the one from the thick cable.\" One to three plain sentences, best under 250 characters; the detail goes in your reply. A reading, a photo or a \"still broken\" asks what it means, so that gets an answer too. null only when their message was purely work to do, which the news covers."
+			},
+			"items": {
+				"maxItems": 12,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"id": {
+							"type": "string",
+							"pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+							"description": "A short name like \"over-limit-parcels\". Keep it the same for as long as the thing is on the list."
+						},
+						"kind": {
+							"type": "string",
+							"enum": [
+								"question",
+								"action"
+							],
+							"description": "question: they answer or decide something. action: only they can do it, such as plugging something in, signing in, testing by hand or reviewing a pull request."
+						},
+						"text": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 300,
+							"description": "The question as you would ask it, or the action starting with a verb. One plain sentence, best under 100 characters, that makes sense to someone who has read nothing else: name the actual thing."
+						},
+						"why": {
+							"description": "What hangs on it, what you recommend, or how to do it. A sentence or two.",
+							"type": "string",
+							"maxLength": 1500
+						},
+						"options": {
+							"description": "For a question, two to four answers to pick from, your recommendation first. They can always type their own.",
+							"maxItems": 5,
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"label": {
+										"type": "string",
+										"minLength": 1,
+										"maxLength": 200
+									},
+									"detail": {
+										"type": "string",
+										"maxLength": 400
+									}
+								},
+								"required": [
+									"label"
+								]
+							}
+						},
+						"command": {
+							"description": "For an action that is running a command that only they can run: the exact command, ready to run. They get a button that puts it in their terminal. Say where in `runs_on`. Never one that would ask for their password, such as sudo: ask for the password with T3's request_secret and run the command yourself.",
+							"type": "string",
+							"maxLength": 4000
+						},
+						"runs_on": {
+							"description": "Needed with `command`: \"this machine\" for the machine you are working on, or else the name of the machine it is for.",
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 80
+						}
+					},
+					"required": [
+						"id",
+						"kind",
+						"text"
+					]
+				},
+				"description": "Everything that waits on them, the most urgent first. [] when nothing does."
+			}
+		},
+		"required": [
+			"answer",
+			"items"
+		]
+	},
+	"news_call_as_you_work": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"items": {
+				"minItems": 1,
+				"maxItems": 8,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"kind": {
+							"type": "string",
+							"enum": [
+								"found",
+								"did",
+								"decided",
+								"problem"
+							],
+							"description": "found: you learned something. did: it is finished and works. decided: you chose something without asking. problem: something is broken, blocked or worse than expected."
+						},
+						"text": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 200,
+							"description": "One line of a narrow column: best under 45 characters, and cut off on their screen past that. It has to make sense by itself."
+						},
+						"detail": {
+							"description": "Markdown they see when they open the line: the evidence, the reasoning, what else you tried.",
+							"type": "string",
+							"maxLength": 6000
+						}
+					},
+					"required": [
+						"kind",
+						"text"
+					]
+				}
+			}
+		},
+		"required": [
+			"items"
+		]
+	},
+	"todo": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"todo": {
+				"description": "Every step still to do or just finished, in order. Outcomes, not commands.",
+				"maxItems": 30,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"text": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 160
+						},
+						"state": {
+							"type": "string",
+							"enum": [
+								"open",
+								"doing",
+								"done"
+							]
+						}
+					},
+					"required": [
+						"text",
+						"state"
+					]
+				}
+			},
+			"untested": {
+				"description": "Everything not seen working yet. Send [] once it has all been proven.",
+				"maxItems": 30,
+				"type": "array",
+				"items": {
+					"type": "string",
+					"minLength": 1,
+					"maxLength": 160
+				}
+			},
+			"minutes_left": {
+				"description": "How much longer you honestly expect to need, only if you have something to base it on, such as a test run you have timed. Their screen turns it into a time of day. Send it again when it changes.",
+				"type": "number",
+				"minimum": 0,
+				"maximum": 10000
+			}
+		}
+	},
+	"result": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"id": {
+				"type": "string",
+				"pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
+				"description": "A short name that stays the same each time you update it, like \"chip-prices\"."
+			},
+			"title": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 80,
+				"description": "What is compared, like \"Price of the chip, for 100\"."
+			},
+			"takeaway": {
+				"description": "What it shows, in one sentence.",
+				"type": "string",
+				"maxLength": 200
+			},
+			"columns": {
+				"minItems": 2,
+				"maxItems": 8,
+				"type": "array",
+				"items": {
+					"type": "string",
+					"maxLength": 60
+				},
+				"description": "Column headings. The first column names each row."
+			},
+			"rows": {
+				"minItems": 1,
+				"maxItems": 40,
+				"type": "array",
+				"items": {
+					"type": "array",
+					"items": {
+						"anyOf": [
+							{
+								"type": "string",
+								"maxLength": 400
+							},
+							{
+								"type": "number"
+							}
+						]
+					}
+				},
+				"description": "One list for each row, with a value for every column. Say \"unknown\" where you don't know."
+			},
+			"measure": {
+				"type": "object",
+				"properties": {
+					"column": {
+						"type": "string",
+						"description": "The heading of the column to draw as bars. Every row needs a number there, in the same unit (31.6, \"31.6 s\", \"US$4.53\", \"about 40 ms\")."
+					},
+					"better": {
+						"type": "string",
+						"enum": [
+							"lower",
+							"higher"
+						]
+					},
+					"goal": {
+						"description": "The target, if there is one, in the same unit.",
+						"type": "number"
+					},
+					"picked": {
+						"description": "The first column of the row that was chosen, if one was.",
+						"type": "string"
+					}
+				},
+				"required": [
+					"column",
+					"better"
+				]
+			}
+		},
+		"required": [
+			"id",
+			"title",
+			"columns",
+			"rows"
+		]
+	}
+}

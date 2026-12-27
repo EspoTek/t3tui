@@ -68,6 +68,7 @@ const tests = [
 	'desk-rows-test.mts',
 	'desk-screen-test.tsx',
 	'agent-tools-test.mts',
+	'agent-tools-update-test.mts',
 	'mode-test.mts',
 	'usage-view-test.tsx',
 	'usage-test.mts',

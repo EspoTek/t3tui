@@ -16,8 +16,8 @@
 # (src/app/restart-signal.ts).
 #
 # With nothing after it, `agent-tools` is a program of its own, which T3 runs
-# beside an agent (src/app/agent-tools.ts). It restarts for no update: an agent
-# has the tools it started with until its session ends.
+# beside an agent (src/app/agent-tools.ts). It restarts for no update: it loads
+# the new tools from here while it runs (src/desk/server.ts).
 if [ "$*" = agent-tools ]; then
 	here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 1
 	exec "$here/node" "$here/agent-tools.mjs"

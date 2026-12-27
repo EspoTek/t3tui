@@ -227,10 +227,6 @@ if (RELEASE !== null) {
 	}
 	const updater = createUpdater({manifestUrl: MANIFEST_URL, publicKey: UPDATE_PUBLIC_KEY, build: RELEASE, platform, target, log});
 	updater.start();
-	// Agents go on with the tools from before an update until the setting that
-	// starts them says otherwise. Nothing on screen waits on it.
-	const {build} = RELEASE;
-	void import('../desk/switch.ts').then(m => m.renewTools(build)).catch((e: Error) => log(`couldn't renew the agents' tools after an update: ${e.message}`));
 	release = {
 		updater,
 		restart: state => {

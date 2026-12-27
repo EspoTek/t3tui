@@ -36,7 +36,7 @@ const thread = (id: string, title: string, wroteAgo: number | null, extra: Parti
 	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
-	modeWaits: false,
+	modeNext: null,
 	providerInstanceId: 'claudeAgent',
 	runId: null,
 	status: 'settled',

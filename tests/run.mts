@@ -71,6 +71,7 @@ const tests = [
 	'agent-tools-test.mts',
 	'agent-tools-update-test.mts',
 	'mode-test.mts',
+	'mode-line-test.tsx',
 	'usage-view-test.tsx',
 	'usage-test.mts',
 	'usage-windows-test.mts',

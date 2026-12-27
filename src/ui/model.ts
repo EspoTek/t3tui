@@ -183,11 +183,11 @@ export type Thread = {
 	// T3's runtime mode (auto, approval-required, auto-accept-edits or
 	// full-access), or 'plan' while T3's plan interaction mode is on.
 	mode: string;
-	// `mode` is one you chose that T3 can't switch the thread to while its
-	// Claude session is at work (a turn, a question or approval it waits on,
-	// subagents or background tasks); t3tui sends it to T3 once the thread has
-	// stopped working.
-	modeWaits: boolean;
+	// A mode you chose that T3 can't switch the thread to while its Claude
+	// session is at work (a turn, a question or approval it waits on, subagents
+	// or background tasks); t3tui sends it to T3 once the thread has stopped
+	// working. Until then the agent works in `mode`. Null when none waits.
+	modeNext: string | null;
 	providerInstanceId: string;
 	// The run in progress, or the last one: names the spinner's verb.
 	runId: string | null;
@@ -461,7 +461,7 @@ export type Backend = {
 	checkFinished: (threadId: string, signal: AbortSignal) => Promise<FinishedCheck>;
 	rename: (threadId: string, title: string) => Promise<void>;
 	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
-	// A mode T3 can't switch to yet waits (see Thread.modeWaits), and the
+	// A mode T3 can't switch to yet waits (see Thread.modeNext), and the
 	// promise settles once it has been sent.
 	setMode: (threadId: string, mode: string) => Promise<void>;
 	// What T3's own model picker asks for as it opens: T3 fetches its list of

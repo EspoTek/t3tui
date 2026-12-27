@@ -75,7 +75,7 @@ check('scratch folder removed', !existsSync(dir));
 const machine = (id: string, name: string, state: Partial<Machine> = {}): Machine => ({id, environmentId: `env-${name}`, name, local: false, online: true, connecting: false, listed: true, ...state});
 const project = (id: string, machineId: string, lastUsedAt: number, scratch = false): Project => ({id, machineId, machineName: machineId, name: scratch ? 'No project' : id, path: `~/git/${id}`, root: `/git/${id}`, repo: null, lastUsedAt, scratch});
 const thread = (id: string, machineId: string, projectId: string, updatedAt: number): Thread =>
-	({id, machineId, machineName: machineId, projectId, projectName: projectId, title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', modeWaits: false, providerInstanceId: 'c', runId: null, status: 'attention', reason: null, shelved: false, updatedAt, startedAt: null, branch: null, worktree: null, cwd: '/', pr: null}) as Thread;
+	({id, machineId, machineName: machineId, projectId, projectName: projectId, title: id, provider: 'claude', model: 'x', effort: null, mode: 'auto', modeNext: null, providerInstanceId: 'c', runId: null, status: 'attention', reason: null, shelved: false, updatedAt, startedAt: null, branch: null, worktree: null, cwd: '/', pr: null}) as Thread;
 const snapshot = (machines: Machine[], projects: Project[], machinesListed = true): Snapshot => ({connection: {state: 'ready', detail: null}, machines, machinesListed, projects, threads: [], details: {}, aside: null, usage: [], models: {}, modelless: {}, logins: {}, outputs: new Map(), repos: {}});
 
 // This machine is the Mac mini; omarchy is linked to it.
@@ -122,6 +122,7 @@ same('the default is this machine itself', at({...UNSET, defaultMachine: {kind: 
 
 const bypassing = {...inT3tui, mode: 'full-access'} as Thread;
 same('last: the mode of the thread you were in', newThreadMode(UNSET, bypassing), 'full-access');
+same('last: the mode you chose there, while that thread still waits for it', newThreadMode(UNSET, {...inT3tui, modeNext: 'full-access'} as Thread), 'full-access');
 same('last: auto with no thread', newThreadMode(UNSET, null), 'auto');
 same('auto: whatever thread you were in', newThreadMode({...UNSET, defaultMode: {kind: 'mode', mode: 'auto'}}, bypassing), 'auto');
 

@@ -62,9 +62,9 @@ export const newThreadStart = (settings: Settings, snap: Snapshot, from: Thread 
 	return project ? {start: {kind: 'project', project}, missed: null} : {start: whereYouWorked(snap, from), missed: {kind: 'gone', machine: machine.name}};
 };
 
-// The permission mode a new thread starts in: the default one, or that of the
-// thread you were in.
-export const newThreadMode = (settings: Settings, from: Thread | null): string => (settings.defaultMode.kind === 'mode' ? settings.defaultMode.mode : (from?.mode ?? 'auto'));
+// The permission mode a new thread starts in: the default one, or the one you
+// last chose for the thread you were in, which that thread may still wait for.
+export const newThreadMode = (settings: Settings, from: Thread | null): string => (settings.defaultMode.kind === 'mode' ? settings.defaultMode.mode : (from?.modeNext ?? from?.mode ?? 'auto'));
 
 // ---- the model ------------------------------------------------------------------
 

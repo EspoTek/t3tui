@@ -1504,8 +1504,8 @@ export const createT3Backend = (): Backend => {
 	const optimistic = new Map<string, {patch: Partial<Thread>; timer: NodeJS.Timeout}>();
 	const OPTIMISTIC_MS = 8000;
 	// A mode you chose that T3 can't switch the thread to yet (see modeHeld),
-	// by thread, with the promise setMode returned for it. It shows as the
-	// thread's mode until releaseModes sends it.
+	// by thread, with the promise setMode returned for it. It shows beside the
+	// mode the thread is in (Thread.modeNext) until releaseModes sends it.
 	const waitingModes = new Map<string, {mode: string; resolve: () => void; reject: (e: Error) => void}>();
 
 	// Reads a machine's config (its agents, their models and usage) again.
@@ -1845,7 +1845,7 @@ export const createT3Backend = (): Backend => {
 	};
 
 	// The thread as the screen shows it: what T3 reports, with your own
-	// unconfirmed changes on top, and a mode that waits on top of those.
+	// unconfirmed changes on top, and the mode that waits for it, if any.
 	const toThread = (env: Env, t: ShellThread): Thread | null => {
 		const told = reportedThread(env, t);
 		const p = projections.get(t.id);
@@ -1859,7 +1859,7 @@ export const createT3Backend = (): Backend => {
 		const mine = optimistic.get(t.id);
 		const shown = reported && mine ? {...reported, ...mine.patch} : reported;
 		const waiting = waitingModes.get(t.id);
-		return shown && waiting ? {...shown, mode: waiting.mode, modeWaits: true} : shown;
+		return shown && waiting ? {...shown, modeNext: waiting.mode} : shown;
 	};
 
 	const forget = (threadId: string) => {
@@ -2027,7 +2027,7 @@ export const createT3Backend = (): Backend => {
 			modelId: t.modelSelection.model,
 			effort: effortOf(t.modelSelection),
 			mode: modeOf(t),
-			modeWaits: false,
+			modeNext: null,
 			providerInstanceId: t.modelSelection.instanceId,
 			runId: t.activeRunId ?? t.latestRunId,
 			status,
@@ -2993,8 +2993,8 @@ export const createT3Backend = (): Backend => {
 			return askIfFinished(tail, readSettings().settleModels, modelsOf(local.config, Date.now()), signal);
 		},
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
-		// A mode T3 can't switch to now (see modeHeld) waits instead, shown as the
-		// thread's mode, and the promise settles once releaseModes has sent it.
+		// A mode T3 can't switch to now (see modeHeld) waits instead, shown as
+		// Thread.modeNext, and the promise settles once releaseModes has sent it.
 		// A later choice replaces a waiting one, whose promise then resolves.
 		setMode: (threadId, mode) => {
 			const before = waitingModes.get(threadId);

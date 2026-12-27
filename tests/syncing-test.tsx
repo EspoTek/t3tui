@@ -47,7 +47,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	modelId: 'claude-opus-5-5',
 	effort: null,
 	mode: 'full-access',
-	modeWaits: false,
+	modeNext: null,
 	providerInstanceId: 'claudeAgent',
 	runId: null,
 	status: 'attention',

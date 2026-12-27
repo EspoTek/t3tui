@@ -118,7 +118,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `⌘J` | Swap what is beside the inbox: what the agent has to show or the message you are on, and the conversation |
 | `⌘⇧J` | Hide the inbox, which gives the conversation the whole width, or bring it back. It stays as you leave it, in every thread |
 | `Ctrl O` or `⌘O` | Show or fold full tool output, in the conversation, which it brings up if a message was there |
-| `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions |
+| `Shift Tab` | Next permission mode: auto, manual, accept edits, plan, bypass permissions. T3 can't change a Claude thread's mode while Claude is at work, so the mode line goes on naming the mode Claude is in, with yours after it (*auto mode on · switches to bypass permissions when it stops*), and t3tui switches when the thread stops, background tasks included. To switch sooner, `/stop` it and then `/continue`. The mode waits in the t3tui you chose it in, so quitting that one drops it |
 | `/` | Slash commands: t3tui's own, then the agent's own commands and skills, which are sent to it |
 | `?` on empty input | Show shortcuts under the input |
 | `Esc` | Interrupt the agent (in a permission prompt it declines and stops the agent, as in Claude Code; for the other prompts, see [When T3 waits on you](#when-t3-waits-on-you)). An `Esc` pressed within a moment of one that closed a dialog, a prompt, the command menu or the shortcut list does nothing, so pressing it once too many doesn't interrupt the agent. The same goes for an `Esc` right after one that interrupted it, so a quick second press never stops the queued message that T3 starts as the turn ends |

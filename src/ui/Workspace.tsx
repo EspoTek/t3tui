@@ -1294,7 +1294,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				modelId: draft.model.id,
 				effort: draft.effort,
 				mode: draft.mode,
-				modeWaits: false,
+				modeNext: null,
 				status: 'attention',
 				reason: 'new',
 				needs: 0,
@@ -1605,7 +1605,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 
 	const cycleMode = () => {
-		const now = draft ? draft.mode : (current?.mode ?? 'auto');
+		// On from the mode you chose last, which the thread may still wait for.
+		const now = draft ? draft.mode : (current?.modeNext ?? current?.mode ?? 'auto');
 		const next = MODES[(MODES.indexOf(now) + 1) % MODES.length]!;
 		if (draft) return updateDraft({mode: next});
 		if (current) act(backend.setMode(current.id, next));
@@ -2023,10 +2024,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const mode = draft ? draft.mode : (view?.mode ?? null);
 	const style = mode ? modeLook(mode) : null;
 	const modeText = style ? style.text : '';
-	// A mode that waits for the agent to finish says so, in place of how to cycle.
-	const waits = view?.modeWaits ? ` ${copy.modeWaits}` : '';
 	// With the side chat's box open, Esc closes that first, as the box says.
-	const modeHint = working && current && !asideShown && !allDone && !(request?.kind === 'question' && request.dismissible) ? `${waits} ${g.dot} ${copy.interrupt}` : waits || (style?.hint ? ` ${copy.modeHint}` : '');
+	const interruptHint = working && current && !asideShown && !allDone && !(request?.kind === 'question' && request.dismissible) ? ` ${g.dot} ${copy.interrupt}` : '';
 	const threadsHint = !working && !composer.value && !sidebarFocused ? ` ${g.dot} ${copy.threadsHint}` : '';
 	const badge = !sidebarOpen && attentionCount ? `${g.attention} ${copy.badge.attention(attentionCount)} · ${MOD}+b` : '';
 	// A newer build is out: said at the right of the bottom line until /update.
@@ -2038,6 +2037,15 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const endingNote = endingWarning(snap, Date.now());
 	const rightNotes = [loginNote, endingNote, updateNote, badge].filter(Boolean);
 	const bottomRight = rightNotes.reduce((n, t) => n + t.length, 0) + 2 * Math.max(0, rightNotes.length - 1);
+
+	// The width the mode line has, up to what is at its right.
+	const modeRoom = mainW - 2 - bottomRight - 2;
+	// A mode that waits for the agent to stop is named after the one it is in,
+	// in place of how to cycle, with how to have it now where that fits.
+	const next = view?.modeNext ? ` ${g.dot} ${copy.modeNext(copy.settings.modes[view.modeNext] ?? view.modeNext)}` : '';
+	const nextNow = next && `${next} ${copy.modeNow}`;
+	const nextShown = modeText.length + nextNow.length + interruptHint.length <= modeRoom ? nextNow : next;
+	const modeHint = next || interruptHint ? `${nextShown}${interruptHint}` : style?.hint ? ` ${copy.modeHint}` : '';
 
 	const placeholder = draft || waiting !== null ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
 
@@ -3001,11 +3009,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				<Text wrap="truncate-end">
 					{'  '}
 					{exitKey ? (
-						<Text color={c.muted}>{pad(copy.exitHint(exitKey), mainW - 2 - bottomRight - 2)} </Text>
+						<Text color={c.muted}>{pad(copy.exitHint(exitKey), modeRoom)} </Text>
 					) : (
 						<>
 							{modeText ? <Text color={style!.color}>{modeText}</Text> : null}
-							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, mainW - 2 - modeText.length - bottomRight - 2)} </Text>
+							<Text color={c.muted}>{pad(`${modeHint}${threadsHint}`, modeRoom - modeText.length)} </Text>
 						</>
 					)}
 					<Text color={c.err}>{loginNote}</Text>

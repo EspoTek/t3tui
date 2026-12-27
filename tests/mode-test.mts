@@ -99,7 +99,7 @@ for (const [id, ended] of [
 ] as const) {
 	const chosen = toBypass.map(mode => {
 		const settled = backend.setMode(id, mode);
-		check(`${id}: ${mode} shows at once, as waiting`, shown(id)?.mode === mode && shown(id)?.modeWaits === true, {mode: shown(id)?.mode, waits: shown(id)?.modeWaits});
+		check(`${id}: ${mode} shows at once as waiting, beside the mode Claude is in`, shown(id)?.mode === 'auto' && shown(id)?.modeNext === mode, {mode: shown(id)?.mode, next: shown(id)?.modeNext});
 		return settled;
 	});
 	// A command sent after them on the same socket: whatever they sent is in by then.
@@ -108,7 +108,7 @@ for (const [id, ended] of [
 	update(id, ended);
 	await Promise.all(chosen);
 	check(`${id}: once it stops, T3 is sent bypass, with plan off, and nothing of the way there`, sentTo(id).slice(1).join() === 'default,full-access', sentTo(id));
-	await until(() => shown(id)?.modeWaits === false);
+	await until(() => shown(id)?.modeNext === null);
 	check(`${id}: and bypass is on`, shown(id)?.mode === 'full-access' && threads.get(id)!.interactionMode === 'default', shown(id)?.mode);
 }
 
@@ -116,21 +116,21 @@ for (const [id, ended] of [
 update('background', {pendingBackgroundTasks: [task]});
 await until(() => shown('background')?.status === 'working');
 const plan = backend.setMode('background', 'plan');
-check('plan chosen on its own waits too', shown('background')?.mode === 'plan' && shown('background')?.modeWaits === true);
+check('plan chosen on its own waits too', shown('background')?.mode === 'full-access' && shown('background')?.modeNext === 'plan');
 update('background', {pendingBackgroundTasks: []});
 await plan;
 check('and is turned on once the work ends', sentTo('background').at(-1) === 'plan', sentTo('background'));
 
 // Where nothing would be ended, every mode still switches at once.
 await backend.setMode('idle', 'plan');
-check('an idle Claude thread goes to plan at once', sentTo('idle').join() === 'plan' && shown('idle')?.modeWaits === false, sentTo('idle'));
+check('an idle Claude thread goes to plan at once', sentTo('idle').join() === 'plan' && shown('idle')?.modeNext === null, sentTo('idle'));
 await backend.setMode('idle', 'full-access');
 check('and leaves it for bypass at once', sentTo('idle').join() === 'plan,default,full-access', sentTo('idle'));
 // Pressed again before T3 has answered, as Shift+Tab held down does.
 await Promise.all(['auto', 'plan', 'full-access', 'auto'].map(mode => backend.setMode('idle', mode)));
 check('and going past plan without waiting leaves it off, in the last mode chosen', sentTo('idle').slice(3).join() === 'default,auto,plan,default,full-access,default,auto', sentTo('idle'));
 await backend.setMode('codex', 'plan');
-check('Codex goes to plan mid-turn', sentTo('codex').join() === 'plan' && shown('codex')?.modeWaits === false, sentTo('codex'));
+check('Codex goes to plan mid-turn', sentTo('codex').join() === 'plan' && shown('codex')?.modeNext === null, sentTo('codex'));
 
 rmSync(dir, {recursive: true});
 if (failures) console.log(`${failures} failed`);

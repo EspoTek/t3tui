@@ -52,7 +52,7 @@ export const thread = (id: string, title: string, patch: Partial<Thread> = {}): 
 	modelId: 'opus',
 	effort: null,
 	mode: 'full-access',
-	modeWaits: false,
+	modeNext: null,
 	providerInstanceId: 'claudeAgent',
 	runId: 'run-1',
 	status: 'attention',

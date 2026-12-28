@@ -56,7 +56,7 @@ const base: Thread = {
 	runId: 'run-1',
 	status: 'attention',
 	reason: 'finished',
-	needs: 0, clear: false, answered: false,
+	needs: 0, stands: null,
 	shelved: false,
 	updatedAt: Date.now() - 5 * 60_000,
 	lastWroteAt: Date.now() - 5 * 60_000,
@@ -70,7 +70,7 @@ const base: Thread = {
 const A = base;
 const B: Thread = {...base, id: 'B', machineId: 'box', machineName: 'Box', projectId: 'q', projectName: 'shop', title: 'Answer the courier', reason: 'question'};
 const C: Thread = {...base, id: 'C', title: 'Tidy the logs', status: 'working', reason: null, startedAt: Date.now()};
-const said = (text: string): ThreadDetail => ({messages: [{kind: 'assistant', id: 'a', text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
+const said = (text: string): ThreadDetail => ({messages: [{kind: 'assistant', id: 'a', text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null});
 
 let listener = () => {};
 const model = {provider: 'claude' as const, providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false};

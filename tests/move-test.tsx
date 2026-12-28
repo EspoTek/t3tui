@@ -56,7 +56,7 @@ const thread = (id: string, m: Machine, title: string): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
-	needs: 0, clear: false, answered: false,
+	needs: 0, stands: null,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -86,7 +86,7 @@ const fakeBackend = () => {
 		machinesListed: true,
 		projects: [PROJECT],
 		threads: [SOURCE],
-		details: {[SOURCE.id]: {messages: [{kind: 'assistant', id: 'a', text: 'Working on the tester.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}},
+		details: {[SOURCE.id]: {messages: [{kind: 'assistant', id: 'a', text: 'Working on the tester.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null}},
 		aside: null,
 		usage: [],
 		models: {local: [{provider: 'claude', providerInstanceId: 'claudeAgent', id: 'opus', name: 'Opus', efforts: [], effortOption: null, aliases: [], legacy: false}]},
@@ -118,7 +118,7 @@ const fakeBackend = () => {
 						acted(() => {
 							if (to instanceof Error) return reject(to);
 							const moved = {...thread(`t-${to.id}`, to, SOURCE.title)};
-							snap = {...snap, threads: [moved], details: {...snap.details, [moved.id]: {messages: [{kind: 'assistant', id: 'b', text: 'Carrying on over here.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY}}};
+							snap = {...snap, threads: [moved], details: {...snap.details, [moved.id]: {messages: [{kind: 'assistant', id: 'b', text: 'Carrying on over here.'}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null}}};
 							listener();
 							resolve(moved.id);
 						}),

@@ -22,6 +22,13 @@ if [ "$*" = agent-tools ]; then
 	here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 1
 	exec "$here/node" "$here/agent-tools.mjs"
 fi
+# So is `pages run`, which writes the pages of this machine's threads
+# (src/app/pages.ts). It ends when an update has replaced it, and the service
+# that runs it (src/pages/service.ts) starts the new one.
+if [ "$*" = 'pages run' ]; then
+	here="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)" || exit 1
+	exec "$here/node" "$here/pages.mjs"
+fi
 trap '' USR2
 if [ -z "${T3TUI_RESUME:-}" ]; then
 	T3TUI_RESUME="$HOME/.config/t3tui/resume/$$.json"

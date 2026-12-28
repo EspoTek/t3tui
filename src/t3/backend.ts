@@ -29,9 +29,11 @@ import {readLoginEnd} from './login-end.ts';
 import {claudeLogins} from './claude-login.ts';
 import {copy} from '../ui/copy.ts';
 import {dismiss, dismissedIn} from '../ui/deskStore.ts';
-import {deskOf, entryOf, isErrand, isPendingSecret, placeOf, saysNothing, toldIn, withoutDismissed, wroteAt, type Answer, type Desk, type DeskItem, type Need, type Turn} from '../desk/desk.ts';
+import {deskOf, EMPTY, entryOf, isDismissed, isErrand, isPendingSecret, saysNothing, toldIn, withoutDismissed, wroteAt, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
 import type {Entry} from '../desk/tools/tool.ts';
-import {headline, markdownOf, plain} from '../desk/words.ts';
+import {headline, plain} from '../desk/words.ts';
+import {createPages} from './pages.ts';
+import type {Stored} from '../pages/store.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
 import {CONTINUE_TEXT, outputKey} from '../ui/model.ts';
@@ -66,6 +68,7 @@ import type {
 	Snapshot,
 	TerminalSession,
 	Thread,
+	Standing,
 	ThreadDetail,
 	ToolOutput,
 	Usage,
@@ -553,36 +556,53 @@ const waiting = (it: TurnItem, request: RuntimeRequest | undefined) => (request 
 
 // A call to one of t3tui's own tools, as the conversation shows it: what it
 // said, and not that it was a call.
-const saidMsgs = (id: string, e: Entry): Msg[] => {
-	if (e.type === 'news') return e.items.map((x, n) => ({kind: 'said', id: placeOf(id, n), what: x.kind, text: x.text, detail: x.detail}));
-	if (e.type === 'handover' || e.type === 'ask')
-		return (e.type === 'ask' ? [e.need] : e.needs).map((x, n) => ({
-			kind: 'said',
-			id: placeOf(id, n),
-			what: x.kind,
-			text: x.text,
-			detail: [x.why, x.options.map(o => `- ${o.label}${o.detail ? `: ${o.detail}` : ''}`).join('\n'), x.command && `\`\`\`sh\n${x.command.text}\n\`\`\``].filter(Boolean).join('\n\n') || null,
-		}));
-	if (e.type === 'show') return [{kind: 'said', id, what: 'result', text: [e.title, e.takeaway].filter(Boolean).join(': '), detail: markdownOf(e.body)}];
-	return [{kind: 'said', id, what: 'lists', text: copy.desk.updatedLists(e.todo?.filter(t => t.state !== 'done').length ?? null, e.untested?.length ?? null), detail: null}];
-};
+const saidMsgs = (id: string, e: Entry): Msg[] =>
+	e.type === 'news'
+		? [{kind: 'said', id, what: 'news', text: plain(e.text), detail: null}]
+		: [
+				{
+					kind: 'said',
+					id,
+					what: e.need.kind,
+					text: e.need.text,
+					detail: [e.need.why, e.need.options.map(o => `- ${o.label}${o.detail ? `: ${o.detail}` : ''}`).join('\n'), e.need.command && `\`\`\`sh\n${e.need.command.text}\n\`\`\``].filter(Boolean).join('\n\n') || null,
+				},
+			];
 
-// How a question was answered, for the desk: each question of the request with
-// your answer, or null while it waits or when it never was.
-const answersTo = (it: TurnItem, request: RuntimeRequest | undefined): {question: string; answer: string}[] | null => {
-	const answers = (it['questionAnswer'] as {answers: Record<string, unknown>} | undefined)?.answers ?? request?.answers;
-	return answers && !waiting(it, request) ? (it['questions'] as T3Question[]).filter(q => q.id in answers).map(q => ({question: q.question, answer: answerText(answers[q.id])})) : null;
-};
 // What T3's own tools gave you, as the conversation shows it: a message sent
 // with send_to_user, or a page made with html_render.
 const gaveYou = (it: DeskItem): ReturnType<NonNullable<Parameters<typeof deskOf>[0]['gave']>> => {
 	if (it.type !== 'dynamic_tool' || it.status !== 'completed') return null;
 	const [m] = itemMsgsOf(it as TurnItem, homedir(), undefined);
-	if (m?.kind === 'assistant') {
-		const text = headline(m.text);
-		return {kind: 'sent', text, detail: text.length < m.text.trim().length ? m.text : null};
+	if (m?.kind === 'assistant') return {kind: 'sent', text: headline(m.text)};
+	return m?.kind === 'open' && m.what === 'page' ? {kind: 'made', text: m.title, link: m.target} : null;
+};
+// A step of the agent's in a few words, for the strip over the page while it works.
+// Claude says with each command what it is for, which T3 keeps; Codex's are shown as they
+// are. Reading a file says nothing to anyone but the agent.
+const stepOf = (it: DeskItem): string | null => {
+	const said = String(it['description'] ?? '').trim();
+	const base = (path: unknown) => String(path ?? '').split('/').at(-1)!;
+	switch (it.type) {
+		case 'command_execution':
+			return said || String(it['input'] ?? it['command'] ?? '').trim().split('\n')[0]! || null;
+		case 'web_search':
+			return copy.step.searched(toolArg(it['input'] ?? it['patterns'] ?? it['title']));
+		case 'file_change': {
+			const [change] = (it['changes'] ?? []) as {path?: string}[];
+			const path = base(change?.path ?? it['path'] ?? it['title']);
+			return path && copy.step.changed(path);
+		}
+		case 'subagent':
+			return copy.step.helper(String(it['title'] ?? '').trim());
+		case 'dynamic_tool': {
+			const name = String(it['toolName'] ?? '');
+			if (/^(Read|Glob|Grep|LS|ToolSearch|TodoWrite|TaskUpdate|TaskCreate|TaskList)$/.test(name)) return null;
+			return said || name.replace(/^mcp__/, '').replace(/__/g, ': ').replace(/_/g, ' ') || null;
+		}
+		default:
+			return null;
 	}
-	return m?.kind === 'open' && m.what === 'page' ? {kind: 'page', text: m.title, detail: null, link: m.target} : null;
 };
 // T3 sends a new version of a thread for every change to it, most of which are
 // no change to its desk, so whatever in it says the same as before stays the same
@@ -595,18 +615,16 @@ const sameAs = <T>(old: T, now: T): T => {
 	if (keys.length === Object.keys(x).length && merged.every((v, i) => Object.is(v, x[keys[i]!]))) return old;
 	return (Array.isArray(now) ? merged : Object.fromEntries(keys.map((k, i) => [k, merged[i]]))) as T;
 };
-const desks = new WeakMap<Projection, Desk>();
+const desks = new WeakMap<Projection, {page: Stored | null; desk: Desk}>();
 const lastDesk = new Map<string, WeakRef<Desk>>();
-export const deskOfThread = (p: Projection): Desk => {
-	let desk = desks.get(p);
-	if (!desk) {
-		const requests = new Map(p.runtimeRequests.map(r => [r.id, r]));
-		desk = deskOf({items: p.visibleTurnItems.map(v => ({item: v.item, own: v.visibility === 'local'})), runs: p.runs, messages: p.messages, answered: it => answersTo(it as TurnItem, requests.get(String(it['requestId']))), gave: gaveYou});
-		const old = lastDesk.get(p.thread.id)?.deref();
-		if (old) desk = sameAs(old, desk);
-		desks.set(p, desk);
-		lastDesk.set(p.thread.id, new WeakRef(desk));
-	}
+export const deskOfThread = (p: Projection, page: Stored | null): Desk => {
+	const known = desks.get(p);
+	if (known && known.page === page) return known.desk;
+	let desk = deskOf({items: p.visibleTurnItems.map(v => ({item: v.item, own: v.visibility === 'local'})), runs: p.runs, messages: p.messages, page, gave: gaveYou, step: stepOf});
+	const old = lastDesk.get(p.thread.id)?.deref();
+	if (old) desk = sameAs(old, desk);
+	desks.set(p, {page, desk});
+	lastDesk.set(p.thread.id, new WeakRef(desk));
 	return desk;
 };
 // What the agent needs from you, as the prompt asks it: everything to answer, and
@@ -631,7 +649,7 @@ const needsRequest = (threadId: string, requestId: string, needs: Need[]): Quest
 		id: n.key,
 		header: copy.desk.needsYou,
 		question: n.text,
-		about: n.why,
+		about: [n.why, n.how.map((t, i) => `${i + 1}. ${t}`).join('\n')].filter(Boolean).join('\n\n') || null,
 		options: [
 			...n.options.map(o => ({label: o.label, description: o.detail ?? '', value: o.label, preview: null})),
 			...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : []),
@@ -1623,6 +1641,7 @@ export const createT3Backend = (): Backend => {
 				if (state.state === 'ready') {
 					lookForRepos(env);
 					reportActivity();
+					pages.follow(env.id, conn);
 				} else if (state.state === 'error') stopDownloads(env);
 				changed();
 			},
@@ -1811,13 +1830,23 @@ export const createT3Backend = (): Backend => {
 		return p?.models?.find(m => m.slug === sel.model)?.name ?? sel.model;
 	};
 
-	// A thread's desk as it is now: what the agent put there, less what you dismissed
-	// and what a message of yours is on its way to, one you have just sent or one
+	// What each thread's page says, as that machine's writer keeps it (pages.ts).
+	const pages = createPages(
+		threads => {
+			if (threads.some(onScreen)) changed();
+			else for (const id of threads) noticeDesk(id);
+			if (!threads.length) changed();
+		},
+		e => log(`couldn't read a machine's pages: ${e.message}`),
+	);
+	const deskFor = (threadId: string, p: Projection): Desk => deskOfThread(p, pages.pageOf(threadId));
+	// A thread's desk as it is now: what its page and its agent have for you, less what you
+	// dismissed and what a message of yours is on its way to, one you have just sent or one
 	// waiting in T3's queue. A message that T3 refuses, or that you take back, brings
 	// back what it was to.
 	const nowDesks = new Map<string, {base: Desk; under: string; desk: Desk}>();
 	const deskNow = (threadId: string, p: Projection): Desk => {
-		const base = withoutDismissed(deskOfThread(p), dismissedIn(threadId));
+		const base = withoutDismissed(deskFor(threadId, p), dismissedIn(threadId));
 		const sent = [...pendingSends.filter(s => s.threadId === threadId && !arrived(p, s)).map(s => ({id: s.messageId, at: s.at, text: s.text, answers: s.answers})), ...queuedMessages(p)].filter(s => !withdrawn.has(s.id));
 		const keys = new Set(sent.flatMap(s => s.answers.map(a => a.key)));
 		// Something of your own, and not only answers: see `passed` in desk.ts.
@@ -1825,23 +1854,55 @@ export const createT3Backend = (): Backend => {
 		const waits = base.needs.filter(n => !keys.has(n.key));
 		// A secret you have typed goes at once, as its prompt does.
 		const secrets = base.secrets.filter(s => !answered.has(s.key));
-		// One that starts a turn is the start of the news from here on. T3 has the
-		// message itself in a moment, under the turn's own id.
+		// One that starts a turn: T3 has it in a moment, under the turn's own id.
 		const starts = pendingSends.find(s => s.threadId === threadId && !s.queued && !arrived(p, s) && !withdrawn.has(s.messageId) && !saysNothing(s.text));
 		if (!keys.size && !moved && !starts && secrets.length === base.secrets.length) return base;
 		const under = `${[...keys].join(' ')} ${moved} ${secrets.map(s => s.key).join(' ')} ${starts?.messageId ?? ''}`;
 		const before = nowDesks.get(threadId);
 		if (before?.base === base && before.under === under) return before.desk;
-		const turn: Turn[] = starts ? [{id: starts.messageId, at: starts.at, yours: {text: starts.answers.length ? starts.answers.map(a => plain(a.text)).join(' · ') : plain(starts.text), at: starts.at, place: starts.messageId}, line: null, answered: false, takenBack: null, reply: null, going: true, notes: [], results: [], asked: []}] : [];
-		const desk = {
+		const desk: Desk = {
 			...base,
 			secrets,
 			needs: moved ? [] : waits,
 			passed: [...base.passed.filter(n => !keys.has(n.key)), ...(moved ? waits : [])],
-			...(starts && {turns: [...base.turns, ...turn], since: base.turns.length}),
+			...(starts && {
+				current: false,
+				reply: null,
+				news: [],
+				yours: {text: starts.answers.length ? starts.answers.map(a => plain(a.text)).join(' · ') : plain(starts.text), at: starts.at},
+				going: {run: starts.messageId, byYou: true, steps: {count: 0, last: []}},
+			}),
 		};
 		nowDesks.set(threadId, {base, under, desk});
 		return desk;
+	};
+
+	// How a thread that has stopped stands, for the list and the top of its page. What
+	// T3 itself waits on you for, or a turn that failed, says more than its page does.
+	const JUST_ENDED_MS = 2 * 60_000;
+	const standsOf = (env: Env, t: ShellThread, told: Thread, desk: Desk | null): Standing | null => {
+		const of = pages.listed(env.id, t.id);
+		const page = of?.page?.run === t.latestRunId ? of!.page : null;
+		// One whose turn is over while something it left running goes on is at work, and its
+		// page says until when.
+		if (told.status === 'working' && page && !desk?.going && !desk?.needs.length) return {look: 'later', until: page.settle.until};
+		if (told.status !== 'attention' || told.reason !== 'finished') return null;
+		const wrote = told.lastWroteAt ?? 0;
+		const count = desk ? desk.needs.length + desk.secrets.length : (page?.yours.filter(n => !isDismissed(n, dismissedIn(t.id), wrote)).length ?? 0);
+		if (count) return {look: 'yours', count};
+		if (page) return page.settle.ready ? {look: 'ready'} : {look: 'later', until: page.settle.until};
+		const coming = pages.writer(env.id) === 'on' && of?.problem?.run !== t.latestRunId && (of?.writing === t.latestRunId || (t.status === 'completed' && Date.now() - time(t.updatedAt) < JUST_ENDED_MS));
+		return coming ? {look: 'writing'} : null;
+	};
+	// Why a thread has no page for its last turn, or none at all.
+	const noPageFor = (threadId: string): string | null => {
+		const env = envWithThreadOrNone(threadId);
+		if (!env) return null;
+		const writer = pages.writer(env.id);
+		if (writer === 'none') return copy.page.noWriter(env.label);
+		if (writer === 'stopped') return copy.page.stopped(env.label);
+		const problem = pages.listed(env.id, threadId)?.problem;
+		return problem ? copy.page.problem(problem.text) : null;
 	};
 
 	// The thread as the screen shows it: what T3 reports, with your own
@@ -1852,7 +1913,8 @@ export const createT3Backend = (): Backend => {
 		const desk = told && told.status !== 'settled' && p ? deskNow(t.id, p) : null;
 		// A secret T3 asks for is something to answer, as a question is.
 		const waits = desk ? desk.needs.length + desk.secrets.length : 0;
-		const bare = told && desk ? {...told, needs: waits, clear: desk.needsAre === 'said' && !waits, answered: desk.turns.slice(desk.since).some(t => t.answered)} : told;
+		const stands = told && standsOf(env, t, told, desk);
+		const bare = told && {...told, stands, needs: desk ? waits : stands?.look === 'yours' ? stands.count : 0};
 		const asked = !!desk && (desk.needs.some(n => !isErrand(n)) || desk.secrets.length > 0);
 		// What waits on you anyway keeps its own reason (an approval, a failure).
 		const reported = bare && asked ? {...bare, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
@@ -2033,8 +2095,7 @@ export const createT3Backend = (): Backend => {
 			status,
 			reason,
 			needs: 0,
-			clear: false,
-			answered: false,
+			stands: null,
 			shelved: kicked(status, t.tags),
 			updatedAt: time(t.updatedAt),
 			lastWroteAt: t.latestUserAuthoredMessageAt ? Date.parse(t.latestUserAuthoredMessageAt) : null,
@@ -2056,7 +2117,7 @@ export const createT3Backend = (): Backend => {
 	const reportedDetail = (p: Projection): ThreadDetail => {
 		let detail = reportedDetails.get(p);
 		if (!detail) {
-			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), cwdOf(p), p.runs, p.runtimeRequests), requests: pendingRequests(p, null), problem: null, queued: queuedMessages(p), context: contextOf(p), desk: deskOfThread(p)};
+			detail = {messages: toMessages(p.visibleTurnItems.map(v => v.item), cwdOf(p), p.runs, p.runtimeRequests), requests: pendingRequests(p, null), problem: null, queued: queuedMessages(p), context: contextOf(p), desk: EMPTY, noPage: null};
 			reportedDetails.set(p, detail);
 		}
 		return detail;
@@ -2145,6 +2206,8 @@ export const createT3Backend = (): Backend => {
 		return msg;
 	};
 	const detailOf = (threadId: string, p: Projection): ThreadDetail => {
+		// A thread that is put away isn't among those whose pages are kept at hand.
+		if (threadId === openThreadId) pages.want(envWithThreadOrNone(threadId)?.id ?? '', threadId);
 		const reported = reportedDetail(p);
 		const mine = pendingSends.filter(s => s.threadId === threadId && !arrived(p, s));
 		// Subagents are read only for the thread on screen.
@@ -2155,8 +2218,7 @@ export const createT3Backend = (): Backend => {
 		const left = all.filter(r => !answered.has(requestKey(r)));
 		const requests = [...left, ...needsRequests(threadId, desk)];
 		const problem = staleBecause(threadId) ?? sub.problem;
-		const same = !problem && !desk.needs.length && !desk.passed.length && !sub.requests.length && left.length === all.length;
-		return detailOver(same ? reported : {...reported, requests, problem}, mine, desk);
+		return detailOver({...reported, requests, problem, noPage: noPageFor(threadId)}, mine, desk);
 	};
 	// Why a thread may be out of date: the other machine it is on has lost its
 	// connection (this machine's own is said above the input as T3's, for every
@@ -2169,7 +2231,7 @@ export const createT3Backend = (): Backend => {
 		return failed === undefined ? null : copy.connection.rereadFailed(env.label, failed);
 	};
 	const detailOver = (reported: ThreadDetail, mine: PendingSend[], desk: Desk): ThreadDetail => {
-		if (!mine.length && !reported.queued.length) return desk === reported.desk ? reported : {...reported, desk};
+		if (!mine.length && !reported.queued.length) return {...reported, desk};
 		const echoed = mine.filter(s => !s.queued);
 		const queued = [...reported.queued, ...mine.filter(s => s.queued).map(s => ({id: s.messageId, text: s.text, at: s.at, answers: s.answers}))].filter(q => !withdrawn.has(q.id));
 		return {
@@ -2375,7 +2437,7 @@ export const createT3Backend = (): Backend => {
 				const p = projections.get(id);
 				if (!p) continue;
 				const desk = deskNow(id, p);
-				const now = [...desk.turns.slice(-2).flatMap(t => [t.id, t.line, t.reply?.place, t.notes.at(-1)?.id]), ...desk.needs.map(n => n.key), desk.needsAre, ...queuedMessages(p).map(q => q.id), desk.eta?.at].join(' ');
+				const now = [desk.page?.at, desk.current, desk.reply?.at, ...desk.needs.map(n => n.key), ...queuedMessages(p).map(q => q.id)].join(' ');
 				if (deskSeen.get(id) !== now) news = true;
 				deskSeen.set(id, now);
 			}
@@ -2697,7 +2759,7 @@ export const createT3Backend = (): Backend => {
 		const messageId = randomUUID();
 		// What you have taken off its list since you last wrote to it.
 		const p = projections.get(threadId);
-		const wrote = p ? wroteAt(deskOfThread(p)) : 0;
+		const wrote = p ? wroteAt(deskFor(threadId, p)) : 0;
 		const dismissed = dismissedIn(threadId).filter(d => d.at > wrote).map(({id, text}) => ({id, text}));
 		// Behind the running turn, or behind a message of yours that is about to
 		// start one. Drawn in the queue until T3 records it: T3 steers it into the
@@ -2977,13 +3039,19 @@ export const createT3Backend = (): Backend => {
 				await dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'});
 				await unshelve(threadId);
 			}),
-		// The conversation as the transcript shows it, yours and the agent's
-		// messages only. A thread whose agent hasn't written anything has
+		// With no page for the last turn, a model is asked: with the conversation as the
+		// transcript shows it, yours and the agent's messages only. A thread whose agent hasn't written anything has
 		// nothing to say it is finished.
 		checkFinished: async (threadId, signal) => {
 			signal.throwIfAborted();
 			const p = await readThread(threadId);
 			signal.throwIfAborted();
+			// Its page has said so already, from the whole of the thread.
+			const desk = deskNow(threadId, p);
+			if (desk.current) {
+				const {ready, why} = desk.page!.page.settle;
+				return ready ? {finished: true, why: ''} : {finished: false, why: [`${why.replace(/[.\s]+$/, '')}.`, ...desk.needs.map(n => `${plain(n.text).replace(/\.$/, '')}${/[?!]$/.test(n.text) ? '' : '.'}`)].join(' ')};
+			}
 			const said = toMessages(p.visibleTurnItems.map(v => v.item), threadFolder(threadId), p.runs, p.runtimeRequests).flatMap((m): Said[] =>
 				m.kind === 'user' ? [{who: 'person', text: m.text}] : m.kind === 'assistant' ? [{who: 'agent', text: m.text}] : [],
 			);

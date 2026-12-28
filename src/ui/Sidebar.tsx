@@ -2,10 +2,10 @@ import {useEffect, type ReactNode} from 'react';
 import {Box, Text} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Thread} from './model.ts';
+import type {Standing, Thread} from './model.ts';
 import {ago, elapsed} from './backend.tsx';
 import {useEverySecond, useTick} from './keys.tsx';
-import {clock} from './deskRows.ts';
+import {standingText} from './pageRows.ts';
 import {glyphFor, pad, padStart, prParts, sectionColor, sectionOf, type Section} from './ui.tsx';
 
 // The thread list, down the whole left side of the window. Needs attention is
@@ -15,9 +15,21 @@ import {glyphFor, pad, padStart, prParts, sectionColor, sectionOf, type Section}
 // Everything that doesn't need you (kicked, working, settled, in that order)
 // stacks against the bottom, so the space between them is a quiet gap rather
 // than a list to read.
-const topSections: Section[] = ['attention'];
-const bottomSections: Section[] = ['shelved', 'working', 'settled'];
-export const navSections: Section[] = [...topSections, ...bottomSections];
+//
+// Needs attention is in parts, by what each thread's page says of it (Thread.stands):
+// what needs you, what you can settle, and what will be done by itself. A thread with no
+// page says nothing of the kind, and is under the section's own name, first: one that
+// failed, or waits on you for something T3 itself asks.
+export type Group = Section | 'yours' | 'ready' | 'later';
+export const groupOf = (t: Thread): Group => {
+	const s = sectionOf(t);
+	if (s !== 'attention') return s;
+	return t.needs ? 'yours' : t.stands?.look === 'ready' || t.stands?.look === 'later' ? t.stands.look : 'attention';
+};
+const topSections: Group[] = ['attention', 'yours', 'ready', 'later'];
+const bottomSections: Group[] = ['shelved', 'working', 'settled'];
+export const navSections: Group[] = [...topSections, ...bottomSections];
+const groupColor: Record<Group, string | undefined> = {...sectionColor, yours: c.attention, ready: c.ready, later: c.muted};
 
 // A thread keeps its place in its section and moves only when it changes
 // section, when it goes to the top of the new one. (T3 updates a working
@@ -25,9 +37,9 @@ export const navSections: Section[] = [...topSections, ...bottomSections];
 // about on its own.) When each thread joined its section is remembered for as
 // long as t3tui runs. One already there when t3tui starts is placed by when it
 // started working, or by its last update as it stood then.
-const joined = new Map<string, {section: Section; at: number}>();
+const joined = new Map<string, {section: Group; at: number}>();
 const joinedAt = (t: Thread): number => {
-	const section = sectionOf(t);
+	const section = groupOf(t);
 	const known = joined.get(t.id);
 	if (known?.section === section) return known.at;
 	const at = known ? Date.now() : section === 'working' ? (t.startedAt ?? t.updatedAt) : t.updatedAt;
@@ -38,7 +50,7 @@ const inOrder = (ts: Thread[]) => [...ts].sort((a, b) => joinedAt(b) - joinedAt(
 
 // The order Shift+↑/↓ (and ⌘↑/↓) step through the threads in. The unsent new
 // threads come before them (see Workspace).
-export const navOrder = (threads: Thread[]): Thread[] => navSections.flatMap(s => inOrder(threads.filter(t => sectionOf(t) === s)));
+export const navOrder = (threads: Thread[]): Thread[] => navSections.flatMap(s => inOrder(threads.filter(t => groupOf(t) === s)));
 
 // A new thread not yet sent: its id, and what you typed in it.
 export type DraftRow = {id: string; preview: string};
@@ -52,7 +64,7 @@ export const keptOnLeaving = (typed: string) => typed.trim() !== '';
 // key that opens it, or null on a row that has none.
 export type ListRow = {id: string; number: number | null} & ({kind: 'draft'; draft: DraftRow} | {kind: 'thread'; thread: Thread});
 // A section as the list draws it: how many it holds, and the rows it shows.
-export type ListSection = {section: Section; count: number; rows: ListRow[]};
+export type ListSection = {section: Group; count: number; rows: ListRow[]};
 
 // The thread list, top to bottom, as the sidebar draws it and as ⌘1 to ⌘9
 // count it, whether or not the sidebar is on screen; both read the numbers
@@ -68,7 +80,7 @@ export const threadList = (order: Thread[], drafts: DraftRow[], here: string | n
 	let numbers = 0;
 	const number = (numbered: boolean) => (!numbered || numbers === 9 ? null : ++numbers);
 	return navSections.map(s => {
-		const list = order.filter(t => sectionOf(t) === s);
+		const list = order.filter(t => groupOf(t) === s);
 		const unsent = s === 'attention' ? drafts : [];
 		const shown = s === 'settled' && !settledOpen ? list.filter(t => t.id === here) : list;
 		const rows: ListRow[] = [
@@ -79,14 +91,15 @@ export const threadList = (order: Thread[], drafts: DraftRow[], here: string | n
 	});
 };
 
+const STANDS = {ready: ['✓', c.ready], yours: ['◆', c.attention], later: ['◐', c.muted], writing: ['◌', c.muted]} as const;
+
 // `id` is the thread or unsent new thread a line belongs to.
 type Line = {key: string; node: ReactNode; id?: string};
 
 const why = (t: Thread, now: number) => {
 	const s = sectionOf(t);
 	if (s === 'working') return elapsed(t.startedAt, now);
-	if (s === 'attention') return `${t.answered && (t.reason ?? 'finished') === 'finished' ? copy.desk.answered : copy.reasons[t.reason ?? 'finished']} ${ago(t.updatedAt, now)}`;
-	return ago(t.updatedAt, now);
+	return groupOf(t) === 'attention' && t.stands === null ? `${copy.reasons[t.reason ?? 'finished']} ${ago(t.updatedAt, now)}` : ago(t.updatedAt, now);
 };
 
 export const Sidebar = ({
@@ -100,7 +113,6 @@ export const Sidebar = ({
 	scroll,
 	onLayout,
 	rowIds,
-	forYou,
 }: {
 	// What to draw, from threadList.
 	list: ListSection[];
@@ -121,10 +133,6 @@ export const Sidebar = ({
 	// under the title, top to bottom (undefined on a heading or a gap), for a
 	// right-click on a row (see ContextMenu.tsx).
 	rowIds: {current: (string | undefined)[]};
-	// What each thread has for you (see src/desk): news since you were last in it,
-	// and when it expects to finish, for one at work. What needs you in it is the
-	// thread's own (`needs`).
-	forYou: (t: Thread) => {news: number; finish: number | null};
 }) => {
 	// The list keeps its own time: the elapsed times count while something is
 	// working, and "4m ago" moves on every half minute. (spinners.ts turns the
@@ -188,25 +196,10 @@ export const Sidebar = ({
 		const atCursor = focused && isCurrent;
 		const loud = flashing || atCursor;
 		const tone = (x: string | undefined) => (flashing ? c.attention : atCursor ? c.accent : x);
-		const {news, finish} = forYou(t);
-		// You kicked a thread so as not to think about it, so its row doesn't count
-		// what waits on you in it.
-		const needs = sectionOf(t) === 'shelved' ? 0 : t.needs;
-		const pr: {text: string; color?: string; badge?: true}[] = [...(t.pr ? prParts(t.pr) : []), ...(news ? [{text: `${t.pr ? ' ' : ''}${news}`, color: c.accent}] : []), ...(needs ? [{text: t.pr || news ? ' ' : ''}, {text: ` ${needs} `, color: c.attention, badge: true as const}] : [])];
+		const pr: {text: string; color?: string}[] = t.pr ? prParts(t.pr) : [];
 		const prWidth = pr.reduce((n, p) => n + p.text.length, 0) + (pr.length ? 1 : 0);
-		const since = t.status === 'working' && finish !== null && finish > now ? copy.sidebar.finish(clock(finish)) : null;
-		// That it waits on you says more than that it is finished, and takes the place
-		// of that; an approval or a failure keeps its word.
-		const forMe = needs && twoLine ? copy.desk.waitsOnYou : '';
-		const plainly = needs && (t.reason === 'finished' || t.reason === 'question') ? ago(t.updatedAt, now) : why(t, now);
-		const right = `${forMe}${forMe ? ' ' : ''}${since ?? plainly}`;
-		// Finished and with nothing for you is the quietest thing to be told.
-		const end = (color: string | undefined) => (
-			<>
-				<Text color={tone(c.attention)} bold={!!forMe}>{` ${forMe}`}</Text>
-				<Text color={tone(forMe || (t.clear && !news) ? c.faint : color)}>{right.slice(forMe.length)}</Text>
-			</>
-		);
+		const right = why(t, now);
+		const end = (color: string | undefined) => <Text color={tone(color)}>{` ${right}`}</Text>;
 		if (!twoLine) {
 			return [
 				{
@@ -217,21 +210,20 @@ export const Sidebar = ({
 							{edge(n, isCurrent, tone)}
 							<Text color={tone(color)}>{glyph} </Text>
 							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'shelved' ? c.muted : c.text)} bold={isCurrent}>
-								{pad(t.title, W - 4 - right.length - 1 - (news || needs ? prWidth : 0))}
+								{pad(t.title, W - 4 - right.length)}
 							</Text>
-							{news || needs ? pr.map((p, i) => (
-								<Text key={i} color={tone(p.color)} bold={p.badge} inverse={p.badge && !loud}>
-									{i === 0 ? ' ' : ''}
-									{p.text}
-								</Text>
-							)) : null}
 							{end(c.faint)}
 						</Text>
 					),
 				},
 			];
 		}
-		const where = `${t.projectName} ${g.dot} ${t.machineName}`;
+		// Under its title, what its page says of it, and until there is one, where it is. One
+		// that asked for something while it goes on working says that.
+		const stands: Standing | null = t.stands ?? (t.needs ? {look: 'yours', count: t.needs} : null);
+		const said = stands && standingText(stands);
+		const [mark, markColor] = stands ? STANDS[stands.look] : [null, undefined];
+		const where = said ? '' : `${t.projectName} ${g.dot} ${t.machineName}`;
 		return [
 			{
 				key: `${t.id}-a`,
@@ -244,7 +236,7 @@ export const Sidebar = ({
 							{pad(t.title, W - 3 - prWidth)}
 						</Text>
 						{pr.map((p, i) => (
-							<Text key={i} color={tone(p.color)} bold={p.badge} inverse={p.badge && !loud}>
+							<Text key={i} color={tone(p.color)}>
 								{i === 0 ? ' ' : ''}
 								{p.text}
 							</Text>
@@ -257,8 +249,12 @@ export const Sidebar = ({
 				id: t.id,
 				node: (
 					<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
-						<Text color={tone(c.muted)}>{pad('   ' + where, W - right.length - 1)}</Text>
-						{end(sectionOf(t) === 'attention' ? color : c.faint)}
+						{said ? (
+							<Text color={tone(markColor)}>{pad(`   ${mark} ${said}`, W - right.length - 1)}</Text>
+						) : (
+							<Text color={tone(c.muted)}>{pad('   ' + where, W - right.length - 1)}</Text>
+						)}
+						{end(groupOf(t) === 'attention' && !said ? color : c.faint)}
 					</Text>
 				),
 			},
@@ -272,7 +268,7 @@ export const Sidebar = ({
 			key: s,
 			node: (
 				<Text>
-					<Text color={sectionColor[s]} bold>
+					<Text color={groupColor[s]} bold>
 						{' ' + copy.sections[s].toUpperCase()}
 					</Text>
 					<Text color={c.faint}> {count}</Text>
@@ -280,10 +276,10 @@ export const Sidebar = ({
 			),
 		};
 		const gap: Line = {key: `${s}-gap`, node: <Text> </Text>};
-		const twoLine = s === 'attention' || s === 'working';
+		const twoLine = topSections.includes(s) || s === 'working';
 		return [gap, header, ...shown.flatMap(r => (r.kind === 'draft' ? draftRows(r.draft, r.number) : rows(r.thread, r.number, twoLine)))];
 	};
-	const sections = (names: Section[]) => list.filter(s => names.includes(s.section)).flatMap(section);
+	const sections = (names: Group[]) => list.filter(s => names.includes(s.section)).flatMap(section);
 
 	const top = sections(topSections);
 	const bottom = sections(bottomSections);

@@ -1,0 +1,289 @@
+// A thread on the real screen (src/ui/PageView.tsx, Workspace.tsx): its page, what its
+// agent is at over it, the conversation in its place, and its questions, which hold
+// nobody up and so never take the input from under what you are typing.
+// Each step waits for what it changed (workspace.tsx), never a sleep.
+//   npx tsx tests/page-screen-test.tsx
+import {check, done, said, snapshot, start, thread} from './workspace.tsx';
+import {until} from './until.mts';
+import {page, PAGE, READY} from './pages.mts';
+import type {Desk, Need} from '../src/desk/desk.ts';
+import type {Msg, Question, SecretRequest, Snapshot, Standing, Thread, ThreadDetail} from '../src/ui/model.ts';
+
+const {EMPTY, isErrand} = await import('../src/desk/desk.ts');
+const {copy} = await import('../src/ui/copy.ts');
+const {ARM_MS} = await import('../src/ui/prompts.tsx');
+const {MOD} = await import('../src/ui/ui.tsx');
+
+const NOW = Date.now();
+const messages: Msg[] = [
+	{kind: 'user', id: 'u1', text: 'Make it fast', at: NOW - 9e5},
+	{kind: 'tool', id: 't1', name: 'Bash', arg: 'time ./scan', status: 'ok', out: ['240 s'], full: null},
+	...Array.from({length: 40}, (_, i): Msg => ({kind: 'assistant', id: `x${i}`, text: `Filler ${i}.`})),
+	{kind: 'said', id: 's1', what: 'question', text: 'Is the board plugged in?', detail: null},
+	...Array.from({length: 40}, (_, i): Msg => ({kind: 'assistant', id: `y${i}`, text: `Padding ${i}.`})),
+	{kind: 'assistant', id: 'a2', text: 'All done, and the last line of it.'},
+];
+const need = (id: string, text: string, more: Partial<Need> = {}): Need => ({id, key: `page:${id}`, kind: 'question', text, why: null, options: [{label: 'Split them', detail: null}], command: null, place: null, how: [], ...more});
+const deploy = need('deploy', 'Shall I deploy it?', {why: 'It passed on **both** servers.', options: [{label: 'Yes, deploy it', detail: null}, {label: 'Not yet', detail: null}]});
+const plug = need('plug', 'Plug the board in', {kind: 'action', why: 'The timer needs it.', options: [], how: ['Use the left socket.', 'The light turns green.']});
+const desk: Desk = {...EMPTY, page: {page: PAGE, run: 'r1', at: NOW - 5e5}, current: true, needs: [deploy, plug]};
+const bare: Desk = {...desk, page: {page: READY, run: 'r1', at: NOW - 5e5}, needs: []};
+// What waits on you, as the backend asks it: what to answer or run in one prompt, and
+// each errand in its own.
+const prompt = (needs: Need[]): Question => ({
+	kind: 'question', threadId: 'A', from: null, requestId: needs.every(isErrand) ? `desk:${needs[0]!.key}` : 'desk', live: true, dismissible: true, ask: needs,
+	items: needs.map(n => ({id: n.key, header: copy.desk.needsYou, question: n.text, about: n.why, options: [...n.options.map(o => ({label: o.label, description: '', value: o.label, preview: null})), ...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : [])], multiSelect: false, allowCustom: true, typeFirst: !n.options.length && !n.command, initialAnswer: null, required: null})),
+});
+const requestsOf = (needs: Need[]) => {
+	const here = needs.filter(n => !isErrand(n));
+	return [...(here.length ? [prompt(here)] : []), ...needs.filter(isErrand).map(n => prompt([n]))];
+};
+const detail = (d: Desk, more: Partial<ThreadDetail> = {}): ThreadDetail => ({...said('x'), messages, requests: requestsOf(d.needs), desk: d, ...more});
+const standing = (d: Desk): Standing | null => (d.going ? null : d.needs.length ? {look: 'yours', count: d.needs.length} : d.current ? (d.page?.page.settle.ready ? {look: 'ready'} : {look: 'later', until: d.page?.page.settle.until ?? null}) : {look: 'writing'});
+const withA = (d: ThreadDetail, more: Partial<Thread> = {}) => (s: Snapshot): Snapshot => ({
+	...s,
+	threads: [thread('A', 'Alpha', {status: d.desk.going ? 'working' : 'attention', reason: d.desk.going ? null : 'finished', needs: d.desk.needs.length, stands: standing(d.desk), startedAt: d.desk.going ? NOW : null, lastWroteAt: NOW - 1e7, ...more}), s.threads[1]!],
+	details: {...s.details, A: d},
+});
+const going = (more: Partial<Desk> = {}): Desk => ({...desk, current: false, needs: [], going: {run: 'r2', byYou: true, steps: {count: 7, last: [{id: '1', text: 'Fit the seal'}, {id: '2', text: 'Measure the pressure'}]}}, ...more});
+const armed = async () => {
+	const after = performance.now() + ARM_MS + 50;
+	await until(() => performance.now() > after);
+};
+// Long enough after a click that the next isn't a double click, which selects a word.
+const apart = async () => {
+	const after = performance.now() + 550;
+	await until(() => performance.now() > after);
+};
+const onPage = (s: string) => s.includes('The scan is fast now') && !s.includes('CONVERSATION');
+const inConversation = (s: string) => s.includes('CONVERSATION');
+const down = {meta: true, downArrow: true};
+const up = {meta: true, upArrow: true};
+
+// ---- the page and the conversation ---------------------------------------------------------
+{
+	const ws = await start(withA(detail({...desk, needs: [plug]}))(snapshot()), 'A');
+	let s = await ws.when(onPage);
+	check('a thread opens on its page, over the whole width', onPage(s) && s.includes('1 FOR YOU') && s.includes('Plug the board in') && s.includes('What happens next'), s);
+	check('with nothing asked over the input for what you do elsewhere', !s.includes('1. Done') && s.includes('❯ Message'), s);
+	await ws.chord('j');
+	s = await ws.when(inConversation);
+	check('⌘J shows the conversation, at its end', s.includes('last line of it') && !s.includes('What happens next'), s);
+	await ws.chord('j');
+	s = await ws.when(onPage);
+	check('and ⌘J again the page', onPage(s), s);
+	await ws.key('o', {ctrl: true});
+	s = await ws.when(inConversation);
+	check('ctrl+o goes to the conversation too', inConversation(s) && s.includes(copy.page.expandOutput), s);
+	await ws.key('o', {ctrl: true});
+	s = await ws.when(x => x.includes(copy.page.foldOutput));
+	check('and there it shows output in full, as it did', s.includes(copy.page.foldOutput), s);
+	await ws.click(`${copy.page.show} ${MOD}+j`);
+	s = await ws.when(onPage);
+	check('a click goes back', onPage(s), s);
+	await ws.key('j', {super: true, shift: true});
+	s = await ws.when(inConversation);
+	check('⌘⇧J has every thread open on its conversation', inConversation(s) && s.includes(copy.page.hidden.slice(0, 30)), s);
+	await ws.key('', {shift: true, upArrow: true});
+	await ws.when(x => x.includes('Bravo is fixed.'));
+	await ws.key('', {shift: true, downArrow: true});
+	s = await ws.when(x => x.includes('last line of it'));
+	check('and stays so', inConversation(s), s);
+	await ws.key('j', {super: true, shift: true});
+	s = await ws.when(onPage);
+	check('until you press it again', onPage(s), s);
+	await ws.key('f', {super: true, shift: true});
+	await ws.type('Filler 7');
+	await ws.when(x => x.includes('Filler 7.'));
+	await ws.key('', {escape: true});
+	s = await ws.when(x => x.includes('❯ Message'));
+	check('finding is in the conversation, and leaves you at what you found', s.includes('Filler 7.') && inConversation(s), s);
+	ws.stop();
+}
+{
+	const ws = await start(withA(said('Alpha is fixed.'))(snapshot()), 'A');
+	let s = await ws.when(inConversation);
+	check('one with no page opens on the conversation, which says so', s.includes(copy.page.notYet) && s.includes('Alpha is fixed.'), s);
+	await ws.change(withA(detail(EMPTY, {noPage: copy.page.noWriter('Mac')})));
+	s = await ws.when(x => x.includes('Nothing writes') || x.includes('nothing writes'));
+	check('or why, when nothing writes them there', s.includes('t3tui pages on'), s);
+	await ws.change(withA(detail(bare)));
+	s = await ws.when(onPage);
+	check('and once there is one it is there', s.includes('READY TO SETTLE'), s);
+	check('with its place in the list, under what you can settle', s.indexOf('READY TO SETTLE') < s.indexOf('Alpha') && s.includes('✓ Ready to settle'), s);
+	ws.stop();
+}
+
+// ---- while it works, and just after ---------------------------------------------------------
+{
+	const ws = await start(withA(detail({...desk, needs: []}), {status: 'working', reason: null, startedAt: NOW, stands: {look: 'later', until: '13:00'}})(snapshot()), 'A');
+	const s = await ws.when(onPage);
+	check('one that waits for something it left running says until when, on its page and in the list', s.includes('NOT YET: 13:00') && s.includes('◐ Not yet: 13:00') && s.indexOf('WORKING') < s.indexOf('Alpha') && !s.includes('until this turn ends'), s);
+	ws.stop();
+}
+{
+	const ws = await start(withA(detail(going({news: [{id: 'n', kind: 'news', at: NOW, text: 'The seal leaks', place: 'n'}], passed: [deploy]})))(snapshot()), 'A');
+	let s = await ws.when(x => x.includes('Fit the seal'));
+	const order = ['7 steps', 'Fit the seal', 'Measure the pressure', 'The seal leaks', 'until this turn ends', 'The scan is fast now', copy.page.passed(1)].map(x => s.indexOf(x));
+	check('what it is at is over the page from before', order.every((n, i) => n > (order[i - 1] ?? -1)), s);
+	await ws.click(copy.page.passed(1));
+	s = await ws.when(x => x.includes('Shall I deploy it?'));
+	check('what it had asked before you wrote opens on a click', s.includes('Shall I deploy it?') && !s.includes('1. Yes'), s);
+	await ws.change(withA(detail({...going(), going: null, reply: {run: 'r2', text: 'The board **works** now.', at: NOW, byYou: true}})));
+	s = await ws.when(x => x.includes('The board works now.'));
+	check('when it stops you have its reply at once', s.includes('JUST FINISHED') && !s.includes('The scan is fast now') && !s.includes('Fit the seal'), s);
+	await ws.change(withA(detail(bare)));
+	s = await ws.when(x => x.includes('READY TO SETTLE') && onPage(x));
+	check('and then its page', !s.includes('The board works now.'), s);
+	ws.stop();
+}
+
+// ---- what is folded, the keys, and the mouse ------------------------------------------------
+{
+	const ws = await start(withA(detail(desk))(snapshot()), 'A', {answerQuestion: () => Promise.resolve()});
+	let s = await ws.when(x => x.includes('1. Yes, deploy it'));
+	check('a question is asked below, and its answers are only there', s.split('Yes, deploy it').length === 2 && s.includes('Shall I deploy it?'), s);
+	check('and why it is asked only on the page', s.split('It passed on both servers.').length === 2, s);
+	await armed();
+	await ws.key('', {escape: true});
+	s = await ws.when(x => x.includes('❯ Message'));
+	check('Esc leaves it on the page', s.includes('Shall I deploy it?') && s.includes('○ Yes, deploy it') && ws.calls.length === 0, {s, calls: ws.calls});
+	await ws.key('', down);
+	s = await ws.when(x => x.includes('1. Yes, deploy it'));
+	check('⌥↓ goes to it', s.includes('1. Yes, deploy it'), s);
+	await ws.key('', down);
+	s = await ws.when(x => x.includes('1. Done'));
+	check('then to what only you can do, with how to say it is done', s.includes('1. Done') && !s.includes('1. Yes'), s);
+	await ws.key('', down);
+	s = await ws.when(x => x.includes('It keeps a map of the parcels.'));
+	check('then to what is folded, which opens as you come to it', s.includes('▾ How it works'), s);
+	await ws.key('', up);
+	s = await ws.when(x => !x.includes('It keeps a map of the parcels.'));
+	check('and shuts as you leave it', s.includes('▸ How it works'), s);
+	await ws.key('', up);
+	await ws.key('', up);
+	await ws.when(x => x.includes('▸ How it works'));
+	await ws.click('▸ How it works');
+	s = await ws.when(x => x.includes('It keeps a map of the parcels.'));
+	check('a click opens it for good', s.includes('▾ How it works'), s);
+	await apart();
+	await ws.click(`${copy.page.done}  ×`);
+	await until(() => ws.calls.length > 0);
+	check('a click on done tells the agent', ws.calls.length === 1 && ws.calls[0]!.startsWith('answerQuestion') && ws.calls[0]!.endsWith('{"page:plug":"Done"}'), ws.calls);
+	ws.stop();
+}
+{
+	const gone: string[] = [];
+	const settled: string[] = [];
+	const ws = await start(withA(detail({...desk, needs: [plug]}))(snapshot()), 'A', {dismissNeeds: (_t: string, n: Need[]) => void gone.push(...n.map(x => x.key)), checkFinished: () => Promise.resolve({finished: true, why: ''}), settle: (t: string) => (settled.push(t), Promise.resolve())});
+	await ws.when(onPage);
+	await ws.click('×');
+	await until(() => gone.length > 0);
+	let s = await ws.when(x => x.includes(copy.desk.dismissed.slice(0, 30)));
+	check('the cross takes something off, and says that its agent will hear', gone.join() === 'page:plug' && s.includes(copy.desk.dismissed.slice(0, 30)), {gone, s});
+	await ws.change(withA(detail(bare)));
+	s = await ws.when(x => x.includes(copy.page.settles));
+	await apart();
+	await ws.click(copy.page.settles);
+	await until(() => settled.length > 0);
+	check('and a thread that is ready is settled from its page', settled.join() === 'A', settled);
+	ws.stop();
+}
+{
+	const long = Array.from({length: 60}, (_, i) => `- Line ${i} of it.`).join('\n');
+	const ws = await start(withA(detail({...bare, page: {page: page({yours: [], results: [{show: 'text', id: 'long', title: 'Long', folded: false, markdown: long}], layout: [['long']]}), run: 'r1', at: NOW}}))(snapshot()), 'A');
+	let s = await ws.when(x => x.includes('Line 0 of it.'));
+	const numbers = (x: string) => [...x.matchAll(/Line (\d+) of/g)].map(m => Number(m[1]));
+	const before = Math.max(...numbers(s));
+	await ws.key('', {pageDown: true});
+	s = await ws.when(x => !x.includes('Line 0 of it.'));
+	const top = Math.min(...numbers(s));
+	check('PgDn turns the page by what it shows, skipping none of it', top <= before + 1 && top > 0, {before, top});
+	ws.stop();
+}
+
+// ---- questions that hold nobody up -------------------------------------------------------------
+{
+	const needs = [need('n0', 'Keep the scan as well?', {why: 'It is **40 lines**.', options: [{label: 'Yes', detail: null}, {label: 'No', detail: null}]}), need('n1', 'Which server gets it?', {options: []}), plug];
+	const ws = await start(withA(detail({...desk, needs}))(snapshot()), 'A', {answerQuestion: () => Promise.resolve()});
+	let s = await ws.when(x => x.includes('1. Yes'));
+	check('several are asked one per tab, and not what you do away from here', s.includes(copy.question.submitTab) && !s.includes('1. Done') && ['Keep the scan as well?', 'Which server gets it?', 'Plug the board in'].every(x => s.includes(x)), s);
+	check('to dismiss one is the last thing to choose, and nothing is offered that nobody named', s.includes(`4. ${copy.desk.dismiss}`) && s.indexOf('3. ') > s.indexOf('2. No'), s);
+	await armed();
+	await ws.click('Which server gets it?');
+	await ws.when(x => !x.includes('1. Yes'));
+	await ws.type('192.168.1.4');
+	s = await ws.when(x => x.includes('192.168.1.4'));
+	check('one with no answers to pick starts in the line you type in, digits and all', s.includes('192.168.1.4'), s);
+	await ws.key('', {return: true});
+	s = await ws.when(x => x.includes(copy.question.review));
+	check('the other can be left for later', s.includes(copy.question.forLater), s);
+	await ws.key('', {return: true});
+	await until(() => ws.calls.length > 0);
+	check('and only the one you answered is sent', ws.calls.length === 1 && ws.calls[0]!.endsWith('{"page:n1":"192.168.1.4"}'), ws.calls);
+	s = await ws.when(x => x.includes('❯ Message'));
+	check('then the input is back, with the other still on the page', s.includes('Keep the scan as well?') && !s.includes('1. Yes'), s);
+	ws.stop();
+}
+{
+	const ws = await start(withA(detail({...desk, needs: [need('n0', 'First?'), need('n1', 'Second?')]}))(snapshot()), 'A');
+	await ws.when(x => x.includes('1. Split them'));
+	await armed();
+	await ws.key('', {tab: true});
+	await ws.type('half an ans');
+	await ws.when(x => x.includes('half an ans'));
+	// Another page, written while you type, with the same questions and one more.
+	await ws.change(withA(detail({...desk, page: {page: page({answer: 'It is faster still.'}), run: 'r2', at: NOW}, needs: [need('n0', 'First?'), need('n1', 'The second?'), need('n2', 'Third?')]})));
+	let s = await ws.when(x => x.includes('Third?'));
+	check('a new page while you answer leaves you there, with what you typed', s.includes('half an ans') && s.includes('It is faster still.'), s);
+	await ws.type('wer');
+	s = await ws.when(x => x.includes('half an answer'));
+	check('and still typing', s.includes('half an answer'), s);
+	ws.stop();
+}
+{
+	const ws = await start(withA(detail(going()))(snapshot()), 'A', {answerQuestion: () => Promise.resolve()});
+	await ws.when(onPage);
+	await ws.type('half a sent');
+	const asked = need('q1', 'Is the board plugged in?', {key: 's1:0', place: 's1'});
+	await ws.change(withA(detail(going({needs: [asked]}))));
+	let s = await ws.when(x => x.includes('Is the board'));
+	check('one that comes while you type is on the page, and the input stays yours', s.includes('❯ half a sent') && !s.includes('1. Split them'), s);
+	check('and the line over the input says how to answer it', s.includes(copy.desk.waitingBelow(1)), s);
+	check('its thread needs you while it works', s.slice(0, s.indexOf('Alpha')).includes('NEEDS YOU') && s.includes('◆ 1 for you'), s);
+	await ws.key('', down);
+	s = await ws.when(x => x.includes('1. Split them'));
+	check('⌥↓ goes to it', s.includes('1. Split them'), s);
+	await ws.type('by weight');
+	await ws.when(x => x.includes('by weight'));
+	await ws.key('', {escape: true});
+	s = await ws.when(x => x.includes('❯ half a sentence') || x.includes('❯ half a sent'));
+	check('Esc puts it away, with what you had typed still there', s.includes('❯ half a sent') && s.includes('Is the board') && ws.calls.length === 0, s);
+	await ws.chord('j');
+	await ws.when(inConversation);
+	await ws.key('', down);
+	s = await ws.when(x => x.includes('by weight'));
+	check('from the conversation ⌥↓ goes to it as well, where it was asked, with what you had begun to answer', s.includes('by weight') && s.includes('Is the board plugged in?'), s);
+	ws.stop();
+}
+{
+	const secret: SecretRequest = {kind: 'secret', threadId: 'A', from: null, itemId: 'card', label: 'Laptop login password', reason: 'For one sudo command.', url: null, fields: [], single: true};
+	const ws = await start(withA(detail({...bare, secrets: [{key: 'card', label: 'Laptop login password', reason: 'For one sudo command.', place: 'card', at: NOW}]}, {requests: [secret]}), {needs: 1, stands: {look: 'yours', count: 1}})(snapshot()), 'A');
+	const s = await ws.when(x => x.includes(copy.secret.placeholder));
+	check('a password T3 asks for is on the page, and typed in its own field', s.split('Laptop login password').length > 2 && s.includes(copy.page.typeBelow) && s.includes('1 FOR YOU'), s);
+	ws.stop();
+}
+
+// ---- the thread list ---------------------------------------------------------------------------
+{
+	const base = snapshot();
+	const list = (title: string, more: Partial<Thread>) => thread(title, title, {reason: 'finished', ...more});
+	const ws = await start({...base, threads: [list('Later', {stands: {look: 'later', until: '13:30'}}), list('Ready', {stands: {look: 'ready'}}), list('Yours', {needs: 2, stands: {look: 'yours', count: 2}}), list('Broken', {reason: 'error'}), list('Fresh', {stands: {look: 'writing'}}), list('Kicked', {shelved: true, needs: 3})]}, null);
+	const s = await ws.when(x => x.includes('Later'));
+	const at = ['NEEDS ATTENTION', 'NEEDS YOU 1', 'Yours', '◆ 2 for you', 'READY TO SETTLE 1', '✓ Ready to settle', 'NOT YET 1', 'Later', '◐ Not yet: 13:30', 'KICKED 1'].map(x => s.indexOf(x));
+	check('the list says of each thread how it stands, what needs you before what doesn’t', at.every((n, i) => n > (at[i - 1] ?? -1)), {at, s});
+	check('one that failed says so, one that has just stopped too, and one you kicked nothing', s.includes('failed') && s.includes('◌ Just finished') && !s.includes('3 for you'), s);
+	ws.stop();
+}
+
+done();

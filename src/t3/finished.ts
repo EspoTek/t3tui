@@ -1,13 +1,13 @@
 // Classify the last few messages with the first usable local model in the
 // settle list. A previous report stays open unless a later message closes
 // it. A missing verdict must never cause an automatic settle.
-import {spawn} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {homedir, tmpdir} from 'node:os';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import {delimiter, join} from 'node:path';
 import type {DefaultModel} from '../app/settings.ts';
+import {askProgram as run} from './ask-program.ts';
 import {canClassify, defaultModelOf, unavailable} from '../ui/defaults.ts';
 import type {FinishedCheck, ModelOffer} from '../ui/model.ts';
 
@@ -72,45 +72,6 @@ export const conversationTail = (said: Said[]): string | null => {
 	}
 	return blocks.join('\n\n');
 };
-
-const TIMEOUT_MS = 90_000;
-
-const run = (
-	command: string,
-	args: string[],
-	input: string,
-	cwd: string,
-	signal: AbortSignal,
-	env = process.env,
-	failOnStderr?: {match: RegExp; message: string},
-): Promise<string> =>
-	new Promise((resolve, reject) => {
-		signal.throwIfAborted();
-		const child = spawn(command, args, {cwd, env, signal, timeout: TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe']});
-		let out = '';
-		let err = '';
-		let failure: Error | undefined;
-		child.stdout.setEncoding('utf8').on('data', chunk => (out += chunk));
-		child.stderr.setEncoding('utf8').on('data', chunk => {
-			err += chunk;
-			if (!failure && failOnStderr && failOnStderr.match.test(err)) {
-				failure = new Error(failOnStderr.message);
-				child.kill();
-			}
-		});
-		// Even on cancellation, wait for close before removing the working
-		// directory or letting the next classifier start.
-		child.on('error', e => { failure = new Error(`Couldn't run ${command}: ${e.message}`); });
-		child.stdin.on('error', e => { failure ??= e; });
-		child.on('close', (code, killed) => {
-			if (failure) return reject(failure);
-			if (killed) return reject(new Error(`${command} stopped (${killed})`));
-			// Codex echoes the entire prompt on stderr. Never show it in a dialog.
-			if (code !== 0) return reject(new Error(`${command} exited with ${code}: ${(err || out).trim().split('\n').at(-1)!.slice(0, 300)}`));
-			resolve(out);
-		});
-		child.stdin.end(input);
-	});
 
 const verdict = (value: unknown): FinishedCheck => {
 	if (!value || typeof value !== 'object' || !('finished' in value) || typeof value.finished !== 'boolean' || !('why' in value) || typeof value.why !== 'string' || (value.finished ? value.why !== '' : !value.why.trim())) throw new Error('The model answered without the verdict requested');

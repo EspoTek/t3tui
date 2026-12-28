@@ -57,7 +57,7 @@ export const thread = (id: string, title: string, patch: Partial<Thread> = {}): 
 	runId: 'run-1',
 	status: 'attention',
 	reason: 'finished',
-	needs: 0, clear: false, answered: false,
+	needs: 0, stands: null,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -68,7 +68,7 @@ export const thread = (id: string, title: string, patch: Partial<Thread> = {}): 
 	pr: null,
 	...patch,
 });
-export const said = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `ask-${text}`, text: `about ${text}`, at: Date.now()}, {kind: 'assistant', id: `say-${text}`, text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
+export const said = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `ask-${text}`, text: `about ${text}`, at: Date.now()}, {kind: 'assistant', id: `say-${text}`, text}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null});
 const model = (id: string, name: string): ModelOffer => ({provider: 'claude', providerInstanceId: 'claudeAgent', id, name, efforts: [], effortOption: null, aliases: [], legacy: false});
 export const MODELS = [model('opus', 'Opus'), model('sonnet', 'Sonnet')];
 // Alpha is open and Bravo is the row under it.

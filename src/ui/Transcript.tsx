@@ -203,16 +203,11 @@ const boxed = (rows: Row[], width: number, color: string): Row[] => {
 	];
 };
 
-// The marks what an agent told you has, here and in the news (deskRows.ts).
+// The marks what an agent told you while it worked has.
 export const SAID: Record<Extract<Msg, {kind: 'said'}>['what'], {glyph: string; color: string}> = {
-	found: {glyph: '◆', color: '#82aec0'},
-	did: {glyph: g.check, color: c.ok},
-	decided: {glyph: '⑂', color: c.accent},
-	problem: {glyph: '!', color: c.err},
-	result: {glyph: '▤', color: '#82aec0'},
+	news: {glyph: '◆', color: '#82aec0'},
 	question: {glyph: '?', color: c.attention},
 	action: {glyph: '☐', color: c.attention},
-	lists: {glyph: '☐', color: c.muted},
 };
 const TODO_GLYPH = {completed: '☒', running: '◼', pending: '☐'} as const;
 
@@ -229,10 +224,10 @@ const messageRows = (m: Msg, width: number, expanded: boolean, keywords: boolean
 		case 'assistant':
 			return [[], ...bulleted(c.bullet, markdownRows(m.text, width - 2))];
 		case 'said': {
-			// What it told you, under the mark it has in the news, with the rest of
+			// What it told you or asked you while it worked, with the rest of
 			// it where tool output is shown in full.
 			const {glyph, color} = SAID[m.what];
-			const text = plainRows(m.text, width - 2, {bold: m.what !== 'lists', color: m.what === 'lists' ? c.muted : undefined});
+			const text = plainRows(m.text, width - 2, {bold: true});
 			return [
 				[],
 				...text.map((r, i): Row => [{text: i ? '  ' : `${glyph} `, color, bold: true, chrome: true}, ...r]),
@@ -538,8 +533,8 @@ export const Transcript = ({
 	// `onFound` hears how many matches there are and which one is shown.
 	find: {query: string; at: number | null} | null;
 	onFound: (found: {count: number; at: number | null}) => void;
-	// The message you are on in the news (Desk.tsx), by its id: it is scrolled
-	// to and has a bar beside it.
+	// A place you asked to see from the page (PageView.tsx), by its message's id: it is
+	// scrolled to and has a bar beside it.
 	jump: string | null;
 	children?: ReactNode;
 }) => {

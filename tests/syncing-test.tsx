@@ -52,7 +52,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
-	needs: 0, clear: false, answered: false,
+	needs: 0, stands: null,
 	shelved: false,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
@@ -62,7 +62,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	cwd: '/w',
 	pr: null,
 });
-const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: 'u1', text, at: Date.now()}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
+const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: 'u1', text, at: Date.now()}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null});
 
 // A backend whose snapshot the test changes, as T3's connections would.
 const PROJECT: Project = {id: 'p', machineId: 'local', machineName: 'Mac mini', name: 'proj', path: '~/git/proj', root: '/git/proj', repo: null, lastUsedAt: 1, scratch: false};

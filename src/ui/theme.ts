@@ -25,6 +25,7 @@ export const c = {
 	working: '#d77757',
 	shelved: '#999999',
 	settled: '#4eba65',
+	ready: '#28c840', // a thread you can settle
 	diffDel: '#dc5a5a', // 167: number and sign of a removed line
 	diffDelBg: '#3d0100', // 52
 	diffAdd: '#50c850', // 77

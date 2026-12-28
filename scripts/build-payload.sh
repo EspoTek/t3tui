@@ -2,7 +2,7 @@
 # Builds what every release of t3tui carries into the folder given: a pinned
 # Node, t3tui bundled into one file with the commit and build number it was
 # built from, the tools agents are given in two more (agent-tools.mjs, which
-# loads agent-tools-offer.mjs), the launcher (bin/t3tui), the marker that
+# loads agent-tools-offer.mjs), what writes the threads' pages (pages.mjs), the launcher (bin/t3tui), the marker that
 # names the release (t3tui-release.txt), the helper that swaps an update in
 # (t3tui-exchange, compiled here) and scripts/ptybridge.py. With it, nothing
 # needs installing to run or update t3tui beyond t3 and claude.
@@ -79,7 +79,7 @@ echo "build-payload: bundling t3tui"
 	--define:__T3TUI_COMMIT__="\"$COMMIT\"" --define:__T3TUI_BUILD__="$BUILD" \
 	--define:process.env.DEV='"false"' --define:process.env.NODE_ENV='"production"' --alias:react-devtools-core="$ROOT/scripts/no-devtools.js" \
 	--banner:js="import {createRequire as __createRequire} from 'node:module'; const require = __createRequire(import.meta.url);"
-"$ROOT/scripts/bundle-agent-tools.sh" "$OUT"
+"$ROOT/scripts/bundle-programs.sh" "$OUT"
 cp "$ROOT/scripts/ptybridge.py" "$OUT/ptybridge.py"
 cp "$ROOT/scripts/launcher.sh" "$OUT/bin/t3tui"
 chmod +x "$OUT/bin/t3tui" "$OUT/node"
@@ -98,5 +98,11 @@ said="$(T3CODE_THREAD_ID= "$OUT/bin/t3tui" agent-tools 2>&1 </dev/null || true)"
 case "$said" in
 	*'T3CODE_THREAD_ID is not set'*) ;;
 	*) echo "build-payload: $OUT/bin/t3tui agent-tools did not start: $said" >&2; exit 1 ;;
+esac
+# So is what writes the pages: with no T3 it stops at once, saying that.
+said="$(T3CODE_HOME="$TMP/none" "$OUT/bin/t3tui" pages run 2>&1 </dev/null || true)"
+case "$said" in
+	*'no T3 database'*) ;;
+	*) echo "build-payload: $OUT/bin/t3tui pages run did not start: $said" >&2; exit 1 ;;
 esac
 echo "build-payload: done"

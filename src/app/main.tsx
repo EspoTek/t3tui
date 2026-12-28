@@ -45,7 +45,10 @@ Usage: t3tui            open t3tui
                         message there was sent from, and when
        t3tui agent-tools on | off | status
                         give this machine's agents the tools they tell you
-                        things with, or take them away
+                        things with while they work, or take them away
+       t3tui pages on | off | status
+                        have this machine's threads written up as pages after
+                        each turn, by Claude, or stop that
        t3tui --version  print the commit this build was made from
        t3tui --build    print the build number (increases with each build)
 
@@ -136,6 +139,21 @@ if (process.argv[2] === 'agent-tools') {
 		process.exit(0);
 	} catch (error) {
 		console.error(`t3tui agent-tools: ${(error as Error).message}`);
+		process.exit(1);
+	}
+}
+
+// What writes the pages (`t3tui pages run`) is one as well.
+if (process.argv[2] === 'pages') {
+	const to = process.argv[3];
+	try {
+		if (to !== 'on' && to !== 'off' && to !== 'status') throw new Error('usage: t3tui pages on | off | status');
+		const platform = platformOf(process.platform, process.arch);
+		const {switchPages} = await import('../pages/service.ts');
+		console.log(`t3tui pages: ${await switchPages(to, platform.kind)}`);
+		process.exit(0);
+	} catch (error) {
+		console.error(`t3tui pages: ${(error as Error).message}`);
 		process.exit(1);
 	}
 }

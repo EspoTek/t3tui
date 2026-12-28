@@ -28,7 +28,7 @@ const SYSTEMD_UNIT = 't3tui-update';
 
 type File = {path: string; text: string};
 
-const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+export const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 // The files that make up the job on this kind of machine. The first one is
 // the file whose presence means the job is installed.
@@ -119,14 +119,14 @@ export const declineNightly = (home: string) => {
 // launchctl and systemctl by their full paths, as the installer runs its
 // programs, with the rest of the environment kept: systemctl --user finds
 // the user's service manager through XDG_RUNTIME_DIR.
-const run = (program: string, args: string[]): Promise<{code: number; stderr: string}> =>
+export const run = (program: string, args: string[]): Promise<{code: number; stderr: string}> =>
 	new Promise((resolve, reject) => {
 		execFile(program, args, {env: {...process.env, PATH: '/usr/bin:/bin'}, timeout: 60_000}, (error, _stdout, stderr) => {
 			if (error && typeof error.code !== 'number') return reject(new Error(`${program} ${args.join(' ')} failed: ${error.message}`));
 			resolve({code: error ? (error.code as number) : 0, stderr: stderr.trim()});
 		});
 	});
-const must = async (program: string, args: string[]) => {
+export const must = async (program: string, args: string[]) => {
 	const {code, stderr} = await run(program, args);
 	if (code !== 0) throw new Error(`${program} ${args.join(' ')} exited with ${code}${stderr ? `: ${stderr}` : ''}`);
 };

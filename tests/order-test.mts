@@ -4,7 +4,7 @@ import {navOrder} from '../src/ui/Sidebar.tsx';
 import {kicked} from '../src/t3/backend.ts';
 import type {Thread} from '../src/ui/model.ts';
 const t = (id: string, status: Thread['status'], updatedAt: number, startedAt: number | null = null): Thread =>
-	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeNext: null, providerInstanceId: 'c', runId: null, status, reason: null, needs: 0, clear: false, answered: false, shelved: false, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
+	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeNext: null, providerInstanceId: 'c', runId: null, status, reason: null, needs: 0, stands: null, shelved: false, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
 let failures = 0;
 const eq = (name: string, got: string, want: string) => { const ok = got === want; if (!ok) failures++; console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : `got ${got}, want ${want}`); };
 const ids = (ts: Thread[]) => navOrder(ts).map(x => x.id).join(' ');

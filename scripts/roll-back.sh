@@ -5,10 +5,11 @@
 #   scripts/roll-back.sh --try <commit>[,<commit>...]      only shows that it can be done
 #
 # An older build is never installed over a newer one (src/update/manifest.ts), so
-# going back is a new release without those commits. The order matters: the agents'
-# tools go off everywhere first, because T3 goes on starting `t3tui agent-tools`
-# for as long as they are on, and a build from before them opens its whole screen
-# instead. A machine that can't be reached stops it before anything has changed.
+# going back is a new release without those commits. The order matters: what the
+# older build doesn't have goes off everywhere first. T3 goes on starting `t3tui
+# agent-tools` for as long as the agents' tools are on, and the service that writes
+# the threads' pages `t3tui pages run`, and a build from before one of them opens its
+# whole screen instead. A machine that can't be reached stops it before anything has changed.
 #
 # <ssh host>s are the other machines t3tui is on; this one is always done. It
 # needs git, gh signed in, and ssh to each. Every other commit stays: if a later one
@@ -60,8 +61,11 @@ on() { # on <host or ''> <command>
 }
 machines=('' ${hosts[@]+"${hosts[@]}"})
 for h in "${machines[@]}"; do on "$h" true || die "$h can't be reached: nothing has been changed. Leave it out, or wake it"; done
+gone=()
+[ -e src/app/agent-tools.ts ] || gone+=(agent-tools)
+[ -e src/app/pages.ts ] || gone+=(pages)
 for h in "${machines[@]}"; do
-	say "${h:-this machine}: $(on "$h" '~/.local/bin/t3tui agent-tools off' | cut -d: -f1-2)"
+	for what in ${gone[@]+"${gone[@]}"}; do say "${h:-this machine}: $(on "$h" "~/.local/bin/t3tui $what off" | cut -d: -f1-2)"; done
 done
 
 git push -q origin HEAD:master
@@ -77,7 +81,7 @@ while :; do
 	say "  $status, $((SECONDS / 60)) min so far"
 	sleep 30
 done
-[ "$result" = success ] || die "the build ended as $result: see gh run view $run --log-failed. The tools are off, and the build you have stays until this one is published"
+[ "$result" = success ] || die "the build ended as $result: see gh run view $run --log-failed. ${gone[*]:+What it lacks is off (${gone[*]}). }The build you have stays until this one is published"
 
 for h in "${machines[@]}"; do
 	on "$h" 'curl -fsSL https://raw.githubusercontent.com/EspoTek/t3tui/master/scripts/install.sh | bash' >/dev/null 2>&1 || die "${h:-this machine}: the install failed; run it there to see why"

@@ -58,7 +58,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	runId: null,
 	status: 'attention',
 	reason: 'finished',
-	needs: 0, clear: false, answered: false,
+	needs: 0, stands: null,
 	shelved: false,
 	updatedAt,
 	lastWroteAt: updatedAt,
@@ -68,7 +68,7 @@ const thread = (id: string, updatedAt: number): Thread => ({
 	cwd: '/w',
 	pr: null,
 });
-const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `u-${text}`, text, at: 1000}], requests: [], problem: null, queued: [], context: null, desk: EMPTY});
+const detail = (text: string): ThreadDetail => ({messages: [{kind: 'user', id: `u-${text}`, text, at: 1000}], requests: [], problem: null, queued: [], context: null, desk: EMPTY, noPage: null});
 
 let listener = () => {};
 let snap: Snapshot = {

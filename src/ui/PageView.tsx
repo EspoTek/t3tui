@@ -1,0 +1,167 @@
+import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {Box, Text, measureElement, type DOMElement} from 'ink';
+import type {Desk} from '../desk/desk.ts';
+import {copy} from './copy.ts';
+import {barRow, deskLink, pageRows, workRows, type PageLook} from './pageRows.ts';
+import {useEverySecond} from './keys.tsx';
+import type {Row} from './rows.ts';
+import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
+import {SPINNER} from './spinners.ts';
+import {c} from './theme.ts';
+import {RowView, verbFor} from './Transcript.tsx';
+import {MOD} from './ui.tsx';
+
+// A thread as you see it: its page (src/pages), with what its agent is at over it while
+// it works. The panes here take rows from pageRows.ts and do what every pane of t3tui
+// does: text in them can be selected and copied, links open, and the wheel scrolls the
+// one it is over.
+
+export type PaneMouse = {pane: {current: PaneHandle | null}; selected: Range | null; onChanged: () => void};
+
+// Rows in a box, scrolled when there are more than fit, with a thin bar that
+// says so. It keeps its own place: at the top for each `about`, and at `jump`
+// when you go to that. From then on it stays with it while rows come and go
+// around it, unless you have scrolled it out of view.
+export const RowsPane = ({rows, width, height, mouse, about, jump = null}: {rows: Row[]; width: number; height: number; mouse: PaneMouse; about: string; jump?: {id: string; from: number; to: number} | null}) => {
+	const box = useRef<DOMElement>(null);
+	const [scroll, setScroll] = useState(0);
+	const max = Math.max(0, rows.length - height);
+	const top = Math.min(scroll, max);
+	const limit = useRef(max);
+	limit.current = max;
+	useLayoutEffect(() => setScroll(0), [about]);
+	const last = useRef<{id: string; inView: boolean} | null>(null);
+	useLayoutEffect(() => {
+		const stays = last.current?.id === jump?.id && !last.current?.inView;
+		if (jump && !stays) setScroll(at => (jump.from >= Math.min(at, max) && jump.to < Math.min(at, max) + height ? at : Math.max(0, Math.min(max, jump.from - Math.min(2, Math.floor(height / 4))))));
+	}, [jump?.id, jump?.from, jump?.to, height]);
+	useLayoutEffect(() => {
+		last.current = jump && {id: jump.id, inView: jump.to >= top && jump.from < top + height};
+	});
+	usePane(mouse.pane, {
+		rect: () => screenRect(box.current!),
+		top: () => top,
+		line: r => rowLine(rows[r]),
+		scroll: by => setScroll(at => Math.max(0, Math.min(limit.current, Math.min(at, limit.current) + by))),
+		link: cell => linkIn(rows[cell.row], cell.col),
+		code: cell => codeIn(rows[cell.row]),
+	});
+	const said = useMemo(() => rows.map(row => row.map(s => s.text).join('')).join('\n'), [rows]);
+	const changed = useRef(mouse.onChanged);
+	changed.current = mouse.onChanged;
+	useEffect(() => changed.current(), [said]);
+	const thumb = max ? Math.max(1, Math.round((height * height) / rows.length)) : 0;
+	const thumbAt = max ? Math.round(((height - thumb) * top) / max) : 0;
+	return (
+		<Box ref={box} width={width} height={height} flexDirection="row" flexShrink={0} overflow="hidden">
+			<Box width={width - 1} height={height} flexDirection="column" flexShrink={0}>
+				{rows.slice(top, top + height).map((row, i) => {
+					const columns = columnsOf(mouse.selected, top + i);
+					return <RowView key={top + i} row={columns ? highlighted(row, columns, width - 1) : row} />;
+				})}
+			</Box>
+			{max ? (
+				<Box width={1} height={height} flexDirection="column" flexShrink={0}>
+					{Array.from({length: height}, (_, i) => (
+						<Text key={i} color={c.subtle}>
+							{i >= thumbAt && i < thumbAt + thumb ? '▐' : ' '}
+						</Text>
+					))}
+				</Box>
+			) : null}
+		</Box>
+	);
+};
+
+// How tall a box has come out, measured after every draw as the conversation
+// measures itself (Transcript.tsx).
+const useHeight = () => {
+	const box = useRef<DOMElement>(null);
+	const [height, setHeight] = useState<number | null>(null);
+	useLayoutEffect(() => {
+		if (!box.current) return;
+		const h = measureElement(box.current).height;
+		if (h !== height) setHeight(h);
+	});
+	return [box, height] as const;
+};
+
+// What the agent is at. It keeps its own clock.
+const Working = ({desk, seed, startedAt, width, short, mouse}: {desk: Desk; seed: string; startedAt: number; width: number; short: boolean; mouse: PaneMouse}) => {
+	useEverySecond();
+	const rows = workRows(desk, copy.working(verbFor(seed)[0]), startedAt, Date.now(), SPINNER.star, width - 1, short);
+	return (
+		<Box flexDirection="column" flexShrink={0}>
+			<RowsPane rows={rows} width={width} height={rows.length} mouse={mouse} about="" />
+			<Text color={c.subtle}>{'─'.repeat(width - 1)}</Text>
+		</Box>
+	);
+};
+
+// The page of a thread. `onLayout` hears what is on it to go to, top to bottom, for the
+// keys that step through it.
+const SHORT = 22;
+export const PageView = ({
+	desk,
+	threadId,
+	width,
+	working,
+	mouse,
+	stepsMouse,
+	onLayout,
+	...look
+}: Omit<PageLook, 'now'> & {
+	threadId: string;
+	width: number;
+	// The run in progress, or null.
+	working: {seed: string; startedAt: number} | null;
+	mouse: PaneMouse;
+	stepsMouse: PaneMouse;
+	onLayout: (order: string[]) => void;
+}) => {
+	const [box, height] = useHeight();
+	const w = width - 3;
+	const day = new Date().toDateString();
+	const {standing, problem, on, asked, opened, passedOpen, settleKey} = look;
+	const {rows, at, order} = useMemo(() => pageRows({desk, standing, problem, on, asked, opened, passedOpen, settleKey, now: Date.now()}, w), [desk, standing, problem, on, asked, opened, passedOpen, settleKey, w, day]);
+	const report = useRef(onLayout);
+	report.current = onLayout;
+	// Braces: an effect may only return a cleanup function, never the callback's result.
+	useEffect(() => {
+		report.current(order);
+	}, [order.join('\n')]);
+	const place = on === null ? undefined : at.get(on);
+	return (
+		<Box ref={box} width={width} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1} overflow="hidden">
+			{height === null ? null : (
+				<>
+					{working && desk.going ? <Working desk={desk} seed={working.seed} startedAt={working.startedAt} width={width - 1} short={height < SHORT} mouse={stepsMouse} /> : null}
+					<Rest rows={rows} width={width - 1} mouse={mouse} about={`${threadId} ${desk.page?.at} ${desk.reply?.run}`} jump={place ? {...place, id: on!} : null} />
+				</>
+			)}
+		</Box>
+	);
+};
+// A pane as tall as what is left.
+const Rest = (p: Omit<Parameters<typeof RowsPane>[0], 'height'>) => {
+	const [box, height] = useHeight();
+	return (
+		<Box ref={box} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
+			{height ? <RowsPane {...p} height={height} /> : null}
+		</Box>
+	);
+};
+
+// The line over the conversation: what is there, with what a click shows instead. `page`:
+// there is one to go back to, and otherwise `about` says why there isn't.
+export const ConversationBar = ({width, about, page, expanded, mouse}: {width: number; about: string; page: boolean; expanded: boolean; mouse: PaneMouse}) => (
+	<Box paddingLeft={1} flexShrink={0}>
+		<RowsPane
+			rows={[barRow(width - 2, copy.page.conversation, about, [{text: expanded ? copy.page.foldOutput : copy.page.expandOutput, key: 'ctrl+o', link: deskLink('output')}, ...(page ? [{text: copy.page.show, key: `${MOD}+j`, link: deskLink('page')}] : [])])]}
+			width={width - 1}
+			height={1}
+			mouse={mouse}
+			about=""
+		/>
+	</Box>
+);

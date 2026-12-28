@@ -1,9 +1,10 @@
 // Answers to what a thread's agent needs from you, against a made-up T3 that takes
-// messages as the real one does: into the turn that is running, behind it, or as
-// a new turn. Something is off your desk for exactly as long as an answer to it, or
-// anything else you wrote after it, stands, in every window of t3tui, and back when
-// that is taken back. What you dismiss is off this machine's, and its agent is told
-// with your next message.
+// messages as the real one does, into the turn that is running, behind it, or as
+// a new turn, and that hands over the pages of its threads as the real one does.
+// Something no longer waits on you for exactly as long as an answer to it, or anything
+// else you wrote after it, stands, in every window of t3tui, and waits again when that
+// is taken back. What you dismiss is off this machine's, and its agent is told with
+// your next message.
 //   npx tsx tests/desk-answers-test.mts
 import {createServer} from 'node:http';
 import {mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
@@ -12,10 +13,10 @@ import {join} from 'node:path';
 import {WebSocketServer, type WebSocket} from 'ws';
 import {fakeT3Process} from './fake-t3.mts';
 import {until} from './until.mts';
-import {EARLIER} from '../src/desk/tools/earlier.ts';
-
-// The calls here are as builds 115 to 121 made them, which are in T3's record for good.
-const needsYou = EARLIER[0]!;
+import {ask} from '../src/desk/tools/ask.ts';
+import type {Page} from '../src/pages/page.ts';
+import {fileOf, FOLDER, INDEX, listedFor, type Index} from '../src/pages/store.ts';
+import {page, READY} from './pages.mts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-answers-'));
 for (const [name, file] of [['HOME', ''], ['T3CODE_HOME', 't3'], ['T3TUI_TOKENS', 'tokens.json'], ['T3TUI_SETTINGS', 'settings.json'], ['T3TUI_DESK', 'desk.json']] as const) process.env[name] = join(dir, file);
@@ -38,23 +39,32 @@ const thread = (id: string, working: boolean) => ({
 	shell: {id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm'}, runtimeMode: 'full-access', interactionMode: 'default', branch: null, worktreePath: null, status: working ? 'running' : 'completed', activeRunId: working ? 'r1' : null, latestRunId: 'r1', activityRunStatus: working ? 'running' : null, blockedOnThreadWait: false, pendingBackgroundTasks: [], pendingRuntimeRequest: null, hasActionableProposedPlan: false, lastError: null, settledOverride: null, settledAt: null, archivedAt: null, updatedAt: iso(START), latestUserAuthoredMessageAt: iso(START)} as Rec,
 	runs: [run('r1', 1, working ? 'running' : 'completed', 'm1')],
 	messages: [{id: 'm1', createdAt: iso(START), createdBy: 'user', text: 'go'}] as Rec[],
-	items: [item('u1', 'user_message', 'r1', {messageId: 'm1', text: 'go'}), item(`ask-${id}`, 'dynamic_tool', 'r1', {toolName: `mcp__t3tui__${needsYou.name}`, input: {items: [{id: 'which', kind: 'question', text: 'Which one?', options: [{label: 'A'}, {label: 'B'}]}]}})],
+	items: [item('u1', 'user_message', 'r1', {messageId: 'm1', text: 'go'}), item(`ask-${id}`, 'dynamic_tool', 'r1', {toolName: `mcp__t3tui__${ask.name}`, input: {id: 'which', kind: 'question', text: 'Which one?', why: 'It holds up the test.', options: [{label: 'A'}, {label: 'B'}]}})],
 	checkpoints: [{id: 'cp', scopeId: 'cs', runId: 'r1', appRunOrdinal: 1, ordinalWithinScope: 1, status: 'ready'}],
 	sequence: 1,
 });
 type Thread = ReturnType<typeof thread>;
-// One with several things that need you, and a reply after them.
+// One whose page has several things that need you.
 const several = thread('several', false);
-several.items = [
-	several.items[0]!,
-	item('list', 'dynamic_tool', 'r1', {
-		toolName: `t3tui.${needsYou.name}`,
-		input: {items: [{id: 'deploy', kind: 'question', text: 'Shall I deploy it?'}, {id: 'old', kind: 'question', text: 'Keep the old one?'}, {id: 'run', kind: 'action', text: 'Run the installer', command: 'sudo ./i.sh', runs_on: 'this machine'}, {id: 'plug', kind: 'action', text: 'Plug the board in'}]},
-	}),
-	item('said', 'assistant_message', 'r1', {text: 'It works.'}),
-];
-const silent = thread('silent', false);
-silent.items = [silent.items[0]!, item('said-2', 'assistant_message', 'r1', {text: 'It works. Shall I deploy it?'})];
+several.items = [several.items[0]!, item('said', 'assistant_message', 'r1', {text: 'It works.'})];
+const quiet = thread('quiet', false);
+quiet.items = [quiet.items[0]!, item('said-2', 'assistant_message', 'r1', {text: 'It works.'})];
+
+// Where each thread's page is kept, as its writer would.
+const HOME = '/home/someone';
+const files = new Map<string, string>();
+const index: Index = {version: 1, at: Date.now(), pid: 1, threads: {}};
+const keep = () => files.set(INDEX, JSON.stringify({...index, at: Date.now()}));
+const written = (id: string, run: string, p: Page) => {
+	const stored = {thread: id, run, at: Date.now(), seconds: 9, page: p};
+	files.set(fileOf(id), JSON.stringify(stored));
+	index.threads[id] = listedFor(stored);
+	keep();
+};
+const decide = (id: string, text: string) => ({kind: 'decide' as const, id, text, why: 'So that it goes on.', answers: []});
+const deed = (id: string, text: string) => ({kind: 'do' as const, id, text, why: null, how: []});
+written('several', 'r1', page({yours: [decide('deploy', 'Shall I deploy it?'), decide('old', 'Keep the old one?'), deed('plug', 'Plug the board in')]}));
+written('quiet', 'r1', READY);
 // T3 waiting on you for an approval, in a thread that needs nothing else yet.
 const approving = thread('approving', true);
 approving.items = [approving.items[0]!, item('may-i', 'approval_request', 'r1', {status: 'waiting', ordinal: 2, requestId: 'req', requestKind: 'command', prompt: 'ls'})];
@@ -64,7 +74,7 @@ approving.items = [approving.items[0]!, item('may-i', 'approval_request', 'r1', 
 const secret = thread('secret', true);
 secret.items = [secret.items[0]!, item('card', 'secret_request', 'r1', {status: 'waiting', ordinal: 2, label: 'Laptop login password', reason: 'For one sudo command on the laptop.', delivery: 'file', secretStatus: 'pending'})];
 secret.shell['pendingRuntimeRequest'] = {id: 'card', kind: 'user_input', userOnly: true};
-const threads = new Map([thread('idle', false), thread('steers', true), thread('queues', true), several, silent, approving, secret].map(t => [t.shell['id'] as string, t]));
+const threads = new Map([thread('idle', false), thread('steers', true), thread('queues', true), several, quiet, approving, secret].map(t => [t.shell['id'] as string, t]));
 type To = {ws: WebSocket; id: string};
 const following = new Map<string, To[]>();
 const shells: To[] = [];
@@ -144,6 +154,15 @@ new WebSocketServer({server}).on('connection', ws =>
 				return answer({sequence: 1});
 			case 'server.getConfig':
 				return answer({providers: [], settings: {projectSettingsOverrides: {}}, scratchWorkspaceRoot: '/scratch'});
+			case 'filesystem.browse':
+				return answer({parentPath: m.payload['partialPath'] === '~/' ? HOME : null, entries: []});
+			case 'filesystem.getMetadata':
+				return answer({entries: (m.payload['paths'] as string[]).map(p => (p.startsWith(`${HOME}/${FOLDER}/`) && files.has(p.slice(HOME.length + FOLDER.length + 2)) ? {kind: 'file'} : null))});
+			case 'projects.readFile': {
+				const contents = m.payload['cwd'] === `${HOME}/${FOLDER}` ? files.get(m.payload['relativePath'] as string) : undefined;
+				if (contents === undefined) return ws.send(JSON.stringify({_tag: 'Exit', requestId: m.id, exit: {_tag: 'Failure', cause: [{_tag: 'Fail', error: {message: 'Failed to read workspace file'}}]}}));
+				return answer({relativePath: m.payload['relativePath'], contents, byteLength: contents.length, truncated: false});
+			}
 			case 'peerLinks.list':
 				return answer({links: []});
 			default:
@@ -165,13 +184,13 @@ const state = (b: typeof here, id: string) => {
 	const s = b.snapshot();
 	const d = s.details[id];
 	const t = s.threads.find(x => x.id === id);
-	return d && t ? {needs: t.needs, reason: t.reason, listed: d.desk.needs.length, prompts: d.requests.length, given: d.desk.turns.flatMap(t => t.asked.map(a => a.answer)).join()} : null;
+	return d && t ? {needs: t.needs, reason: t.reason, listed: d.desk.needs.length, prompts: d.requests.length} : null;
 };
-const both = async (name: string, id: string, open: boolean, given: string) => {
+const both = async (name: string, id: string, open: boolean) => {
 	const want = open ? 1 : 0;
 	const right = (b: typeof here) => {
 		const s = state(b, id);
-		return s !== null && s.needs === want && s.listed === want && s.prompts === want && s.given === given;
+		return s !== null && s.needs === want && s.listed === want && s.prompts === want;
 	};
 	await until(() => right(here) && right(other));
 	check(name, right(here) && right(other), Object.fromEntries(Object.entries(windows).map(([k, b]) => [k, state(b, id)])));
@@ -184,52 +203,54 @@ const answer = (id: string) => {
 // The second window has another thread on screen throughout.
 await until(() => other.snapshot().threads.length === threads.size);
 other.openThread('steers');
-await both('a question its agent asked and stopped at waits, in both windows', 'idle', true, '');
+await both('a question its agent asked and stopped at waits, in both windows', 'idle', true);
 here.openThread('idle');
 await answer('idle');
-await both('answered, it is off the desk, and in the message that asked', 'idle', false, 'B');
+await both('answered, it no longer waits', 'idle', false);
 const mine = threads.get('idle')!.items.at(-1)!['id'] as string;
 await here.rewind('idle', mine);
-await both('rewound to before the answer, it waits again', 'idle', true, '');
+await both('rewound to before the answer, it waits again', 'idle', true);
 
 here.openThread('queues');
-await both('one asked by an agent at work waits too', 'queues', true, '');
+await both('one asked by an agent at work waits too', 'queues', true);
 check('and its thread is at work all the same', here.snapshot().threads.find(t => t.id === 'queues')?.status === 'working');
 await answer('queues');
-await both('with your answer still in the queue, no window asks again', 'queues', false, '');
+await both('with your answer still in the queue, no window asks again', 'queues', false);
 const third = createT3Backend();
 await until(() => state(third, 'queues') !== null);
-check('nor does a t3tui started since', state(third, 'queues')?.needs === 0 && state(third, 'queues')?.given === '', state(third, 'queues'));
+check('nor does a t3tui started since', state(third, 'queues')?.needs === 0, state(third, 'queues'));
 await here.cancelQueued('queues');
-await both('taken back out of the queue, it is asked again', 'queues', true, '');
+await both('taken back out of the queue, it is asked again', 'queues', true);
 
 other.openThread('idle');
 here.openThread('steers');
 await answer('steers');
-await both('an answer on its way into the turn counts', 'steers', false, 'B');
+await both('an answer on its way into the turn counts', 'steers', false);
 await here.interrupt('steers');
-await both('stopped before the agent read it, it doesn’t', 'steers', true, '');
+await both('stopped before the agent read it, it doesn’t', 'steers', true);
 
-// ---- several at once -----------------------------------------------------------------------
+// ---- what a page has for you -----------------------------------------------------------------
 const seen = (b: typeof here, id: string) => {
 	const s = b.snapshot();
 	const d = s.details[id];
 	const t = s.threads.find(x => x.id === id);
-	return d && t && {needs: t.needs, reason: t.reason, clear: t.clear, are: d.desk.needsAre, listed: d.desk.needs.map(n => n.id).join(), prompts: d.requests.map(r => (r.kind === 'question' ? r.items.length : 0)).join()};
+	return d && t && {needs: t.needs, reason: t.reason, stands: t.stands?.look ?? null, listed: d.desk.needs.map(n => n.id).join(), prompts: d.requests.map(r => (r.kind === 'question' ? r.items.length : 0)).join()};
 };
-await until(() => seen(here, 'several')?.needs === 4 && seen(here, 'silent') !== undefined);
+await until(() => seen(here, 'several')?.needs === 3 && seen(here, 'quiet')?.stands === 'ready' && seen(other, 'several')?.needs === 3);
 const all = seen(here, 'several')!;
-check('all of it counts on its thread', all.needs === 4 && !all.clear, all);
-check('what to answer and to run is one prompt, and an errand one of its own', all.prompts === '3,1', all);
-const quiet = seen(here, 'silent')!;
-check('an agent that only wrote it in its reply hasn’t said, and isn’t taken to need nothing', quiet.are === 'unsaid' && quiet.needs === 0 && !quiet.clear, quiet);
+check('all of it counts on its thread, in every window', all.needs === 3 && all.stands === 'yours' && seen(other, 'several')?.needs === 3, [all, seen(other, 'several')]);
+check('what to answer is one prompt, and an errand one of its own', all.prompts === '2,1', all);
+check('and a page with nothing for you says the thread can be settled', seen(here, 'quiet')?.stands === 'ready' && seen(here, 'quiet')?.needs === 0, seen(here, 'quiet'));
+check('which is what settling it goes by, with no model asked', JSON.stringify(await here.checkFinished('quiet', new AbortController().signal)) === '{"finished":true,"why":""}');
+const why = (await here.checkFinished('several', new AbortController().signal)).why;
+check('or what is still open, in one that can’t be', why === 'The new version waits for your yes. Shall I deploy it? Keep the old one? Plug the board in.', why);
 
 const [prompt, errand] = here.snapshot().details['several']!.requests.filter(r => r.kind === 'question');
-await here.answerQuestion(prompt!, {[prompt!.items[0]!.id]: 'Yes', [prompt!.items[2]!.id]: 'Done'});
+await here.answerQuestion(prompt!, {[prompt!.items[0]!.id]: 'Yes'});
 const sent = threads.get('several')!.messages.at(-1)!;
-check('your answers go in one message, each under what it is to', sent['text'] === '> Shall I deploy it?\n\nYes\n\n> Run the installer\n\nDone', sent['text']);
+check('your answer goes under what it is to', sent['text'] === '> Shall I deploy it?\n\nYes', sent['text']);
 await until(() => seen(other, 'several')?.listed === 'old,plug');
-check('and only those are off your desk, in both windows', seen(here, 'several')?.listed === 'old,plug' && seen(other, 'several')?.listed === 'old,plug', [seen(here, 'several'), seen(other, 'several')]);
+check('and only that no longer waits, in both windows', seen(here, 'several')?.listed === 'old,plug' && seen(other, 'several')?.listed === 'old,plug', [seen(here, 'several'), seen(other, 'several')]);
 await here.answerQuestion(errand!, {[errand!.items[0]!.id]: 'Done'});
 await until(() => seen(other, 'several')?.listed === 'old');
 check('an errand is answered the same way', seen(here, 'several')?.listed === 'old', seen(here, 'several'));
@@ -238,7 +259,7 @@ here.openThread('approving');
 const kinds = () => here.snapshot().details['approving']?.requests.map(r => (r.kind === 'question' ? r.items[0]!.question : r.kind)).join();
 await until(() => kinds() === 'approval');
 await here.answerApproval(here.snapshot().details['approving']!.requests[0]! as Parameters<typeof here.answerApproval>[0], 'accept', null);
-event(threads.get('approving')!, 'turn-item', item('list-2', 'dynamic_tool', 'r1', {toolName: `t3tui.${needsYou.name}`, input: {items: [{id: 'next', kind: 'question', text: 'What next?'}]}}));
+event(threads.get('approving')!, 'turn-item', item('list-2', 'dynamic_tool', 'r1', {toolName: `t3tui.${ask.name}`, input: {id: 'next', kind: 'question', text: 'What next?', why: 'To go on.'}}));
 await until(() => kinds() === 'What next?');
 check('what the agent needs takes the place of an approval you have just given', kinds() === 'What next?', kinds());
 
@@ -254,16 +275,26 @@ check('what was asked before no longer waits, from the moment you send it', list
 await sending;
 await until(() => listed(other, 'several') === '|old');
 check('nor in the other window, once T3 has it', listed(here, 'several') === '|old' && listed(other, 'several') === '|old', [listed(here, 'several'), listed(other, 'several')]);
-const asks = (id: string, items: Rec[]) => event(several, 'turn-item', item(id, 'dynamic_tool', several.runs.at(-1)!['id'], {toolName: `t3tui.${needsYou.name}`, input: {answer: null, items}, startedAt: iso(Date.now())}));
-asks('list-3', [{id: 'old', kind: 'question', text: 'Keep the old one?'}, {id: 'plug', kind: 'action', text: 'Plug the board in'}]);
+// The turns end, and the page of the last one asks again for what is still open.
+const endTurn = (t: Thread, p: Page) => {
+	const run = t.runs.at(-1)!;
+	event(t, 'turn-item', item(`said-${run['id']}`, 'assistant_message', run['id'], {text: 'Now it is so.', startedAt: iso(Date.now())}));
+	for (const r of t.runs.filter(r => r['status'] === 'running')) event(t, 'run', {...r, status: 'completed', completedAt: iso(Date.now())});
+	shell(t, {status: 'completed', activeRunId: null, activityRunStatus: null, updatedAt: iso(Date.now())});
+	return () => written(t.shell['id'], run['id'], p);
+};
+const writePage = endTurn(several, page({yours: [decide('old', 'Keep the old one?'), deed('plug', 'Plug the board in')]}));
+await until(() => here.snapshot().details['several']!.desk.reply !== null);
+check('a turn that has just ended says what it came to, and is told apart in the list', here.snapshot().details['several']!.desk.reply?.text === 'Now it is so.' && here.snapshot().threads.find(t => t.id === 'several')!.stands?.look === 'writing', here.snapshot().threads.find(t => t.id === 'several'));
+writePage();
 await until(() => listed(here, 'several') === 'old,plug|' && listed(other, 'several') === 'old,plug|');
-check('listed again by its agent, it waits again', listed(here, 'several') === 'old,plug|' && listed(other, 'several') === 'old,plug|', [listed(here, 'several'), listed(other, 'several')]);
+check('its page reaches every window, and what it asks again waits again', listed(here, 'several') === 'old,plug|' && listed(other, 'several') === 'old,plug|' && here.snapshot().details['several']!.desk.current, [listed(here, 'several'), listed(other, 'several')]);
 
 here.dismissNeeds('several', here.snapshot().details['several']!.desk.needs.filter(n => n.id === 'plug'));
-check('one you dismiss is off the list at once, and sends nothing', listed(here, 'several') === 'old|' && here.snapshot().threads.find(t => t.id === 'several')!.needs === 1 && several.messages.at(-1)!['text'] === 'Keep it. And make it blue.', listed(here, 'several'));
-asks('list-4', [{id: 'old', kind: 'question', text: 'Keep the old one?'}, {id: 'plug', kind: 'action', text: 'Plug in the board'}]);
-await until(() => several.items.at(-1)!['id'] === 'list-4' && listed(here, 'several') === 'old|');
-check('and stays off when its agent, which hasn’t heard, lists it again', listed(here, 'several') === 'old|', listed(here, 'several'));
+check('one you dismiss is gone at once, and sends nothing', listed(here, 'several') === 'old|' && here.snapshot().threads.find(t => t.id === 'several')!.needs === 1 && several.messages.at(-1)!['text'] === 'Keep it. And make it blue.', listed(here, 'several'));
+written('several', several.runs.at(-1)!['id'], page({yours: [decide('old', 'Keep the old one?'), deed('plug', 'Plug in the board')], answer: 'Another page.'}));
+await until(() => here.snapshot().details['several']!.desk.page?.page.answer === 'Another page.');
+check('and stays away when the next page, whose writer hasn’t heard, has it again', listed(here, 'several') === 'old|', listed(here, 'several'));
 await here.send('several', 'Go on.', []);
 const payload = (m: Rec) => m['context'].records[0].payload as Rec;
 check('its agent is told with your next message', JSON.stringify(payload(several.messages.at(-1)!)['dismissed']) === '[{"id":"plug","text":"Plug the board in"}]', payload(several.messages.at(-1)!));
@@ -271,13 +302,27 @@ await until(() => listed(here, 'several') === '|old');
 await here.send('several', 'And on.', []);
 check('once', payload(several.messages.at(-1)!)['dismissed'] === undefined, payload(several.messages.at(-1)!));
 
-here.openThread('silent');
-const starting = here.send('silent', 'Which is faster?', []);
-const begun = here.snapshot().details['silent']!.desk;
-check('one that starts a turn is the start of the news at once', begun.turns.length === 2 && begun.turns[begun.since]?.yours?.text === 'Which is faster?' && begun.turns[0]!.line === 'It works. Shall I deploy it?', begun.turns);
+here.openThread('quiet');
+const starting = here.send('quiet', 'Which is faster?', []);
+const begun = here.snapshot().details['quiet']!.desk;
+check('one that starts a turn has its agent at work at once, over the page from before', begun.going?.byYou === true && !begun.current && begun.page !== null && begun.yours?.text === 'Which is faster?', begun);
 await starting;
-await until(() => here.snapshot().details['silent']!.desk.turns[1]?.id === 'r2');
-check('and stays so when T3 has it', here.snapshot().details['silent']!.desk.turns.map(t => t.yours?.text).join() === 'go,Which is faster?', here.snapshot().details['silent']!.desk.turns);
+await until(() => here.snapshot().details['quiet']!.desk.going?.run === 'r2');
+check('and stays so when T3 has it', here.snapshot().details['quiet']!.desk.yours?.text === 'Which is faster?', here.snapshot().details['quiet']!.desk);
+index.threads['quiet'] = {...index.threads['quiet']!, problem: {run: 'r2', text: 'out of quota'}};
+endTurn(quiet, READY);
+keep();
+await until(() => here.snapshot().details['quiet']!.noPage !== null);
+check('when a page can’t be written its thread says why', here.snapshot().details['quiet']!.noPage === 'No page for the last turn: out of quota' && here.snapshot().threads.find(t => t.id === 'quiet')!.stands === null, [here.snapshot().details['quiet']!.noPage, here.snapshot().threads.find(t => t.id === 'quiet')!.stands]);
+
+// One whose turn is over while a command it left running goes on, as T3 counts it.
+written('idle', threads.get('idle')!.runs.at(-1)!['id'], page({yours: [], settle: {ready: false, until: '13:00', why: 'The long test runs.'}}));
+endTurn(threads.get('idle')!, READY);
+index.threads['idle'] = {...index.threads['idle']!, page: {...index.threads['idle']!.page!}};
+shell(threads.get('idle')!, {pendingBackgroundTasks: [{taskId: 't', kind: 'command'}]});
+const idle = () => here.snapshot().threads.find(t => t.id === 'idle')!;
+await until(() => idle().status === 'working' && idle().stands?.look === 'later');
+check('a thread that waits for something it left running says until when', idle().status === 'working' && JSON.stringify(idle().stands) === '{"look":"later","until":"13:00"}', idle());
 
 // ---- a secret T3 asks for ----------------------------------------------------------------------
 const secretNow = (b: typeof here) => {
@@ -288,8 +333,8 @@ here.openThread('secret');
 other.openThread('secret');
 await until(() => secretNow(here)?.prompt === 'secret' && secretNow(other)?.secrets !== '');
 const card = secretNow(here)!;
-check('T3’s card for a password is under what needs you, by its label, and its masked prompt is up', card.secrets === 'Laptop login password' && card.prompt === 'secret' && card.listed === '', card);
-check('and it counts on its thread, as something to answer', card.needs === 1 && !card.clear && card.reason === 'question', card);
+check('T3’s card for a password is among what needs you, by its label, and its masked prompt is up', card.secrets === 'Laptop login password' && card.prompt === 'secret' && card.listed === '', card);
+check('and it counts on its thread, as something to answer', card.needs === 1 && card.reason === 'question', card);
 await here.answerSecret(here.snapshot().details['secret']!.requests[0] as Parameters<typeof here.answerSecret>[0], {'': 'not-a-real-one'});
 check('typed, it is gone at once, before T3 says so', secretNow(here)?.secrets === '' && secretNow(here)?.needs === 0 && secretNow(here)?.prompt === '', secretNow(here));
 event(secret, 'turn-item', {...secret.items[1]!, status: 'completed', secretStatus: 'saved'});

@@ -1,4 +1,4 @@
-import type {Answer, Desk, Need, NoteKind} from '../desk/desk.ts';
+import type {Answer, Desk, Need} from '../desk/desk.ts';
 
 // What the UI draws. A data source (the T3 client, or the fake one the mockups
 // use) turns its own data into these shapes; components never see T3's types.
@@ -42,7 +42,7 @@ export type Msg =
 	| {kind: 'assistant'; id: string; text: string}
 	// What the agent told you with one of t3tui's own tools (src/desk), as it
 	// did: a message, a question, its lists or a result.
-	| {kind: 'said'; id: string; what: Extract<NoteKind, 'found' | 'did' | 'decided' | 'problem'> | 'result' | 'question' | 'action' | 'lists'; text: string; detail: string | null}
+	| {kind: 'said'; id: string; what: 'news' | 'question' | 'action'; text: string; detail: string | null}
 	// `full` names the item whose whole output T3 left out of the
 	// conversation, which the expanded view (ctrl+o) reads (see ToolOutput).
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]; full: OutputRef | null}
@@ -167,6 +167,10 @@ export type Status = 'attention' | 'working' | 'settled';
 // `guest`: a guest suggested a message.
 export type AttentionReason = 'approval' | 'question' | 'plan' | 'guest' | 'finished' | 'error' | 'new';
 
+// How a thread that has stopped stands, which its page opens with: whether you can put it
+// away now, how much of it is yours to do, or when it will be done by itself. `writing`:
+// the turn has just ended, and its page comes in a moment.
+export type Standing = {look: 'ready'} | {look: 'yours'; count: number} | {look: 'later'; until: string | null} | {look: 'writing'};
 export type Thread = {
 	id: string;
 	machineId: string;
@@ -195,12 +199,11 @@ export type Thread = {
 	reason: AttentionReason | null;
 	// How many things wait on you in it: what its agent says does, to answer or to do
 	// (src/desk), and secrets T3 asks for. A thread at work with any is in Needs
-	// attention all the same (sectionOf), and its status stays 'working'. And whether
-	// its agent has said that nothing does.
+	// attention all the same (sectionOf), and its status stays 'working'.
 	needs: number;
-	clear: boolean;
-	// Whether what you last asked in it has been answered.
-	answered: boolean;
+	// What its page says of it (src/pages), or null when it has none, while its agent is
+	// at work, and once it is settled.
+	stands: Standing | null;
 	shelved: boolean;
 	updatedAt: number;
 	// When you last wrote in the thread, or null if you never have. T3 also
@@ -234,9 +237,10 @@ export type ThreadDetail = {
 	problem: string | null;
 	queued: QueuedMessage[];
 	context: {used: number; max: number | null} | null;
-	// What the thread has for you (see src/desk): its news, questions, lists
-	// and results.
+	// What the thread has for you (see src/desk): its page, and what has happened since.
 	desk: Desk;
+	// Why it has no page for its last turn, when writing it failed, or none at all.
+	noPage: string | null;
 };
 
 // A side chat /btw asked, as T3 Code's own /btw (or /side) makes one: a fork

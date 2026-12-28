@@ -17,11 +17,3 @@ export const unclearMoney = (text: string): string | null => {
 	}
 	return null;
 };
-// One way to write each, whichever way the agent did.
-export const oneMoney = (text: string): string =>
-	text
-		.replace(/\b(?:A|AUD)\s?\$\s?(?=\d)/g, 'AU$')
-		.replace(/\bUSD?\s?\$\s?(?=\d)/g, 'US$')
-		.replace(/\bNZD\s?\$\s?(?=\d)/g, 'NZ$')
-		.replace(/\b(?:CNY|RMB)\s?¥?\s?(?=\d)/g, 'CN¥')
-		.replace(/\bJPY\s?¥?\s?(?=\d)/g, 'JP¥');

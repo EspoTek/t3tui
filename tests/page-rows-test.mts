@@ -66,6 +66,8 @@ const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n
 	const alone = text(pageRows(look({desk: desk({current: false, reply: {run: 'r2', text: 'Still waiting.', at: NOW, byYou: false}})}), 120).rows);
 	check('one it began by itself leaves the page as it is', alone.includes('The scan is fast now') && !alone.includes('Still waiting.'), alone);
 	const failed = text(pageRows(look({problem: 'No page for the last turn: out of quota', desk: desk({news: [{id: 'e', kind: 'failed', at: NOW, text: 'It broke', place: 'e'}, {id: 'p', kind: 'made', at: NOW, text: 'The chart', place: 'p', link: 'https://x'}]})}), 120).rows);
+	const wordy = pageRows(look({desk: desk({news: [{id: 'e', kind: 'failed', at: NOW, text: `It broke. ${'See the details. '.repeat(60)}`, place: 'e'}]})}), 80).rows;
+	check('a failure that goes on and on is cut short', text(wordy).includes('It broke.') && text(wordy).split('\n').findIndex(l => l.includes('The scan is fast now')) < 9, text(wordy));
 	check('a turn that failed, and a page that couldn’t be written, are told first', falling(failed, 'out of quota', 'It broke', 'The scan is fast now', '↗ The chart'), failed);
 }
 

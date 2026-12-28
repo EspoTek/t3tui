@@ -226,6 +226,8 @@ export const foldKey = (id: string) => `fold:${id}`;
 const LEAST = 44;
 const WIDEST = 118;
 const ACROSS = ' │ ';
+// What a failure says runs on into links and numbers; the conversation has all of it.
+const MOST_FAILURE = 240;
 export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen, now, settleKey}: PageLook, w: number): PageLayout => {
 	const rows: Row[] = [];
 	const at: PageLayout['at'] = new Map();
@@ -263,7 +265,7 @@ export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen
 
 	if (standing) put(standingRows(standing, standing.look === 'writing' ? copy.page.writingWhy : (page?.page.settle.why ?? ''), w, settleKey));
 	if (problem !== null) put(plainRows(problem, w, {color: c.warn}));
-	for (const n of desk.news.filter(n => n.kind === 'failed')) put(plainRows(copy.page.failed(plain(n.text)), w, {color: c.err}));
+	for (const n of desk.news.filter(n => n.kind === 'failed')) put(plainRows(cut(copy.page.failed(plain(n.text)), Math.min(MOST_FAILURE, 4 * w)), w, {color: c.err}));
 	// A turn that has ended says what it came to at once, and the page follows.
 	if (desk.reply?.byYou) {
 		place(stack(yours(Math.min(w, WIDEST))));

@@ -118,6 +118,12 @@ const NEWS = `t3tui.${news.name}`;
 	same('a turn that began before an update of t3tui has what it said with the tools it had', [d.news.map(x => x.text), ids(d.needs)], [['It works.'], 'old']);
 	t.put('error', {status: 'failed', failure: {message: 'You’ve hit your limit'}}).end('failed');
 	same('a failure is told', desk(t).news.map(x => [x.kind, x.text]), [['failed', 'You’ve hit your limit']]);
+	t.run('failed').you('Again').put('error', {status: 'failed', failure: {message: 'Still at your limit'}});
+	same('and only the last one, however often it has failed', desk(t).news.map(x => x.text), ['Still at your limit']);
+	t.run('running').you('And now?');
+	same('while it is at work again, none', desk(t).news, []);
+	t.says('Now it works.').end();
+	same('nor once it has worked', desk(t).news, []);
 }
 {
 	const call = (more: object): DeskItem => ({id: `c${++n}`, type: 'dynamic_tool', status: 'completed', startedAt: null, updatedAt: '', toolName: ASK, input: question('q'), parentItemId: null, ...more});

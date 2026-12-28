@@ -225,13 +225,17 @@ export const deskOf = ({items, runs, messages, page = null, gave = () => null, s
 	// in its reply, and the page has that. What waits for the page has its reply until then.
 	const ended = runs.findLast((r, i) => i > from && !RUNNING.has(r.status) && r.status !== 'queued' && r.status !== 'cancelled' && r.status !== 'rolled_back') ?? null;
 	const reply = ended?.status === 'completed' && !going ? last.get(ended.id) : undefined;
+	// Of the turns that failed only the last one counts, and only until the next: a thread
+	// can fail many times in a row for the same reason.
+	const of = (id: string) => news.filter(n => items.some(({item}) => item.id === n.id && String(item['runId']) === id));
+	const failure = ended?.status === 'failed' && !going ? of(ended.id).findLast(n => n.kind === 'failed') : undefined;
 	return {
 		page: mine,
 		current: mine !== null && !going && !ended,
 		needs,
 		passed,
 		secrets,
-		news: going ? news.filter(n => items.some(({item}) => item.id === n.id && String(item['runId']) === going.id)) : news.filter(n => n.kind !== 'news'),
+		news: going ? of(going.id).filter(n => n.kind !== 'failed') : [...(failure ? [failure] : []), ...news.filter(n => n.kind === 'sent' || n.kind === 'made')],
 		yours,
 		going: going && {run: going.id, byYou: wroteIn.has(going.id), steps},
 		reply: ended && reply ? {run: ended.id, text: String(reply['text']), at: time(reply), byYou: wroteIn.has(ended.id)} : null,

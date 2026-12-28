@@ -1,0 +1,38 @@
+# Starts a build of master again when GitHub had no Mac for one of its jobs. It
+# looks for one three times in 15 minutes and then cancels the job, "not acquired
+# by Runner", which happened to about 6 of the last 14 builds by 28 December 2026, mostly
+# where two jobs asked for a Mac at the same moment. A job that ran and failed is
+# left alone. Only this file from master runs, never a pull request's.
+name: again
+
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  again:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          jobs="$(gh api "repos/$REPO/actions/runs/$RUN/jobs" --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.conclusion)"')"
+          [ -n "$jobs" ] || { echo "nothing failed"; exit 0; }
+          while read -r id conclusion; do
+            said="$(gh api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')"
+            case "$conclusion: $said" in
+              cancelled:*'not acquired by Runner'*) echo "job $id had no machine" ;;
+              *) echo "job $id ended as $conclusion: $said"; exit 0 ;;
+            esac
+          done <<<"$jobs"
+          gh run rerun "$RUN" --failed --repo "$REPO"
+          echo "started again"

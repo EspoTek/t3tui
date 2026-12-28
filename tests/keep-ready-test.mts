@@ -157,8 +157,14 @@ const says = (id: string) => backend.snapshot().details[id]?.messages.map(m => (
 // ---- what is downloaded, and in what order ---------------------------------
 
 await until(() => air.downloads.length === 4);
-check('the unsettled threads are downloaded, newest first, four at once', JSON.stringify(air.downloads.map(d => d.id)) === '["newest","second","third","old"]', air.downloads.map(d => d.id));
-air.downloads[0]!.send();
+// Asked for at the same moment, on four connections, they come in in any order.
+const download = (id: string) => {
+	const found = air.downloads.find(d => d.id === id);
+	if (!found) throw new Error(`${id} was never downloaded, only ${air.downloads.map(d => d.id).join(', ')}`);
+	return found;
+};
+check('the unsettled threads are downloaded, the four newest first and at once', air.downloads.map(d => d.id).sort().join() === 'newest,old,second,third', air.downloads.map(d => d.id));
+download('newest').send();
 await until(() => air.downloads.length === 5);
 check('one done starts the next', air.downloads[4]?.id === 'broken' && air.waiting().length === 4, air.downloads.map(d => d.id));
 await until(() => air.streams.has('newest'));
@@ -168,7 +174,7 @@ check('a downloaded thread is followed from where the download ended', air.asked
 
 backend.openThread('second');
 check('a thread opened while it is being downloaded is not asked for twice', !air.asked.some(a => a.id === 'second'), air.asked);
-air.downloads[1]!.send();
+download('second').send();
 await until(() => says('second') !== undefined);
 check('and shows once the download is in', says('second')?.join() === 'first in second', says('second'));
 await until(() => air.downloads.length === 6);
@@ -178,10 +184,10 @@ air.state.hold = true;
 backend.openThread('settled');
 await until(() => air.state.held.length === 1);
 check('a settled thread is asked for only once opened, whole', air.asked.filter(a => a.id === 'settled').length === 1 && air.asked.find(a => a.id === 'settled')!.afterSequence === undefined, air.asked);
-air.downloads[2]!.send();
-air.downloads[3]!.send();
-air.downloads[5]!.send();
-air.downloads[4]!.send(500);
+download('third').send();
+download('old').send();
+download('kicked').send();
+download('broken').send(500);
 await until(() => existsSync(LOG_FILE) && ['third', 'old', 'kicked'].every(id => air.streams.has(id)));
 check('a download that fails is written in the log', readFileSync(LOG_FILE, 'utf8').includes('thread broken on Air synced: HTTP 500'), existsSync(LOG_FILE) ? readFileSync(LOG_FILE, 'utf8') : 'no log');
 air.update('broken', {updatedAt: at(6)});

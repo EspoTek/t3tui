@@ -50,13 +50,15 @@ script('hostname', '#!/usr/bin/env bash\necho this-box\n');
 // npx: \`npx -y ccusage@… <args>\` and \`npx -y -p ccusage@… -c <command>\`.
 script('npx', `#!/usr/bin/env bash\nif [ "$2" = -p ]; then exec sh -c "$5"; fi\nshift 2\nexec ccusage "$@"\n`);
 // ccusage, with the same flags and output: it adds up the {day, model, usd}
-// in each log under HOME. It refuses to run with its telemetry on. A
+// in each log under HOME. It refuses to run with its telemetry on, or with the prices it
+// was built with, which has none for a model newer than itself. A
 // ~/extra-codex file adds dollars to the Codex total that no folder has.
 script(
 	'ccusage',
 	`#!/usr/bin/env node
 const fs = require('node:fs'), path = require('node:path'), zlib = require('node:zlib');
 if (process.env.CCUSAGE_TELEMETRY_DISABLED !== '1' || process.env.DO_NOT_TRACK !== '1') { console.error('telemetry is on'); process.exit(9); }
+if (!process.argv.includes('--no-offline') || process.argv.includes('--offline')) { console.error('not the live prices'); process.exit(8); }
 const args = process.argv.slice(2), since = args[args.indexOf('--since') + 1], H = process.env.HOME;
 const under = d => fs.existsSync(d) ? fs.readdirSync(d, {recursive: true}).map(f => path.join(d, f)).filter(f => fs.statSync(f).isFile()) : [];
 const uses = f => (f.endsWith('.zst') ? zlib.zstdDecompressSync(fs.readFileSync(f)) : fs.readFileSync(f)).toString().split('\\n').filter(Boolean).map(l => JSON.parse(l).use).filter(u => u && u.day.replaceAll('-', '') >= since);

@@ -5,8 +5,10 @@
 // - Resolves the pinned ccusage@20.1.3 native binary directly from ~/.npm/_npx
 //   (3 ms instead of ~800 ms per npx launch), falling back to npx only once on
 //   a machine that has not installed that version yet.
-// - Refreshes ccusage's price cache at most once per hour (--no-offline once,
-//   then --offline everywhere else).
+// - Has ccusage take its prices from the live list, which it keeps for an hour: once
+//   first when that is due, so that the many runs after it all find it there. Never
+//   with --offline, which takes the prices ccusage was built with and so has none for
+//   a model that is newer than it.
 // - Caches unchanged folders' daily spend keyed by (version, tz, price cache,
 //   codex config.toml, file sizes/mtimes) so refreshes only re-price the 0–3
 //   folders that actually changed instead of re-scanning gigabytes of logs and
@@ -232,8 +234,8 @@ const ownerRepo = url => {
 
 try {
 	const bin = await resolveCcusage();
-	const runCcusage = async (args, cut, env, offlineFlag = '--offline') => {
-		const all = [...args, '--json', offlineFlag, '-z', cut.tz, '--since', cut.since];
+	const runCcusage = async (args, cut, env) => {
+		const all = [...args, '--json', '--no-offline', '-z', cut.tz, '--since', cut.since];
 		const {code, out, err} = await run(bin.cmd, [...bin.prefix, ...all], env);
 		if (code !== 0) throw new Error('ccusage ' + all.join(' ') + ' ended with ' + code + ': ' + err.slice(-400));
 		try { return JSON.parse(out); }
@@ -242,7 +244,7 @@ try {
 
 	let priceInfo = priceCacheInfo();
 	if (!priceInfo.newest || Date.now() - priceInfo.newest > 3_600_000) {
-		await runCcusage(['daily', '--by-agent'], {tz: 'Etc/UTC', since: '29991231'}, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir}, '--no-offline');
+		await runCcusage(['daily', '--by-agent'], {tz: 'Etc/UTC', since: '29991231'}, {...baseEnv, CLAUDE_CONFIG_DIR: emptyDir, CODEX_HOME: emptyDir});
 		priceInfo = priceCacheInfo();
 	}
 
@@ -257,12 +259,12 @@ try {
 	if (existsSync(cacheFile)) {
 		try {
 			const c = JSON.parse(readFileSync(cacheFile, 'utf8'));
-			if (c && c.version === 1 && c.ccusage === CCUSAGE_PKG && c.priceKey === priceInfo.key) cache = c;
+			if (c && c.version === 2 && c.ccusage === CCUSAGE_PKG && c.priceKey === priceInfo.key) cache = c;
 		} catch {}
 	}
 	if (!cache) {
 		cache = {
-			version: 1, ccusage: CCUSAGE_PKG, tz: '', since: '', priceKey: priceInfo.key, codexConfigKey,
+			version: 2, ccusage: CCUSAGE_PKG, tz: '', since: '', priceKey: priceInfo.key, codexConfigKey,
 			claude: {}, codexFiles: {}, codexFolders: {}, agySummaryKey: '', agyWorkspaces: {}, agyFolders: {},
 			windows: {}, git: {},
 		};

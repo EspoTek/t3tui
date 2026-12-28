@@ -19,6 +19,7 @@ const SETTINGS = join(dir, 'settings.json');
 process.env['T3TUI_SETTINGS'] = SETTINGS;
 process.env['T3TUI_HISTORY'] = join(dir, 'history.jsonl');
 process.env['T3TUI_DESK'] = join(dir, 'desk.json');
+export const LOG = (process.env['T3TUI_LOG'] = join(dir, 'log.sqlite'));
 export const settings = (s: Record<string, unknown>) => writeFileSync(SETTINGS, JSON.stringify(s));
 // New threads start on the other machine, Box, in No project.
 export const ON_BOX = {defaultMachine: 'env-box', defaultProject: 'none'};

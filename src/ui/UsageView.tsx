@@ -6,7 +6,7 @@ import type {Thread, Usage} from './model.ts';
 import {POPUP, useKeys, useTick} from './keys.tsx';
 import {wrapText} from './ui.tsx';
 import type {CollectOptions} from '../usage/collect.ts';
-import {FOLDER_AGENTS, agentInfo, type Entity, type ModelSpend, type SourceProgress, type UsageReport} from '../usage/types.ts';
+import {FOLDER_AGENTS, OWN, agentInfo, type Entity, type ModelSpend, type SourceProgress, type UsageReport} from '../usage/types.ts';
 import * as U from '../usage/model.ts';
 
 // The Usage view (⌘U, /usage): what every machine's coding agents used,
@@ -146,7 +146,7 @@ const gauge = (pct: number, pace: number | null, w: number, color: string): Seg[
 
 // ---------------------------------------------------------------- colours
 const ACCOUNT_COLOR: Record<string, string> = {claude: '#d77757', codex: '#5fd7af', agy: '#87afff'};
-const AGENT_COLOR: Record<string, string> = {'claude-cli': '#e8a07f', hermes: '#af87ff', 'anthropic-api': '#ffd75f', openrouter: '#ffaf5f'};
+const AGENT_COLOR: Record<string, string> = {'claude-cli': '#e8a07f', [OWN]: '#ffafd7', hermes: '#af87ff', 'anthropic-api': '#ffd75f', openrouter: '#ffaf5f'};
 const OTHER = '#8a8a8a';
 const agentColor = (agent: string) => {
 	const own = AGENT_COLOR[agent];
@@ -285,6 +285,23 @@ const billedSegs = (x: Ctx, W: number): Seg[] => {
 		[amt(b30), AGENT_COLOR['anthropic-api'], true],
 		[copy.usage.in30, c.muted],
 		...(W >= 100 ? ([[` (${who.join(', ')})`, c.muted]] as Seg[]) : []),
+	];
+};
+// What t3tui itself uses, for the pages of your threads: its part of Claude's week, and
+// the $. Projects has it for every limit. Nothing when no machine writes any.
+const ownSegs = (x: Ctx, W: number): Seg[] => {
+	const week = U.ownOver(x.report, U.lastDays(x.report, 7));
+	const month = U.ownOver(x.report, U.lastDays(x.report, 30));
+	if (month < 0.005) return [];
+	const l = x.limits.find(l => l.account === 'claude' && l.span === '7d' && l.window.model === null);
+	const own = l ? U.ownPoints(split(x, l)) : null;
+	return [
+		[W >= 120 ? copy.usage.ownLong : copy.usage.ownShort, c.muted],
+		...(own ? ([[`${own.most ? '≤' : ''}${pts(own.points)} of the ${pctText(l!.window.usedPct)} used in ${fullName(l!)}`, agentColor(OWN), true], [` ${gl.dot} `, c.muted]] as Seg[]) : []),
+		[`US${money(week)}`, agentColor(OWN), true],
+		[copy.usage.in7, c.muted],
+		[`US${money(month)}`, agentColor(OWN), true],
+		[copy.usage.in30, c.muted],
 	];
 };
 // Sources of spend that couldn't be read, every one on one line: Sources has
@@ -442,6 +459,7 @@ const summary = (g: Grid, W: number, H: number, x: Ctx, rows: Who[], selected: n
 		return s.state === 'split' ? s.unpriced : [];
 	});
 	const notes = present(
+		ownSegs(x, W),
 		billedSegs(x, W),
 		...failedLines(x, copy.usage.failedLine),
 		unknownCells ? [[copy.usage.summary.unknownShare, c.muted]] : [],

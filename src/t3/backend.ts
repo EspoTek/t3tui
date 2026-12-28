@@ -16,9 +16,7 @@ import {homedir, hostname} from 'node:os';
 import {basename, dirname, join, posix, relative} from 'node:path';
 import {promisify} from 'node:util';
 import {lockDownPage, saveFetchedCopy} from './fetched.ts';
-import {readSettings} from '../app/settings.ts';
 import {log} from '../app/log.ts';
-import {askIfFinished, conversationTail, type Said} from './finished.ts';
 import {fullOutput, needsFullOutput, outputRevision} from './toolOutput.ts';
 import {ConnectionLost, RpcConnection, RpcError, type ConnectionState} from './rpc.ts';
 import {newSessionId, PACK, readRecords, readSession, RECORDS_READ, RECORDS_WRITE, runScript, SESSION_READ, SESSION_WRITE, TIPS, UNPACK, type Agent, type Shell} from './move.ts';
@@ -3039,26 +3037,27 @@ export const createT3Backend = (): Backend => {
 				await dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'});
 				await unshelve(threadId);
 			}),
-		// With no page for the last turn, a model is asked: with the conversation as the
-		// transcript shows it, yours and the agent's messages only. A thread whose agent hasn't written anything has
-		// nothing to say it is finished.
-		checkFinished: async (threadId, signal) => {
-			signal.throwIfAborted();
-			const p = await readThread(threadId);
-			signal.throwIfAborted();
-			// Its page has said so already, from the whole of the thread.
-			const desk = deskNow(threadId, p);
-			if (desk.current) {
-				const {ready, why} = desk.page!.page.settle;
-				return ready ? {finished: true, why: ''} : {finished: false, why: [`${why.replace(/[.\s]+$/, '')}.`, ...desk.needs.map(n => `${plain(n.text).replace(/\.$/, '')}${/[?!]$/.test(n.text) ? '' : '.'}`)].join(' ')};
+		// By what the thread list and the top of its page say of it (standsOf).
+		checkFinished: threadId => {
+			const env = envOfThread(threadId);
+			const t = shellThread(threadId);
+			const told = toThread(env, t);
+			const p = projections.get(threadId);
+			const needs = p ? deskNow(threadId, p).needs : (pages.listed(env.id, threadId)?.page?.yours ?? []);
+			switch (told?.stands?.look) {
+				case 'ready':
+					return {finished: true};
+				case 'yours':
+				case 'later': {
+					const page = pages.listed(env.id, threadId)?.page;
+					const open = [...(page?.run === t.latestRunId ? [page!.settle.why] : []), ...needs.map(n => plain(n.text))];
+					return {finished: false, known: true, why: open.map(x => (/[.?!]$/.test(x.trim()) ? x.trim() : `${x.trim()}.`)).join(' ')};
+				}
+				case 'writing':
+					return {finished: false, known: false, why: copy.settleCheck.writing};
+				default:
+					return told?.status === 'working' ? {finished: false, known: true, why: copy.settleCheck.working} : {finished: false, known: false, why: noPageFor(threadId) ?? copy.settleCheck.noPage};
 			}
-			const said = toMessages(p.visibleTurnItems.map(v => v.item), threadFolder(threadId), p.runs, p.runtimeRequests).flatMap((m): Said[] =>
-				m.kind === 'user' ? [{who: 'person', text: m.text}] : m.kind === 'assistant' ? [{who: 'agent', text: m.text}] : [],
-			);
-			const tail = conversationTail(said);
-			if (tail === null) return {finished: false, why: copy.settleCheck.silent};
-			if (!local.config) throw new Error(copy.newThread.noModelsYet(local.label));
-			return askIfFinished(tail, readSettings().settleModels, modelsOf(local.config, Date.now()), signal);
 		},
 		rename: (threadId, title) => expect(threadId, {title}, () => dispatch(envOfThread(threadId), {type: 'thread.metadata.update', threadId, title})),
 		// A mode T3 can't switch to now (see modeHeld) waits instead, shown as

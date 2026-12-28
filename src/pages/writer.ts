@@ -72,7 +72,7 @@ export const runWriter = async (findClaude: () => string, bundle: string | null,
 			const turns = turnsUpTo(db, l.thread, l.run, TURNS);
 			const before = storedPage(l.thread);
 			// A page from a turn that was taken back since is of another conversation.
-			const page = await writePage(claude, inputFor(l.title, turns, before && turns.some(t => t.run === before.run) ? before : null, started), stop.signal);
+			const page = await writePage(claude, l, inputFor(l.title, turns, before && turns.some(t => t.run === before.run) ? before : null, started), stop.signal);
 			const at = Date.now();
 			const stored = {thread: l.thread, run: l.run, at, seconds: Math.round((at - started) / 1000), page};
 			storePage(stored);

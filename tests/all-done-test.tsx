@@ -104,7 +104,7 @@ const report = (patch: Partial<Thread> & {id: string}) => acted(() => change(pat
 // Every message sent, and every approval answered.
 const sent: [string, string][] = [];
 const approved: [string, string][] = [];
-let verdict: FinishedCheck | null = null;
+let verdict: FinishedCheck = {finished: false, known: true, why: 'The courier hasn’t been answered.'};
 const known: Partial<Backend> = {
 	snapshot: () => snap,
 	subscribe: fn => {
@@ -116,9 +116,7 @@ const known: Partial<Backend> = {
 	findRepos: () => {},
 	agentCommands: () => [],
 	refreshModelCatalog: async () => {},
-	// Settling's check: the verdict once one is given, and until then an
-	// answer only once it is cancelled.
-	checkFinished: (_threadId, signal) => (verdict ? Promise.resolve(verdict) : new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled'))))),
+	checkFinished: () => verdict,
 	// As T3 does: a kicked thread is tagged, and a settled one is settled. These
 	// are called inside a key's act, so they change the snapshot directly.
 	setShelved: async (threadId, shelved) => change({id: threadId, shelved}),
@@ -278,11 +276,11 @@ check('the box makes no claim about sleep or paused threads', !/sleep|pause/i.te
 
 // ---- settling from the page shows its panel under the page ---------------------------
 await key('s', {meta: true});
-const settling = await screenWhen(s => s.includes(copy.settleCheck.checkingTitle));
-check('⌘S on the page shows the settle check under it', onPage(settling) && settling.includes(copy.settleCheck.checkingTitle), settling);
+const settling = await screenWhen(s => s.includes(copy.settleCheck.title));
+check('⌘S on the page asks under it, when the thread isn’t finished', onPage(settling) && settling.includes(copy.settleCheck.title), settling);
 await escape();
-const cancelled = await screenWhen(s => !s.includes(copy.settleCheck.checkingTitle));
-check('and Esc cancels it, leaving the page', onPage(cancelled) && !cancelled.includes(copy.settleCheck.checkingTitle), cancelled);
+const cancelled = await screenWhen(s => !s.includes(copy.settleCheck.title));
+check('and Esc cancels it, leaving the page', onPage(cancelled) && !cancelled.includes(copy.settleCheck.title), cancelled);
 
 // ---- Esc goes back to watching it ------------------------------------------------------
 await escape();
@@ -307,7 +305,7 @@ await screenWhen(s => !onPage(s));
 
 // ---- settling one: the page once the celebration is over ---------------------------------
 await report({id: 'B', shelved: false});
-verdict = {finished: true, why: ''};
+verdict = {finished: true};
 await key('s', {meta: true});
 const celebrating = await screenWhen(s => s.includes(copy.toasts.settled('Answer the courier')));
 check('settling it plays the celebration first, without the page over it', !onPage(celebrating), celebrating);

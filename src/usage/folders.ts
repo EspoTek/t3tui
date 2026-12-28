@@ -20,11 +20,12 @@
 // one file a release is bundled into and then run on machines that have
 // nothing of t3tui's. It is sent base64-encoded in the command line, which
 // must stay under 128 KB once quoted (Linux's limit for one argument).
+import {LOG} from '../pages/log.ts';
 import {CCUSAGE, CCUSAGE_ENV, type CcusageDays} from './ccusage.ts';
 import {DATE, asObject, count, dollars, list, parseJson, text, type JsonObject} from './json.ts';
 import {addSpend} from './spend.ts';
 import {startOfDay} from './time.ts';
-import type {FolderInfo, FolderProblem, ModelSpend} from './types.ts';
+import {OWN, type FolderInfo, type FolderProblem, type ModelSpend} from './types.ts';
 
 // One read of the source: what `agents` spent since `since` (YYYYMMDD), in
 // days cut in `tz`.
@@ -587,6 +588,26 @@ try {
 		}));
 	}
 
+	// ---- t3tui's own use, the pages it has Claude write (src/pages/log.ts). Claude Code
+	// keeps no log of it, so ccusage can't know of it.
+	const ownLog = join(home, OWN_LOG);
+	if (existsSync(ownLog)) {
+		const {DatabaseSync} = await import('node:sqlite');
+		const db = new DatabaseSync(ownLog, {readOnly: true, timeout: 5000});
+		const since = db.prepare('SELECT at, model, input + cache_write + cache_read + output AS tokens, usd FROM spend WHERE at >= ?');
+		for (const [cutIdx, cut] of cutsFor('claude')) {
+			const day = new Intl.DateTimeFormat('en-CA', {timeZone: cut.tz, year: 'numeric', month: '2-digit', day: '2-digit'});
+			const days = {};
+			const unpriced = new Set();
+			for (const s of since.all(cut.startMs)) {
+				addSpend((days[day.format(s.at)] ??= []), {agent: OWN, model: s.model, usd: s.usd, tokens: s.tokens});
+				if (s.usd === null) unpriced.add(s.model);
+			}
+			addTotal(cutIdx, days, unpriced);
+		}
+		db.close();
+	}
+
 	// ---- git metadata (cached for 10 min per existing folder path)
 	const spentFolders = new Set(spend.map(s => s.folder));
 	const found = [...folders.values()].filter(f => spentFolders.has(f.index));
@@ -655,7 +676,7 @@ export const ccusageSourceCommand = (cuts: Cut[]): string => {
 		const day = cut.since.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
 		return {...cut, startMs: startOfDay(day, cut.tz)};
 	});
-	const header = `const CCUSAGE_PKG = ${JSON.stringify(CCUSAGE)};\nconst CCUSAGE_VER = ${JSON.stringify(CCUSAGE_VER)};\nconst CUTS = ${JSON.stringify(dated)};\n`;
+	const header = `const CCUSAGE_PKG = ${JSON.stringify(CCUSAGE)};\nconst CCUSAGE_VER = ${JSON.stringify(CCUSAGE_VER)};\nconst OWN = ${JSON.stringify(OWN)};\nconst OWN_LOG = ${JSON.stringify(LOG)};\nconst CUTS = ${JSON.stringify(dated)};\n`;
 	const program = Buffer.from(header + HELPER).toString('base64');
 	return `${CCUSAGE_ENV} node --no-warnings --input-type=module -e 'import "data:text/javascript;base64,${program}"'`;
 };

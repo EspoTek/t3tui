@@ -216,9 +216,10 @@ export type Thread = {
 	pr: PullRequest | null;
 };
 
-// `why` is two sentences on what is still open when the work isn't finished,
-// and empty when it is.
-export type FinishedCheck = {finished: boolean; why: string};
+// Whether a thread's work is finished, by its page. When it isn't, `why` is what is still
+// open; `known` is false when there is no page for its last turn to tell by, and `why` says
+// so.
+export type FinishedCheck = {finished: true} | {finished: false; known: boolean; why: string};
 
 // A message waiting behind the turn that is running: T3 holds it and sends it
 // when that turn ends. `id` is the message's own id, `at` when you sent it, and
@@ -459,10 +460,7 @@ export type Backend = {
 	rewind: (threadId: string, userMessageId: string) => Promise<{text: string; restoredFiles: boolean}>;
 	settle: (threadId: string) => Promise<void>;
 	unsettle: (threadId: string) => Promise<void>;
-	// Whether the thread's work is finished, judged locally from the last
-	// messages (see finished.ts), read from T3 whether or not
-	// the thread is open. Rejects, saying why, when it can't be told.
-	checkFinished: (threadId: string, signal: AbortSignal) => Promise<FinishedCheck>;
+	checkFinished: (threadId: string) => FinishedCheck;
 	rename: (threadId: string, title: string) => Promise<void>;
 	// 'plan' turns on T3's plan interaction mode; any other value is a runtime mode.
 	// A mode T3 can't switch to yet waits (see Thread.modeNext), and the

@@ -3,7 +3,7 @@ import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
 import {windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOffer, type ModellessAgent, type MovePlan, type MoveTarget, type Msg, type Project, type Snapshot, type Usage} from './model.ts';
-import type {DefaultMachine, DefaultMode, DefaultModel, DefaultProject, ModelList, Settings} from '../app/settings.ts';
+import type {DefaultMachine, DefaultMode, DefaultModel, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
 import {defaultModelOf, localModels} from './defaults.ts';
 import {POPUP, isChord, isCtrl, isText, useEverySecond, useKeys} from './keys.tsx';
@@ -327,12 +327,6 @@ const modelShown = (dm: DefaultModel, snapshot: Snapshot): {text: string; note: 
 // The machine, project and mode come first, then one row per preference and an
 // extra row for appending a model. The cursor follows a model when moved.
 export const MODEL_ROW = 3;
-export const preferenceAt = (s: Settings, row: number) => {
-	const settleRow = MODEL_ROW + s.defaultModels.length + 1;
-	const list: ModelList = row >= settleRow ? 'settleModels' : 'defaultModels';
-	const index = row - (list === 'settleModels' ? settleRow : MODEL_ROW);
-	return {list, index, models: s[list]};
-};
 export const SettingsDialog = ({size, snapshot, settings, file, row, onRow, onEdit, onSave, onClose}: {
 	size: Size;
 	snapshot: Snapshot;
@@ -344,18 +338,15 @@ export const SettingsDialog = ({size, snapshot, settings, file, row, onRow, onEd
 	onSave: (settings: Settings, row: number) => void;
 	onClose: () => void;
 }) => {
-	const {list, index, models} = preferenceAt(settings, row);
+	const models = settings.defaultModels;
+	const index = row - MODEL_ROW;
 	const canMove = models.length > 1 && !!models[index];
-	const modelRows = (key: ModelList) => [
-		...settings[key].map((m, i) => ({label: copy.settings.modelRow(key, i), ...modelShown(m, snapshot)})),
-		{label: '', text: copy.settings.addModel, note: null},
-	];
 	const rows = [
 		{label: copy.settings.machine, ...machineShown(settings, snapshot)},
 		{label: copy.settings.project, ...projectShown(settings, snapshot)},
 		{label: copy.settings.mode, ...modeShown(settings.defaultMode)},
-		...modelRows('defaultModels'),
-		...modelRows('settleModels'),
+		...models.map((m, i) => ({label: copy.settings.modelRow(i), ...modelShown(m, snapshot)})),
+		{label: '', text: copy.settings.addModel, note: null},
 	];
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
@@ -365,11 +356,11 @@ export const SettingsDialog = ({size, snapshot, settings, file, row, onRow, onEd
 			if (!models[to]) return;
 			const next = [...models];
 			[next[index], next[to]] = [models[to]!, models[index]!];
-			return onSave({...settings, [list]: next}, row - index + to);
+			return onSave({...settings, defaultModels: next}, MODEL_ROW + to);
 		}
 		if (canMove && (key.delete || key.backspace || input === 'd')) {
 			const next = models.toSpliced(index, 1);
-			return onSave({...settings, [list]: next}, row - index + Math.min(index, next.length - 1));
+			return onSave({...settings, defaultModels: next}, MODEL_ROW + Math.min(index, next.length - 1));
 		}
 		onRow(moveSel(input, key, row, rows.length, true));
 	}, DIALOG);
@@ -515,42 +506,31 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 
 // ---------------------------------------------------------------- settling a thread
 
-// Settling is one modal run (see toggleSettle in Workspace): a panel that says
-// the thread is being checked (or settled), the question for a thread that
-// isn't finished, then a celebration once it is settled. Each takes the
-// keyboard until it is done, in place of the input or under the search screen.
+// Settling is one modal run (see toggleSettle in Workspace): the question for a thread
+// that isn't finished, a panel while T3 settles it, then a celebration once it has. Each
+// takes the keyboard until it is done, in place of the input or under the search screen.
 
 const elapsedText = (since: number) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
-// While the model reads the thread, or while T3 settles it. Esc cancels a check
-// and leaves the thread as it is; ⌘S again settles the thread without waiting
-// for it, and without a celebration. A settle that has been sent can't be
-// cancelled.
-export const settleCheckRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
-export const SettleCheckPanel = ({width, thread, settling, since, onQuickSettle, onCancel}: {width: number; thread: string; settling: boolean; since: number; onQuickSettle: () => void; onCancel: () => void}) => {
+// While T3 settles it, which can't be cancelled.
+export const settlingRows = (thread: string, width: number) => dialogChrome(thread, width) + 1;
+export const SettlingPanel = ({width, thread, since}: {width: number; thread: string; since: number}) => {
 	useEverySecond();
-	useKeys((input, key) => {
-		if (settling) return;
-		if (key.escape) return onCancel();
-		if (isChord(key) && input.toLowerCase() === 's') return onQuickSettle();
-	}, DIALOG);
+	useKeys(() => {}, DIALOG);
 	return (
-		<Dialog width={width} title={settling ? copy.settleCheck.settlingTitle : copy.settleCheck.checkingTitle} subtitle={thread} footer={settling ? undefined : copy.settleCheck.checkingFooter}>
+		<Dialog width={width} title={copy.settleCheck.settlingTitle} subtitle={thread}>
 			<Text>
 				<Text color={c.claude}>{`  ${SPINNER.star}`}</Text>
-				<Text color={c.shimmer}>{` ${settling ? copy.settleCheck.settling : copy.settleCheck.reading}`}</Text>
+				<Text color={c.shimmer}>{` ${copy.settleCheck.settling}`}</Text>
 				<Text color={c.muted}>{` (${elapsedText(since)})`}</Text>
 			</Text>
 		</Dialog>
 	);
 };
 
-// Asked before settling a thread whose work isn't finished (see finished.ts),
-// with the two sentences on what is still open, or why t3tui couldn't tell
-// (`checked` false). "No" is chosen to begin with, so an Enter alone settles
-// nothing, and "Yes, settle it" ends in a celebration. ⌘S settles it without
-// one, as a second ⌘S does while the check is still out: a check that comes
-// straight back (a thread whose agent hasn't written anything, a machine that
-// isn't connected) asks before the second press.
+// Asked before settling a thread whose work isn't finished by its page,
+// with what is still open, or why t3tui can't tell (`known` false). "No" is chosen to
+// begin with, so an Enter alone settles nothing, and "Yes, settle it" ends in a
+// celebration. ⌘S again settles it without one.
 const WHY_ROWS = 6;
 const whyLines = (why: string, width: number): string[] => {
 	const lines = wrapText(why, width - 6);
@@ -558,7 +538,7 @@ const whyLines = (why: string, width: number): string[] => {
 };
 // The rows the dialog takes: its chrome, the reason, a blank row and the two choices.
 export const settleDialogRows = (thread: string, why: string, width: number) => dialogChrome(thread, width) + whyLines(why, width).length + 1 + 2;
-export const SettleDialog = ({width, thread, checked, why, onSettle, onQuickSettle, onClose}: {width: number; thread: string; checked: boolean; why: string; onSettle: () => void; onQuickSettle: () => void; onClose: () => void}) => {
+export const SettleDialog = ({width, thread, known, why, onSettle, onQuickSettle, onClose}: {width: number; thread: string; known: boolean; why: string; onSettle: () => void; onQuickSettle: () => void; onClose: () => void}) => {
 	const [sel, setSel] = useState(0);
 	useKeys((input, key) => {
 		if (key.escape) return onClose();
@@ -567,7 +547,7 @@ export const SettleDialog = ({width, thread, checked, why, onSettle, onQuickSett
 		setSel(moveSel(input, key, sel, 2, true));
 	}, DIALOG);
 	return (
-		<Dialog width={width} title={checked ? copy.settleCheck.title : copy.settleCheck.unknownTitle} subtitle={thread} footer={copy.settleCheck.footer}>
+		<Dialog width={width} title={known ? copy.settleCheck.title : copy.settleCheck.unknownTitle} subtitle={thread} footer={copy.settleCheck.footer}>
 			{whyLines(why, width).map((l, i) => (
 				<Text key={i}>{`  ${l}`}</Text>
 			))}

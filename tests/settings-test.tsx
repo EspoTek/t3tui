@@ -152,7 +152,6 @@ const start = async (backend: Backend) => {
 };
 const ON_OMARCHY = 'No project (scratch folder) on omarchy';
 const OURS = {defaultMachine: 'env-omarchy', defaultProject: 'none'};
-const HAIKU = {instanceId: 'claudeAgent', model: 'haiku', effort: null};
 const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'};
 
 // ---- the screen t3tui opens on ---------------------------------------------------
@@ -184,7 +183,7 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	ws.stop();
 }
 {
-	setFile({...OURS, defaultModels: [OPUS_HIGH], settleModels: [HAIKU]});
+	setFile({...OURS, defaultModels: [OPUS_HIGH]});
 	const ws = await start(fakeBackend({}).backend);
 	const screen = await ws.screen();
 	check('start: with Opus 5.5 high as the default, the thread starts with it', screen.includes(ON_OMARCHY) && /Opus 5\.5 · high effort/.test(screen));
@@ -235,17 +234,17 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	screen = await ws.screen();
 	check('machines: the last used one, then each machine, this one first', /Last used machine[\s\S]*mini[\s\S]*omarchy/.test(screen));
 	await ws.press('up', 'up', 'enter');
-	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('machines: "Last used machine" is saved, keeping No project', await savedWhen({defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last']}), {defaultMachine: 'last', defaultProject: 'none', defaultModels: ['last']});
 	screen = await ws.screenWhen(s => /Default machine\s+Last used machine/.test(s));
 	check('panel: back on it, showing the change', /Default machine\s+Last used machine/.test(screen));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
 	check('projects: with no default machine, only the two that need none', screen.includes('Last opened project') && screen.includes('Choose a default machine to make one of its projects the default') && !screen.includes('notes'));
 	await ws.press('up', 'enter');
-	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('projects: "Last opened project" is saved', await savedWhen({defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last']}), {defaultMachine: 'last', defaultProject: 'last', defaultModels: ['last']});
 	await ws.screenWhen(s => /Default project\s+Last opened project/.test(s));
 	await ws.press('up', 'enter', 'down', 'down', 'enter');
-	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('machines: omarchy is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last']}), {defaultMachine: 'env-omarchy', defaultProject: 'last', defaultModels: ['last']});
 	await ws.screenWhen(s => /Default machine\s+omarchy/.test(s));
 	await ws.press('down', 'enter');
 	screen = await ws.screen();
@@ -253,10 +252,10 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	const list = screen.slice(screen.indexOf('Choose the project new threads start in on omarchy.'), screen.indexOf('Type to filter'));
 	check('projects: omarchy’s own projects are listed, and no other machine’s', list.includes('notes') && !list.includes('t3tui'), list);
 	await ws.press('notes', 'enter');
-	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('projects: a project is saved by its T3 id', await savedWhen({defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last']}), {defaultMachine: 'env-omarchy', defaultProject: 'notes', defaultModels: ['last']});
 	await ws.screenWhen(s => /Default project\s+notes/.test(s));
 	await ws.press('up', 'enter', 'up', 'enter');
-	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('machines: another machine drops the project, which was omarchy’s', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last']}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last']});
 	screen = await ws.screenWhen(s => /Default machine\s+mini/.test(s));
 	check('panel: the default mode and model are the last used ones to begin with', /Default mode\s+Last used mode/.test(screen) && /Default model\s+Last used model/.test(screen));
 	await ws.press('down', 'down', 'enter');
@@ -266,11 +265,11 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	screen = await ws.screen();
 	check('modes: down to bypassing permissions, as the mode line shows it', /❯ Bypass permissions\s+.*bypass permissions on/.test(screen), screen);
 	await ws.press('up', 'up', 'up', 'up', 'enter');
-	const inAuto = {defaultMachine: 'env-mini', defaultProject: 'last', defaultMode: 'auto', defaultModels: ['last'], settleModels: [HAIKU]};
+	const inAuto = {defaultMachine: 'env-mini', defaultProject: 'last', defaultMode: 'auto', defaultModels: ['last']};
 	same('modes: auto is saved by T3’s name', await savedWhen(inAuto), inAuto);
 	await ws.screenWhen(s => /Default mode\s+Auto/.test(s));
 	await ws.press('enter', 'up', 'enter');
-	const inLast = {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]};
+	const inLast = {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last']};
 	same('modes: back to the last used one, which the file leaves out', await savedWhen(inLast), inLast);
 	await ws.screenWhen(s => /Default mode\s+Last used mode/.test(s));
 	await ws.press('down', 'enter');
@@ -279,10 +278,10 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	await ws.press('down', 'down', 'right', 'right');
 	check('models: ←/→ sets the effort', (await ws.screen()).includes('High effort'));
 	await ws.press('enter');
-	same('models: Opus 5.5 at high effort is saved by its T3 instance and slug', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH], settleModels: [HAIKU]});
+	same('models: Opus 5.5 at high effort is saved by its T3 instance and slug', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: [OPUS_HIGH]});
 	screen = await ws.screenWhen(s => /Default model\s+Opus 5\.5 · high effort/.test(s));
 	check('panel: back on it, showing the model and effort', /Default model\s+Opus 5\.5 · high effort/.test(screen));
-	const priority = (defaultModels: unknown[]) => ({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels, settleModels: [HAIKU]});
+	const priority = (defaultModels: unknown[]) => ({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels});
 	await ws.press('down', 'enter', 'down', 'enter');
 	const second = {instanceId: 'claudeAgent', model: 'opus', effort: null};
 	same('models: append a fallback without losing the first effort', await savedWhen(priority([OPUS_HIGH, second])), priority([OPUS_HIGH, second]));
@@ -297,19 +296,8 @@ const OPUS_HIGH = {instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 
 	await ws.press('enter');
 	check('models: the default is ticked, with its effort', /Opus 5\.5 ✔/.test(await ws.screen()) && lastFrame.includes('High effort'));
 	await ws.press('up', 'up', 'enter');
-	same('models: "Last used model" is saved', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last'], settleModels: [HAIKU]});
+	same('models: "Last used model" is saved', await savedWhen({defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last']}), {defaultMachine: 'env-mini', defaultProject: 'last', defaultModels: ['last']});
 	await ws.screenWhen(s => /Default model\s+Last used model/.test(s));
-	await ws.press('down', 'down', 'down', 'enter');
-	screen = await ws.screen();
-	check('settle: has its own picker of local models', screen.includes('Choose a local model') && !screen.includes('Last used model'));
-	await ws.press('down', 'right', 'right', 'enter');
-	const classifiers = {...priority(['last']), settleModels: [HAIKU, OPUS_HIGH]};
-	same('settle: its fallback and effort do not change the new-thread defaults', await savedWhen(classifiers), classifiers);
-	await ws.screenWhen(s => /Settle fallback 1\s+Opus 5\.5/.test(s));
-	await ws.press('left');
-	const promoted = {...classifiers, settleModels: [OPUS_HIGH, HAIKU]};
-	same('settle: its own order', await savedWhen(promoted), promoted);
-	await ws.screenWhen(s => /Settle check\s+Opus 5\.5/.test(s));
 	await ws.press('esc');
 	screen = await ws.screen();
 	check('panel: Esc closes it', !screen.includes('Default machine'));

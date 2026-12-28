@@ -241,9 +241,9 @@ const all = seen(here, 'several')!;
 check('all of it counts on its thread, in every window', all.needs === 3 && all.stands === 'yours' && seen(other, 'several')?.needs === 3, [all, seen(other, 'several')]);
 check('what to answer is one prompt, and an errand one of its own', all.prompts === '2,1', all);
 check('and a page with nothing for you says the thread can be settled', seen(here, 'quiet')?.stands === 'ready' && seen(here, 'quiet')?.needs === 0, seen(here, 'quiet'));
-check('which is what settling it goes by, with no model asked', JSON.stringify(await here.checkFinished('quiet', new AbortController().signal)) === '{"finished":true,"why":""}');
-const why = (await here.checkFinished('several', new AbortController().signal)).why;
-check('or what is still open, in one that can’t be', why === 'The new version waits for your yes. Shall I deploy it? Keep the old one? Plug the board in.', why);
+check('which is what settling it goes by', here.checkFinished('quiet').finished);
+const still = here.checkFinished('several');
+check('or what is still open, in one that can’t be', !still.finished && still.known && still.why === 'The new version waits for your yes. Shall I deploy it? Keep the old one? Plug the board in.', still);
 
 const [prompt, errand] = here.snapshot().details['several']!.requests.filter(r => r.kind === 'question');
 await here.answerQuestion(prompt!, {[prompt!.items[0]!.id]: 'Yes'});

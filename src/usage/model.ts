@@ -14,7 +14,7 @@
 import {counts, type Provider, type Thread, type Usage, type UsageWindow} from '../ui/model.ts';
 import {dateIn as dayIn} from './time.ts';
 import {addSpend} from './spend.ts';
-import {FOLDER_AGENTS, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
+import {FOLDER_AGENTS, OWN, accountOf, agentInfo, type Entity, type FolderInfo, type ModelSpend, type SourceStatus, type UsageReport, type WindowRef, type WindowSplit} from './types.ts';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -248,6 +248,16 @@ export const splitOf = (report: UsageReport, l: Limit): Split => {
 	return {state: 'split', split, usedPct: split.window.usedPct, total, cells, unpriced, missing};
 };
 
+// ---------------------------------------------------------------- t3tui's own use
+
+const ownUsd = (spend: ModelSpend[]) => spend.reduce((n, s) => n + (s.agent === OWN && s.usd !== null ? s.usd : 0), 0);
+// What the pages it writes cost over `days`, and their points of a limit: the most they can
+// be when a source couldn't be read, or some use of the limit has no price, since that
+// would make every part smaller. Null when the limit isn't split.
+export const ownOver = (report: UsageReport, days: string[]): number => report.entities.reduce((n, e) => n + days.reduce((m, d) => m + ownUsd(e.daily[d] ?? []), 0), 0);
+export const ownPoints = (s: Split): {points: number; most: boolean} | null =>
+	s.state !== 'split' || s.total <= 0 ? null : {points: (ownUsd(Object.values(s.split.byEntity).flatMap(spend => spend.filter(x => keeps(s.split.window, x)))) / s.total) * s.usedPct, most: s.missing.length > 0 || s.unpriced.length > 0};
+
 // ---------------------------------------------------------------- models
 
 export type ModelRow = {agent: string; model: string; usd: number | null; tokens: number; where: Map<string, number | null>};
@@ -313,9 +323,10 @@ export type Project = {
 	// thread: one of those.
 	// temp: temporary folders, such as Claude Code's scratchpads.
 	// unknown: Claude Code's use in folders that no log names.
+	// own: t3tui itself, writing the pages of your threads.
 	// none: use with no folder recorded (Hermes, OpenCode, ...).
 	// unread: use on machines whose folders couldn't be read (FolderProblem).
-	kind: 'repo' | 'folder' | 'scratch' | 'thread' | 'temp' | 'unknown' | 'none' | 'unread';
+	kind: 'repo' | 'folder' | 'scratch' | 'thread' | 'temp' | 'own' | 'unknown' | 'none' | 'unread';
 	name: string; // a repo's name, a folder's ~ path or a thread's title; '' for the other kinds
 	remote: string | null; // a repo's owner/repo
 	parts: ProjectPart[];
@@ -412,7 +423,8 @@ export const projectsOf = (report: UsageReport, threads: Thread[]): Projects => 
 		};
 		if (source.kind === 'chad_llm') rest(ofName(e.label), () => true);
 		else {
-			rest(alone('none'), s => !FOLDER_AGENTS.includes(s.agent));
+			rest(alone('own'), s => s.agent === OWN);
+			rest(alone('none'), s => s.agent !== OWN && !FOLDER_AGENTS.includes(s.agent));
 			rest(alone('unread'), s => unread.includes(s.agent));
 		}
 	}

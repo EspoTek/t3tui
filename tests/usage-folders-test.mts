@@ -11,6 +11,7 @@ import {chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {zstdCompressSync} from 'node:zlib';
+import {LOG, logAsk} from '../src/pages/log.ts';
 import type {Thread} from '../src/ui/model.ts';
 import {collectUsage} from '../src/usage/collect.ts';
 import {ccusageSourceCommand, folderMismatch, parseCcusageSource, type Cut, type FolderRead} from '../src/usage/folders.ts';
@@ -145,6 +146,14 @@ put('.gemini/antigravity-cli/conversations/bbb.db-wal', 'x');
 	db.close();
 }
 put('.hermes/log', use(D5, 'gpt-h', 3));
+// t3tui's own: the log of the pages it had written (src/pages/log.ts), as it writes it.
+{
+	process.env['T3TUI_LOG'] = at(LOG);
+	const wrote = (when: string, usd: number | null) => logAsk({at: Date.parse(when), ms: 9000, thread: 't', run: 'r', title: 'T', input: 'The thread.', output: '{}', wrong: null, spend: [{model: 'claude-a', input: 1, cacheWrite: 2, cacheRead: 3, output: 4, usd}]});
+	wrote(`${D4}T23:59:00Z`, 256);
+	wrote(`${D5}T00:01:00Z`, 512);
+	wrote(`${D5}T12:00:00Z`, 1024);
+}
 
 // ---- the helper ------------------------------------------------------------------
 
@@ -198,6 +207,8 @@ same('helper: Antigravity’s, in its first workspace', usdOf(found('~/notes'), 
 same('helper: sessions that name no folder, of Codex and Antigravity', usdOf(found('none'), 0), 18);
 same('helper: an unpriced model keeps its tokens, its $ unknown', found('~/git/no_remote/deep.er/down').cuts.get(0)![D5]!.find(s => s.model === 'claude-new'), {agent: 'claude', model: 'claude-new', usd: null, tokens: 7});
 same('helper: a later cut has only its days, and only its agents', [usdOf(found('~/code/orchard-two'), 1), found('~/git/orchard').cuts.has(1)], [2, false]);
+same('helper: t3tui’s own use, by the day in the zone of the cut', Object.fromEntries([D4, D5].map(day => [day, parsed.totals[0]!.daily[day]!.filter(s => s.agent === 't3tui')])), {[D4]: [{agent: 't3tui', model: 'claude-a', usd: 256, tokens: 10}], [D5]: [{agent: 't3tui', model: 'claude-a', usd: 1536, tokens: 20}]});
+same('helper: and only in cuts for the account it draws on', Object.values(parsed.totals[1]!.daily).flat().filter(s => s.agent === 't3tui'), []);
 throws('helper: output without its folders', () => parseCcusageSource('{"home": "/h", "totals": [], "spend": [], "folderProblems": []}', 0), 'has no "folders"');
 throws('helper: spend for a folder it doesn’t list', () => parseCcusageSource('{"home": "/h", "totals": [], "folders": [], "spend": [{"folder": 3, "cut": 0, "days": {}, "unpriced": []}], "folderProblems": []}', 0), "a folder it doesn't list");
 throws('helper: a folder without its remote', () => parseCcusageSource('{"home": "/h", "totals": [], "folders": [{"index": 0, "path": "/h/x", "logName": null, "checkout": null}], "spend": [], "folderProblems": []}', 0), 'has no "remote"');
@@ -231,7 +242,7 @@ const rows = (r: UsageReport) => Object.fromEntries(projectsOf(r, []).list.map(p
 const ok = await readAll();
 same('read: folders that agree with the totals leave no problem', statusOf(ok).folderProblems, []);
 same('read: each window’s spend by folder is of its account’s agent', ok.folders.filter(f => f.folder?.path === '~/code/orchard-two').map(f => [f.windows[0], f.windows[1]?.map(s => s.usd)]), [[[], [2]]]);
-const all = {orchard: 34, no_remote: 32, scratch: 64, temp: 8, widget: 4, '~/notes': 1, unknown: 128, none: 18 + 3};
+const all = {orchard: 34, no_remote: 32, scratch: 64, temp: 8, widget: 4, '~/notes': 1, unknown: 128, none: 18 + 3, own: 256 + 512 + 1024};
 const sorted = (o: object) => Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1));
 same('read: and become projects that add up to the machine’s total', sorted(rows(ok)), sorted(all));
 same('read: which is right', Object.values(all).reduce((a, b) => a + b, 0), spent({parts: ok.entities}));
@@ -244,7 +255,7 @@ const db = at('.gemini/antigravity-cli/conversation_summaries.db');
 copyFileSync(db, `${db}.kept`);
 writeFileSync(db, 'this is no database, though it is as long as it needs to be to look like one');
 const broken = await readAll();
-check('read: a helper that fails for antigravity reports its error, and the totals stand', statusOf(broken).folderProblems[0]?.agents.join() === 'antigravity' && statusOf(broken).folderProblems[0]?.error.includes('file is not a database') === true && spent({parts: broken.entities}) === 292, JSON.stringify(statusOf(broken)));
+check('read: a helper that fails for antigravity reports its error, and the totals stand', statusOf(broken).folderProblems[0]?.agents.join() === 'antigravity' && statusOf(broken).folderProblems[0]?.error.includes('file is not a database') === true && spent({parts: broken.entities}) === 292 + 1792, JSON.stringify(statusOf(broken)));
 same('read: only antigravity goes under Folders not read, while claude and codex stay split', [rows(broken)['unread'], rows(broken)['orchard'], rows(broken)['~/notes']], [3, 34, undefined]);
 same('read: and no temporary folder left', readdirSync(temp), []);
 renameSync(`${db}.kept`, db);

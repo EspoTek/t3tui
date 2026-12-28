@@ -5,7 +5,6 @@
 // Terminal.app and over SSH.
 
 import {homedir} from 'node:os';
-import type {ModelList} from '../app/settings.ts';
 import {DOCK} from '../app/launch.ts';
 
 const M = DOCK ? 'cmd' : 'opt';
@@ -365,11 +364,7 @@ export const copy = {
 		machine: 'Default machine',
 		project: 'Default project',
 		mode: 'Default mode',
-		modelRow: (list: ModelList, index: number) => {
-			if (list === 'settleModels') return index === 0 ? 'Settle check' : `Settle fallback ${index}`;
-			return index === 0 ? 'Default model' : `Fallback ${index}`;
-		},
-		settleSubtitle: 'Choose a local model to check whether a thread is finished before settling it.',
+		modelRow: (index: number) => (index === 0 ? 'Default model' : `Fallback ${index}`),
 		addModel: '+ Add fallback',
 		orderFooter: '↑↓ choose · ←/→ reorder · Enter edit · d remove · Esc close',
 		duplicate: 'That model and effort are already in the list',
@@ -501,15 +496,13 @@ export const copy = {
 	},
 	// Settling checks first whether the thread's work is finished (finished.ts).
 	settleCheck: {
-		checkingTitle: 'Checking whether this thread is finished before settling it',
-		reading: 'Reading the end of the conversation',
-		checkingFooter: `Esc to cancel and leave the thread as it is · ${M}+s to settle it without waiting`,
 		settlingTitle: 'Settling this thread',
 		settling: 'Settling it in T3',
 		title: "This thread isn't finished. Are you sure you want to settle it?",
 		unknownTitle: "t3tui couldn't tell whether this thread is finished. Are you sure you want to settle it?",
-		failed: (why: string) => `The check failed: ${why}`,
-		silent: "Its agent hasn't written anything in this thread yet, so nothing says the work is done. Settling it now would put it away before anything has happened in it.",
+		working: 'Its agent is still at work.',
+		writing: 'The page for its last turn is still being written.',
+		noPage: 'It has no page for its last turn, which failed or was stopped.',
 		keep: 'No, leave it as it is',
 		settle: 'Yes, settle it',
 		footer: `↑↓ to choose · Enter to confirm · Esc to leave it as it is · ${M}+s to settle it`,
@@ -578,6 +571,8 @@ export const copy = {
 		done: 'done',
 		typeBelow: 'type it below',
 		passed: (n: number) => `${n === 1 ? 'One thing' : `${n} things`} it asked before you wrote`,
+		// Over the answer.
+		asked: (question: string) => `You asked: ${question}`,
 		// The row that is recommended.
 		picked: 'picked',
 		// Over a page that isn't from the last turn.
@@ -588,6 +583,7 @@ export const copy = {
 		noWriter: (machine: string) => `No page: nothing writes them on ${machine} (run t3tui pages on there)`,
 		stopped: (machine: string) => `No new pages: what writes them on ${machine} has stopped`,
 		notYet: 'No page yet',
+		notLogged: (why: string) => `What you do on the pages isn’t being logged: ${why}`,
 		steps: (n: number) => (n === 1 ? '1 step' : `${n} steps`),
 		// Over the conversation, with what a click shows instead.
 		conversation: 'Conversation',
@@ -868,6 +864,8 @@ export const copy = {
 		billedLong: 'Billed separately · ',
 		billedShort: 'Billed, real money: ',
 		billedTag: ' billed',
+		ownLong: 't3tui itself, writing your pages · ',
+		ownShort: 't3tui itself: ',
 		failedLine: (names: string[]) => `≤ At most · missing ${names.join(', ')}`,
 		unpriced: (models: {model: string; on: string[]}[]) => `Tokens only (unpriced) · ${models.map(m => `${m.model} (${m.on.join(', ')})`).join(', ')}`,
 		unknownDays: 'History is only as long as each machine keeps its records, so days before they start are unknown rather than $0.',
@@ -931,7 +929,7 @@ export const copy = {
 			subtitle: 'Project  ·  percentage points across machines',
 			subtitleShort: 'Project  ·  percentage points',
 			// The rows that aren't a repo or a folder.
-			kinds: {scratch: 'Scratch threads', temp: 'Temporary folders', unknown: 'Folders not known', none: 'No project recorded', unread: 'Folders not read'} as Record<'scratch' | 'temp' | 'unknown' | 'none' | 'unread', string>,
+			kinds: {scratch: 'Scratch threads', temp: 'Temporary folders', own: 't3tui itself', unknown: 'Folders not known', none: 'No project recorded', unread: 'Folders not read'} as Record<'scratch' | 'temp' | 'own' | 'unknown' | 'none' | 'unread', string>,
 			homeFolder: '~ (home folder)',
 			// What a project's page says it is, after its name.
 			about: {
@@ -940,6 +938,7 @@ export const copy = {
 				thread: 'a T3 thread with no project',
 				scratch: 'T3 threads with no project',
 				temp: 'use in /tmp and the like, Claude Code’s scratchpads included',
+				own: 'the pages of your threads, which it has Claude write after every turn',
 				unknown: 'Claude Code’s use in folders whose logs don’t say which they are',
 				none: (agents: string[]) => `use by ${agents.join(', ')} with no record of the folder it was in`,
 				unread: (agents: string[], on: string[]) => `use by ${agents.join(', ')} on ${on.join(', ')}, where it couldn’t be split by folder`,

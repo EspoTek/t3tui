@@ -22,11 +22,11 @@ const need = z.union([
 		kind: z.literal('decide'),
 		id,
 		text: z.string().min(1).max(200).describe('The question as you would ask it, in one sentence that names the actual thing.'),
-		why: z.string().min(1).max(900).describe('All they need to answer it, having forgotten the thread: what the thing does for them or their customers, what follows from each answer, what is recommended. Markdown.'),
+		why: z.string().min(1).max(900).describe('All they need to answer it, having forgotten the thread: what the thing does for them or their customers, what each answer costs and brings, with the figures, what is recommended. Markdown.'),
 		answers: z
 			.array(z.object({label: z.string().min(1).max(120).describe('The answer in full, as they would say it: it is sent to the agent as it stands.'), detail: z.string().max(200).nullable()}))
 			.max(4)
-			.describe('Only for a choice between a few things you can name, the recommended one first. [] when the answer is in their head.'),
+			.describe('Only for a choice between a few things you can name, the recommended one first, with one for no or not yet. [] when the answer is in their head.'),
 	}),
 	z.object({
 		kind: z.literal('do'),
@@ -82,14 +82,15 @@ export const pageShape = z.object({
 		until: z.string().max(18).nullable().describe('Not ready, and nothing is theirs: when it will be, short enough for a list: "10:15", "4 January", "parcels, 12 Jan". null when nobody knows, or it is ready, or it waits on them.'),
 		why: z.string().min(1).max(130).describe('In a few words. Ready: what they can count on. Not ready: what is still open: "The release is still being built".'),
 	}),
-	answer: z.string().min(1).max(320).describe('What they read next, in one or two plain sentences. When they asked something: the answer, first the yes, no, number or name. Else: what has come of the thread. Not what settle or yours says already.'),
+	asked: z.string().max(140).nullable().describe('The question the answer is to, in their own words, cut to what they want to know: "How costly would the double-check be with Sonnet?". It stands over the answer. null when their last message asked nothing.'),
+	answer: z.string().min(1).max(320).describe('What they read next, in one or two plain sentences. When they asked something: the answer, and its first words are the figure, the name, the yes or the no they asked for. Else: what has come of the thread. Not what settle or yours says already.'),
 	yours: z
 		.array(need)
 		.max(6)
 		.describe('All that is theirs to decide or do now, the most urgent first. [] when nothing is. Everything that would cost them something if they missed it is here and not in a caption further down. Not what comes on another day (that goes in times, as "yours"), what only matters if something else happens, or what they may as well leave undone.'),
 	results: z.array(result).max(4).describe('What the thread as a whole has given them so far, not just this turn: what exists now that didn\'t, what was found, how it compares. You choose how each is shown: take the form that they\'ll get at a glance. One or two are open, never more than two; what else is worth keeping is folded.'),
 	corrected: z.array(z.object({was: z.string().max(160), now: z.string().max(200)})).max(3).describe('What the page, the news or a reply told them that has turned out wrong, and that they could still be going by. [] nearly always. What was right then and has moved on is not wrong.'),
-	layout: z.array(z.array(z.string()).min(1).max(3)).max(6).describe('Where it goes under the answer: rows from top to bottom, each with the ids that stand side by side in it. "yours" stands for all that is theirs and goes in the first row, alone or beside what they look at to answer it. Every result once. A wide table gets a row to itself.'),
+	layout: z.array(z.array(z.string()).min(1).max(3)).max(6).describe('Where it goes under the answer: rows from top to bottom, each with the ids that stand side by side in it. "yours" stands for all that is theirs and goes in the first row, alone or beside a small result they compare to answer it. What the answer rests on comes before the other results. Every result once. A table of more than four columns gets a row to itself.'),
 });
 export type Page = z.output<typeof pageShape>;
 export type PageNeed = Page['yours'][number];

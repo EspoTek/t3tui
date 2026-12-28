@@ -3,7 +3,8 @@
 // nobody up and so never take the input from under what you are typing.
 // Each step waits for what it changed (workspace.tsx), never a sleep.
 //   npx tsx tests/page-screen-test.tsx
-import {check, done, said, snapshot, start, thread} from './workspace.tsx';
+import {DatabaseSync} from 'node:sqlite';
+import {check, done, LOG, said, snapshot, start, thread} from './workspace.tsx';
 import {until} from './until.mts';
 import {page, PAGE, READY} from './pages.mts';
 import type {Desk, Need} from '../src/desk/desk.ts';
@@ -11,6 +12,7 @@ import type {Msg, Question, SecretRequest, Snapshot, Standing, Thread, ThreadDet
 
 const {EMPTY, isErrand} = await import('../src/desk/desk.ts');
 const {copy} = await import('../src/ui/copy.ts');
+const {foldKey} = await import('../src/ui/pageRows.ts');
 const {ARM_MS} = await import('../src/ui/prompts.tsx');
 const {MOD} = await import('../src/ui/ui.tsx');
 
@@ -175,7 +177,7 @@ const up = {meta: true, upArrow: true};
 {
 	const gone: string[] = [];
 	const settled: string[] = [];
-	const ws = await start(withA(detail({...desk, needs: [plug]}))(snapshot()), 'A', {dismissNeeds: (_t: string, n: Need[]) => void gone.push(...n.map(x => x.key)), checkFinished: () => Promise.resolve({finished: true, why: ''}), settle: (t: string) => (settled.push(t), Promise.resolve())});
+	const ws = await start(withA(detail({...desk, needs: [plug]}))(snapshot()), 'A', {dismissNeeds: (_t: string, n: Need[]) => void gone.push(...n.map(x => x.key)), checkFinished: () => ({finished: true}), settle: (t: string) => (settled.push(t), Promise.resolve())});
 	await ws.when(onPage);
 	await ws.click('×');
 	await until(() => gone.length > 0);
@@ -284,6 +286,18 @@ const up = {meta: true, upArrow: true};
 	check('the list says of each thread how it stands, what needs you before what doesn’t', at.every((n, i) => n > (at[i - 1] ?? -1)), {at, s});
 	check('one that failed says so, one that has just stopped too, and one you kicked nothing', s.includes('failed') && s.includes('◌ Just finished') && !s.includes('3 for you'), s);
 	ws.stop();
+}
+
+// ---- what you do on a page is logged, for finding out what it lacks -----------------------------
+{
+	const db = new DatabaseSync(LOG, {readOnly: true});
+	const seen = db.prepare('SELECT what, about, ms, thread, run, cols, rows FROM seen ORDER BY id').all() as {what: string; about: string | null; ms: number | null; thread: string; run: string | null; cols: number; rows: number}[];
+	db.close();
+	const has = (what: string, about: string | null = null) => seen.some(s => s.what === what && s.about === about && s.thread === 'A' && s.run === 'r1' && s.cols > 0 && s.rows > 0);
+	check('what you open, answer, dismiss and settle, and that you went on to the conversation', has('unfold', foldKey('how')) && has('done', 'page:plug') && has('dismiss', 'page:plug') && has('settle', 'ready') && has('conversation') && has('words', 'page:n1'), seen);
+	check('but no words of yours', !JSON.stringify(seen).includes('192.168.1.4'), seen);
+	const read = seen.filter(s => s.what === 'read');
+	check('and how long you had a page before you, when that was longer than a glance', read.length > 0 && read.every(s => s.ms! >= 1000 && s.ms! < 120_000), read);
 }
 
 done();

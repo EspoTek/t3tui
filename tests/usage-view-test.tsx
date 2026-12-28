@@ -383,6 +383,32 @@ const summaryShown = (s: string) => s.includes(copy.usage.summary.title);
 	ui.stop();
 }
 {
+	// t3tui's own use: US$2 a day of Sonnet on desktop for the last 3 days, all of it in Claude's 7-day window.
+	const mine = {agent: 't3tui', model: 'claude-sonnet-5-6', usd: 2, tokens: 90_000};
+	const all = makeReport(now, {windows: U.windowRefs(limits), failed: []});
+	const own: UsageReport = {
+		...all,
+		entities: all.entities.map(e => (e.id === 'desktop' ? {...e, daily: Object.fromEntries(Object.entries(e.daily).map(([day, spend]) => [day, U.lastDays(all, 3).includes(day) ? [...spend, mine] : spend]))} : e)),
+		windows: all.windows.map(w => ({...w, byEntity: {...w.byEntity, desktop: [...w.byEntity['desktop']!, {...mine, usd: 6}]}})),
+	};
+	const week = U.splitOf(own, limit('claude', '7d'));
+	const part = U.ownPoints(week)!;
+	check('own: its points of a limit are its part of the $ in it', week.state === 'split' && week.total === 1006 && Math.abs(part.points - (6 / 1006) * 40) < 1e-9 && !part.most, JSON.stringify(part));
+	same('own: its $ over the days asked for', [U.ownOver(own, U.lastDays(own, 7)), U.ownOver(own, U.lastDays(own, 1))], [6, 2]);
+	const row = U.projectsOf(own, []).list.find(p => p.kind === 'own');
+	same('own: a row of its own among the projects, not under those with none', [row?.parts.map(p => p.label), U.sumOf(row!.parts, U.lastDays(own, 7))?.usd], [['desktop'], 6]);
+	const ui = await start(async () => own, own);
+	let s = await ui.screenWhen(summaryShown);
+	check('own: the summary says what t3tui itself used, of the limit and in US$', lineWith(s, copy.usage.ownLong, '0.2 of the 40% used in Claude 7-day', 'US$6.00 in 7 days', 'US$6.00 in 30 days') !== '', s);
+	await ui.press('3');
+	s = await ui.screenWhen(x => x.includes(copy.usage.projects.title));
+	check('own: and it is among the projects', lineWith(s, copy.usage.projects.kinds.own, '$6.00') !== '', s);
+	ui.stop();
+	const none = await start(async () => all, all);
+	check('own: with no pages written anywhere nothing is said of it', !(await none.screenWhen(summaryShown)).includes(copy.usage.ownLong));
+	none.stop();
+}
+{
 	// A kept report shows at once, with no read, and r reads again.
 	let reads = 0;
 	const ui = await start(async () => (reads++, report), report);

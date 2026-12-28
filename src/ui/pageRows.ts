@@ -196,7 +196,10 @@ export const standingRows = (s: Standing, why: string, w: number, key: string): 
 	const from = widthOf([chip]) + 2;
 	return plainRows(why, Math.max(12, w - from - (right.length ? widthOf(right) + 2 : 0)), {}).map((row, i) => (i ? [{text: ' '.repeat(from), chrome: true}, ...row] : ends(w, [chip, {text: '  ', chrome: true}, ...row], right)));
 };
+// What you had asked stands over the answer: you may be back hours later. Pages from
+// before build 128 don't say.
 const answerRows = (p: Page, w: number, old: boolean): Row[] => [
+	...(p.asked ? under({text: '▌ ', color: old ? c.muted : look.leadEdge}, plainRows(copy.page.asked(plain(p.asked)), w - 3, {color: c.muted}), true).map(row => fit(row, w, old ? undefined : look.leadBg)) : []),
 	...under({text: '▌ ', color: old ? c.muted : look.leadEdge}, prose(p.answer, w - 3), true).map(row => fit(row.map(s => (s.link || s.chrome ? {...s, bold: true} : {...s, bold: true, color: old ? c.muted : look.leadStrong})), w, old ? undefined : look.leadBg)),
 	...p.corrected.flatMap(x => [...under({text: '✗ ', color: c.err}, plainRows(plain(x.was), w - 2, {color: c.muted, strikethrough: true})), ...under({text: '  '}, prose(x.now, w - 2))]),
 ];

@@ -94,9 +94,6 @@ export const localModels = (snap: Snapshot): ModelOffer[] | null => {
 export const samePreference = (a: DefaultModel, b: DefaultModel) =>
 	a.kind === 'last' ? b.kind === 'last' : b.kind === 'model' && a.instanceId === b.instanceId && a.model === b.model && a.effort === b.effort;
 
-// A local CLI uses its own sign-in, never a custom T3 provider instance.
-export const canClassify = (m: ModelOffer) => ['claudeAgent', 'codex', 'antigravity'].includes(m.providerInstanceId);
-
 export const defaultModelOf = (dm: DefaultModel, models: ModelOffer[]) =>
 	dm.kind === 'model' ? models.find(m => m.providerInstanceId === dm.instanceId && (m.id === dm.model || m.aliases.includes(dm.model))) : undefined;
 

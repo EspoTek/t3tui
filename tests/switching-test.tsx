@@ -56,7 +56,7 @@ for (const [name, open, shows] of dialogs) {
 
 // ---- a click in the thread list ---------------------------------------------------------
 {
-	const ws = await start(snapshot(), 'A', {checkFinished: () => new Promise(() => {})});
+	const ws = await start(snapshot(), 'A', {checkFinished: () => ({finished: false, known: true, why: 'It is open.'})});
 	await ws.when(inAlpha);
 	await ws.type('for Alpha');
 	await ws.click('Bravo');
@@ -80,10 +80,10 @@ for (const [name, open, shows] of dialogs) {
 	await ws.click('Bravo');
 	await ws.when(inBravo);
 	await ws.chord('s');
-	await ws.when(x => x.includes(copy.settleCheck.checkingTitle));
+	await ws.when(x => x.includes(copy.settleCheck.title));
 	await ws.click('Alpha');
 	s = await ws.screen();
-	check('while a thread is being settled a click moves nothing', s.includes(copy.settleCheck.checkingTitle) && inBravo(s), s);
+	check('while it asks whether to settle a thread a click moves nothing', s.includes(copy.settleCheck.title) && inBravo(s), s);
 	ws.stop();
 }
 

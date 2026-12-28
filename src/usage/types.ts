@@ -143,10 +143,14 @@ export type SourceProgress = {
 // The agents and what each one draws on. `account` is the subscription whose
 // limits it uses, 'by model' for one signed in to several (Hermes: see
 // accountOf), or null for none, or none known. `billed` marks real money.
+// t3tui's own use of Claude, for the pages of your threads (src/pages/log.ts), is an agent
+// of its own on the machine that wrote them.
+export const OWN = 't3tui';
 type AgentInfo = {label: string; account: WindowRef['account'] | 'by model' | null; billed: boolean};
 export const AGENTS: Record<string, AgentInfo> = {
 	claude: {label: 'Claude Code', account: 'claude', billed: false},
 	'claude-cli': {label: 'Claude (chad_llm)', account: 'claude', billed: false},
+	[OWN]: {label: 't3tui', account: 'claude', billed: false},
 	codex: {label: 'Codex', account: 'codex', billed: false},
 	antigravity: {label: 'Antigravity', account: 'agy', billed: false},
 	hermes: {label: 'Hermes', account: 'by model', billed: false},

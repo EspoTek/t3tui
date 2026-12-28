@@ -3,7 +3,7 @@
 // pane. Only rows; no terminal.
 //   npx tsx tests/page-rows-test.mts
 import {EMPTY, type Desk, type Need} from '../src/desk/desk.ts';
-import type {PageResult} from '../src/pages/page.ts';
+import type {Page, PageResult} from '../src/pages/page.ts';
 import {copy} from '../src/ui/copy.ts';
 import type {Standing} from '../src/ui/model.ts';
 import {deskAction, foldKey, pageRows, standingText, widthOf, workRows, type PageLook} from '../src/ui/pageRows.ts';
@@ -48,6 +48,11 @@ const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n
 	check('one you can settle says so, with the key that does', falling(s, 'READY TO SETTLE', 'It is live, and nothing is running.', 'cmd+s settles it'), s);
 	const names = (['ready', 'yours', 'later', 'writing'] as const).map(l => standingText({look: l, count: 3, until: '13:30'} as Standing));
 	check('every way it can stand has its words', names.join() === 'Ready to settle,3 for you,Not yet: 13:30,Just finished' && standingText({look: 'later', until: null}) === 'Not yet', names);
+	const line = (s: string, x: string) => s.split('\n').findIndex(l => l.includes(x));
+	check('what you had asked is right over the answer', line(s, copy.page.asked('Is the scan fast now?')) === line(s, 'The scan is fast now') - 1, s);
+	const {asked: _, ...older} = READY;
+	const quiet = [page({asked: null}), older as Page].map(p => text(pageRows(look({desk: desk({page: {page: p, run: 'r1', at: NOW}})}), 120).rows));
+	check('and nothing is when you asked nothing, or the page is from before it was said', quiet.every(q => !q.includes('You asked') && q.includes('The scan is fast now')), quiet[1]);
 	const wrong = text(pageRows(look({desk: desk({page: {page: page({corrected: [{was: 'It takes a minute', now: 'It takes **an hour**'}]}), run: 'r1', at: NOW}})}), 120).rows);
 	check('what it takes back is under the answer', falling(wrong, 'The scan is fast now', '✗ It takes a minute', 'It takes an hour', 'Shall I deploy it?'), wrong);
 }

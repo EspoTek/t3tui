@@ -3,6 +3,7 @@ import type {Page} from '../src/pages/page.ts';
 
 export const PAGE: Page = {
 	settle: {ready: false, until: null, why: 'The new version waits for your yes.'},
+	asked: 'Is the scan fast now?',
 	answer: 'The scan is fast now: 25 ms, down from four minutes.',
 	yours: [
 		{kind: 'decide', id: 'deploy', text: 'Shall I deploy it?', why: 'It passed on **both** servers.', answers: [{label: 'Yes, deploy it', detail: 'About a minute.'}, {label: 'Not yet', detail: null}]},

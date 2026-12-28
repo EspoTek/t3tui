@@ -20,7 +20,7 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {useLine, DefaultMachineDialog, DefaultModeDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, preferenceAt, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleCheckPanel, SettleDialog, SettledPanel, defaultMachineOf, effortFor, settleCheckRows, settleDialogRows, settledRows, type MoveList} from './dialogs.tsx';
+import {useLine, DefaultMachineDialog, DefaultModeDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleDialog, SettledPanel, SettlingPanel, defaultMachineOf, effortFor, settleDialogRows, settledRows, settlingRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -39,16 +39,20 @@ import {FindBar} from './FindBar.tsx';
 import {ConversationBar, PageView, type PaneMouse} from './PageView.tsx';
 import {deskAction, foldKey, type DeskAction} from './pageRows.ts';
 import {hidePages, pagesHidden} from './deskStore.ts';
+import {logSeen, type Seen} from '../pages/log.ts';
 import {EMPTY, isErrand, type Desk, type Need} from '../desk/desk.ts';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
-import {canClassify, defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
+import {defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
 import {initialState as noUpdate} from '../update/policy.ts';
+
+// A page you only passed on the way to another isn't one you read.
+const GLANCE_MS = 1000;
 
 // Where settling a thread is up to (see settleFlow in Workspace).
 type SettleFlow =
-	| {phase: 'checking' | 'settling'; thread: Thread; since: number}
-	| {phase: 'asking'; thread: Thread; checked: boolean; why: string}
+	| {phase: 'asking'; thread: Thread; known: boolean; why: string}
+	| {phase: 'settling'; thread: Thread; since: number}
 	| {phase: 'settled'; thread: Thread; celebration: Celebration};
 
 // 'search' is the search screen and 'done' the page after sending to a thread
@@ -163,17 +167,16 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [asideScroll, setAsideScroll] = useState(0);
 	const asideAsk = useRef(0);
 	// Settling a thread, a modal run that holds the keyboard until it is over:
-	// checking whether the thread is finished, asking about one that isn't (or
-	// couldn't be checked: `checked` false), settling it, then a celebration.
+	// asking about one that isn't finished (or that has no page to tell by: `known`
+	// false), settling it, then a celebration.
 	// It opens over whatever is there, the search screen included, so it is
-	// kept apart from `dialog`. `flowRun` counts runs: a check or a settle that
-	// comes back after its run was cancelled changes nothing.
+	// kept apart from `dialog`. `flowRun` counts runs: a settle that comes back after
+	// its run was over changes nothing.
 	const [settleFlow, setSettleFlow] = useState<SettleFlow | null>(null);
 	const flowRun = useRef(0);
-	// Tracks an active checking/asking flow synchronously so a fast double ⌘S
-	// before SettleCheckPanel mounts aborts the in-flight check and settles
-	// instead of starting a second check and leaking the first controller.
-	const settleRef = useRef<{threadId: string; abort: AbortController | null} | null>(null);
+	// The same as it is this moment, for a second ⌘S that comes before the panel of the
+	// first is on screen to take it: `sent` once T3 has been told to settle it.
+	const settleRef = useRef<{threadId: string; sent: boolean} | null>(null);
 	const lastCelebration = useRef<string | null>(null);
 	// The machine the project list, New project and Import from GitHub are for.
 	const [listMachine, setListMachine] = useState<string | null>(null);
@@ -312,7 +315,6 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => () => {
 		timers.current.forEach(clearTimeout);
 		warmUsage.current?.abort.abort();
-		settleRef.current?.abort?.abort();
 	}, []);
 
 	// Keep the usage report warm in the background while connected so ⌘U is instant.
@@ -716,7 +718,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// someone answering it elsewhere; kicked; settled), no longer needs you:
 	// the all-done page offers what else does. Not over something else in its
 	// place (the new-thread screen, a dialog, its terminal). Settling holds the
-	// screen for its check and its celebration, so a thread settled out of
+	// screen for its question and its celebration, so a thread settled out of
 	// Needs attention gets the page once that is over.
 	const section = current ? sectionOf(current) : null;
 	const blocked = !!draft || !!dialog || term.focused;
@@ -823,16 +825,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const endSettle = () => {
 		flowRun.current++;
-		settleRef.current?.abort?.abort();
 		settleRef.current = null;
 		setSettleFlow(null);
 	};
-	// Sends the settle of a thread the check found finished, or that you said
-	// to settle when asked, and on success plays a celebration. A settle T3
+	// Sends the settle of a thread that is finished, or that you said to settle
+	// when asked, and on success plays a celebration. A settle T3
 	// refuses ends the run and says why.
 	const settleNow = (t: Thread) => {
-		settleRef.current?.abort?.abort();
-		settleRef.current = null;
+		settleRef.current = {threadId: t.id, sent: true};
 		const run = ++flowRun.current;
 		setSettleFlow({phase: 'settling', thread: t, since: Date.now()});
 		setBroughtOut(t.id);
@@ -849,47 +849,30 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			},
 		);
 	};
-	// Settles without the check (⌘S again while it checks or asks, and
-	// /force-settle): the panel closes at once, any in-flight check is aborted
-	// as Esc aborts it, and the thread is put away with a note and no
-	// celebration, the way unsettling brings one back.
+	// Settles without the check (⌘S again while it asks, and /force-settle): the panel
+	// closes at once, and the thread is put away with a note and no celebration, the way
+	// unsettling brings one back.
 	const quickSettle = (t: Thread) => {
 		endSettle();
 		setBroughtOut(t.id);
 		showToast(copy.toasts.settled(t.title));
 		act(backend.settle(t.id));
 	};
-	// Settling checks first whether the thread's work is finished (see
-	// finished.ts), which takes a few seconds behind a modal panel. A finished
-	// thread is settled; any other is asked about, and so is one the check
-	// couldn't tell about, with what went wrong. ⌘S again, while it checks or
-	// asks, cancels the check and settles the thread there and then (quickSettle).
+	// A thread that is finished by its page is settled there and then. Any other is asked
+	// about, with what is still open or why that can't be told, and ⌘S again settles it.
 	const toggleSettle = (t: Thread) => {
 		if (t.status === 'settled') {
 			showToast(copy.toasts.unsettled);
 			return act(backend.unsettle(t.id));
 		}
-		if (settleRef.current?.threadId === t.id) return quickSettle(t);
-		settleRef.current?.abort?.abort();
-		const run = ++flowRun.current;
-		const abort = new AbortController();
-		settleRef.current = {threadId: t.id, abort};
-		setSettleFlow({phase: 'checking', thread: t, since: Date.now()});
-		backend.checkFinished(t.id, abort.signal).then(
-			verdict => {
-				if (flowRun.current !== run) return;
-				if (verdict.finished) settleNow(t);
-				else {
-					settleRef.current = {threadId: t.id, abort: null};
-					setSettleFlow({phase: 'asking', thread: t, checked: true, why: verdict.why});
-				}
-			},
-			(e: Error) => {
-				if (flowRun.current !== run) return;
-				settleRef.current = {threadId: t.id, abort: null};
-				setSettleFlow({phase: 'asking', thread: t, checked: false, why: copy.settleCheck.failed(e.message)});
-			},
-		);
+		const under = settleRef.current;
+		if (under?.threadId === t.id) return under.sent ? undefined : quickSettle(t);
+		const check = backend.checkFinished(t.id);
+		noted('settle', {thread: t.id, about: check.finished ? 'ready' : check.known ? 'open' : 'no page'});
+		if (check.finished) return settleNow(t);
+		flowRun.current++;
+		settleRef.current = {threadId: t.id, sent: false};
+		setSettleFlow({phase: 'asking', thread: t, known: check.known, why: check.why});
 	};
 	// ⌘T for the shell on the thread's machine, ⌘⇧T for the one on this
 	// machine. Each shows and focuses its terminal, hides it when it is
@@ -1094,14 +1077,38 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// the conversation.
 	const hasPage = !!current && !!detail && (desk.page !== null || (detail.noPage === null && (desk.going !== null || !!desk.reply?.byYou || desk.needs.length > 0)));
 	const onPage = !!view && hasPage && dialog !== 'find' && swapped.has(current!.id) === pagesOff;
-	const showConversation = (to: boolean) =>
-		current &&
+	// What you do with the pages goes in the log of this machine, to find out what they lack
+	// (src/pages/log.ts). A checkout keeps none. One that can't be kept is said, and stops
+	// nothing.
+	const noted = (what: Seen['what'], more: {about?: string; ms?: number; thread?: string; run?: string} = {}) => {
+		const thread = more.thread ?? current?.id;
+		if (!thread || (!release && !process.env['T3TUI_LOG'])) return;
+		try {
+			logSeen({what, thread, run: more.run ?? (thread === current?.id ? (desk.page?.run ?? null) : null), about: more.about, ms: more.ms, cols: W, rows: H});
+		} catch (e) {
+			showToast(copy.page.notLogged((e as Error).message), c.err, 10_000);
+		}
+	};
+	const reading = onPage && desk.current ? desk.page : null;
+	useEffect(() => {
+		if (!reading || !current) return;
+		const thread = current.id;
+		const since = Date.now();
+		return () => {
+			const ms = Date.now() - since;
+			if (ms >= GLANCE_MS) noted('read', {ms, thread, run: reading.run});
+		};
+	}, [current?.id, reading?.at]);
+	const showConversation = (to: boolean) => {
+		if (!current) return;
+		if (to && onPage) noted('conversation');
 		setSwapped(all => {
 			const next = new Set(all);
 			if (to === pagesOff) next.delete(current.id);
 			else next.add(current.id);
 			return next;
 		});
+	};
 	// The keys go back to the input, or the prompt in its place, from the
 	// terminal or the thread list.
 	const takeKeys = () => {
@@ -1117,6 +1124,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	};
 	const goTo = (id: string | null) => {
 		if (id !== null && listed.some(n => n.key === id)) return goToAsk(id);
+		if (id !== null) noted('unfold', {about: id});
 		// Away from what needs you, its prompt goes too, unless it was up by itself.
 		setAskFirst(null);
 		setOnLine(id);
@@ -1135,17 +1143,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const all = (desk.page?.page.results ?? []).filter(r => unfolded.has(foldOf(r.id)) !== (onLine === foldKey(r.id))).map(r => r.id);
 		return new Set(all);
 	}, [desk.page, unfolded, onLine, current?.id]);
-	const toggleFold = (id: string) =>
+	const toggleFold = (id: string) => {
+		if (!foldsOpen.has(id)) noted('unfold', {about: foldKey(id)});
 		setUnfolded(all => {
 			const next = new Set(all);
 			if (!next.delete(foldOf(id))) next.add(foldOf(id));
 			return next;
 		});
+	};
 	const dismissNeed = (key: string) => {
 		const need = listed.find(n => n.key === key);
 		if (!need || !current) return;
 		if (onLine === key) goTo(null);
 		answeredAskAt.current = Date.now();
+		noted('dismiss', {about: key});
 		backend.dismissNeeds(current.id, [need]);
 		showToast(copy.desk.dismissed);
 	};
@@ -1161,6 +1172,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (!request) return showToast(copy.desk.unanswerable);
 		answeredAskAt.current = Date.now();
 		if (onLine === key) goTo(null);
+		noted('done', {about: key});
 		act(backend.answerQuestion(request, {[key]: copy.desk.doneIt}));
 	};
 	// What a click on the page or the line over the conversation does.
@@ -1173,6 +1185,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			case 'dismiss':
 				return dismissNeed(on);
 			case 'passed':
+				if (!passedOpen) noted('passed');
 				return setPassedOpen(x => !x);
 			case 'fold':
 				return toggleFold(on);
@@ -1506,6 +1519,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return showToast(waiting ?? copy.connection.starting);
 		}
 		setScroll(null);
+		if (onPage) noted('wrote');
 		act(sendTo(current.id, text));
 	};
 	// A message goes with the images whose labels are in it. If T3 refuses it,
@@ -1706,7 +1720,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useChords((input, key) => {
 		// While a thread is being settled no shortcut acts here: the panel on
 		// screen takes every key, ⌘S included (a second ⌘S settles the thread
-		// without waiting for the check), and nothing moves out from under it.
+		// it asks about), and nothing moves out from under it.
 		if (settleFlow) return false;
 		// On the search screen, kick and settle act on the thread highlighted there.
 		if (dialog === 'search' && (input.toLowerCase() === 'k' || input.toLowerCase() === 's')) return false;
@@ -1909,6 +1923,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (own) return onDesk(own);
 		const target = linkTarget(raw);
 		if (!target) return;
+		if (onPage) noted('link', {about: raw});
 		const thread = () => {
 			if (!t) throw new Error(`openLink: a link to a ${target.kind} with no thread open (${raw})`);
 			return t;
@@ -2463,15 +2478,14 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		overlay = <DefaultModeDialog size={dialogSize} current={s.defaultMode} onPick={m => saveSettings({...s, defaultMode: m}, 2)} onClose={() => (setSettingsRow(2), setDialog('settings'))} />;
 	} else if (dialog === 'defaultModel' && shownSettings && localModels(snap)) {
 		const s = shownSettings;
-		const {list, index, models: entries} = preferenceAt(s, settingsRow);
-		const settle = list === 'settleModels';
+		const entries = s.defaultModels;
+		const index = settingsRow - MODEL_ROW;
 		const dm = entries[index];
 		const choose = (entry: DefaultModel) => {
 			if (entries.some((other, i) => i !== index && samePreference(other, entry))) return showToast(copy.settings.duplicate, c.err);
-			saveSettings({...s, [list]: entries.toSpliced(index, 1, entry)}, settingsRow);
+			saveSettings({...s, defaultModels: entries.toSpliced(index, 1, entry)}, settingsRow);
 		};
-		const local = localModels(snap)!;
-		const models = settle ? local.filter(canClassify) : local;
+		const models = localModels(snap)!;
 		const here = snap.machines.find(m => m.local)!.id;
 		overlay = (
 			<ModelDialog
@@ -2482,10 +2496,10 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				usage={snap.usage}
 				currentModel={dm ? defaultModelOf(dm, models) ?? null : null}
 				currentEffort={dm?.kind === 'model' ? dm.effort : null}
-				title={copy.settings.modelRow(list, index)}
-				subtitle={settle ? copy.settings.settleSubtitle : copy.settings.modelSubtitle}
+				title={copy.settings.modelRow(index)}
+				subtitle={copy.settings.modelSubtitle}
 				footer={copy.settings.modelFooter}
-				last={settle ? null : {current: dm?.kind === 'last', label: copy.settings.lastModel, hint: copy.settings.lastModelHint, onPick: () => choose({kind: 'last'})}}
+				last={{current: dm?.kind === 'last', label: copy.settings.lastModel, hint: copy.settings.lastModelHint, onPick: () => choose({kind: 'last'})}}
 				onPick={(m, e) => choose({kind: 'model', instanceId: m.providerInstanceId, model: m.id, effort: e})}
 				onClose={() => setDialog('settings')}
 			/>
@@ -2626,6 +2640,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					onSubmit={answers => {
 						leave();
 						answeredAskAt.current = Date.now();
+						for (const [id, said] of Object.entries(answers)) noted(items.find(i => i.id === id)?.options.some(o => o.label === said) ? 'picked' : 'words', {about: id});
 						act(backend.answerQuestion(request, answers));
 					}}
 					onCancel={() => {
@@ -2713,7 +2728,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		<SettleDialog
 			width={mainW}
 			thread={settleFlow.thread.title}
-			checked={settleFlow.checked}
+			known={settleFlow.known}
 			why={settleFlow.why}
 			onSettle={() => settleNow(settleFlow.thread)}
 			onQuickSettle={() => quickSettle(settleFlow.thread)}
@@ -2722,7 +2737,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	) : settleFlow.phase === 'settled' ? (
 		<SettledPanel width={mainW} threadId={settleFlow.thread.id} thread={settleFlow.thread.title} celebration={settleFlow.celebration} onDone={endSettle} />
 	) : (
-		<SettleCheckPanel width={mainW} thread={settleFlow.thread.title} settling={settleFlow.phase === 'settling'} since={settleFlow.since} onQuickSettle={() => quickSettle(settleFlow.thread)} onCancel={endSettle} />
+		<SettlingPanel width={mainW} thread={settleFlow.thread.title} since={settleFlow.since} />
 	);
 	if (settlePanel) {
 		overlay = settlePanel;
@@ -2748,7 +2763,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			? settleDialogRows(settleFlow.thread.title, settleFlow.why, mainW)
 			: settleFlow.phase === 'settled'
 				? settledRows()
-				: settleCheckRows(settleFlow.thread.title, mainW);
+				: settlingRows(settleFlow.thread.title, mainW);
 	if (searching) {
 		const withThread = (id: string, fn: (t: Thread) => void) => {
 			const t = snap.threads.find(x => x.id === id);

@@ -33,8 +33,8 @@ const throws = (name: string, fn: () => unknown, says: string) => {
 
 const F = '/x/settings.json';
 same('parse: last and last', parseSettings('{"defaultMachine": "last", "defaultProject": "last"}', F), UNSET);
-same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
-same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels});
+same('parse: a machine and No project', parseSettings('{"defaultMachine": "env-omarchy", "defaultProject": "none"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}]});
+same('parse: a machine and one of its projects', parseSettings('{"defaultMachine": "env-mini", "defaultProject": "p-t3tui"}', F), {defaultMachine: {kind: 'machine', environmentId: 'env-mini'}, defaultProject: {kind: 'project', projectId: 'p-t3tui'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}]});
 const LL = '"defaultMachine": "last", "defaultProject": "last"';
 same('parse: the last used model', parseSettings(`{${LL}, "defaultModel": "last"}`, F), UNSET);
 same('parse: a model and its effort', parseSettings(`{${LL}, "defaultModel": {"instanceId": "claudeAgent", "model": "claude-opus-5-5", "effort": "high"}}`, F).defaultModels[0], {kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'});
@@ -60,7 +60,7 @@ same('read: no file is last and last', readSettings(file), UNSET);
 const ours: Settings = {...UNSET, defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultModels: [{kind: 'model', instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}]};
 await writeSettings(ours, file);
 same('write: read back as written', readSettings(file), ours);
-same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none', defaultModels: [{instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}], settleModels: [{instanceId: 'claudeAgent', model: 'haiku', effort: null}]});
+same('write: as the file documents it', JSON.parse(readFileSync(file, 'utf8')), {defaultMachine: 'env-omarchy', defaultProject: 'none', defaultModels: [{instanceId: 'claudeAgent', model: 'claude-opus-5-5', effort: 'high'}]});
 same('write: leaves nothing else in the folder', readdirSync(join(dir, 'sub')), ['settings.json']);
 check('write: the last used mode is left out, for a t3tui that doesn’t know the setting', !settingsText(ours).includes('defaultMode"'));
 same('write: a mode you chose', JSON.parse(settingsText({...ours, defaultMode: {kind: 'mode', mode: 'auto'}})).defaultMode, 'auto');
@@ -83,7 +83,7 @@ const mini = machine('local', 'mini', {local: true});
 const omarchy = machine('env-omarchy', 'omarchy');
 const projects = [project('t3tui', 'local', 300), project('shop', 'local', 100), project('notes', 'env-omarchy', 200), project('scratch-o', 'env-omarchy', 50, true)];
 const inT3tui = thread('a', 'local', 't3tui', 1000);
-const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}], settleModels: UNSET.settleModels};
+const onOmarchy: Settings = {defaultMachine: {kind: 'machine', environmentId: 'env-omarchy'}, defaultProject: {kind: 'none'}, defaultMode: {kind: 'last'}, defaultModels: [{kind: 'last'}]};
 const at = (s: Settings, snap: Snapshot, from: Thread | null) => {
 	const {start, missed} = newThreadStart(s, snap, from);
 	return {start: start.kind === 'project' ? `project ${start.project.id}` : start.kind === 'scratch' ? `make No project on ${start.machine.name}` : start.kind === 'wait' ? `wait for ${start.machine}` : 'nothing', missed};
@@ -149,8 +149,7 @@ same('no effort: the model, with the agent’s own effort', picked({...UNSET, de
 
 const priority: Settings = {...UNSET, defaultModels: [...opusHigh.defaultModels, {kind: 'model', instanceId: 'codex', model: 'gpt-6.1-sol', effort: 'high'}, {kind: 'last'}]};
 same('priority round trip with efforts and last', parseSettings(settingsText(priority), F), priority);
-throws('no last for classifiers', () => parseSettings(`{${LL}, "settleModels": ["last"]}`, F), 'settleModels[0]');
-throws('empty classifier list', () => parseSettings(`{${LL}, "settleModels": []}`, F), 'non-empty list');
+same('what checked whether a thread was finished is read over, and goes with the next save', settingsText(parseSettings(`{${LL}, "settleModels": [{"instanceId": "claudeAgent", "model": "haiku", "effort": null}]}`, F)), settingsText(UNSET));
 throws('empty list', () => parseSettings(`{${LL}, "defaultModels": []}`, F), 'non-empty list');
 throws('both formats', () => parseSettings(`{${LL}, "defaultModel": "last", "defaultModels": ["last"]}`, F), 'both');
 throws('invalid second entry', () => parseSettings(`{${LL}, "defaultModels": ["last", {}]}`, F), 'defaultModels[1]');

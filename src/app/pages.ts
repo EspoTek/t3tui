@@ -2,7 +2,7 @@
 // with a bundle of its own in a release: it runs all the time, and without the rest of
 // t3tui it takes a third less memory.
 import {fileURLToPath} from 'node:url';
-import {findClaude} from '../pages/write.ts';
+import {findClaude} from '../pages/claude.ts';
 import {runWriter} from '../pages/writer.ts';
 
 declare const __T3TUI_PAGES__: boolean | undefined;

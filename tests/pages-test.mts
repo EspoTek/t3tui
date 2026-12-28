@@ -1,18 +1,21 @@
 // What writes the pages (`t3tui pages run`, src/pages): which threads it takes and when,
-// what it gives Claude to read, what it makes of the answer, and where the page ends up.
+// what it gives Claude to read, what it makes of the answer, where the page ends up, and
+// what is kept of all that.
 // Against a T3 database of this test's own and a made-up claude; nothing is asked of the
 // real one.
 //   npx tsx tests/pages-test.mts
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {gunzipSync} from 'node:zlib';
 import {until} from './until.mts';
 import {page, PAGE, READY} from './pages.mts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-pages-'));
 process.env['T3CODE_HOME'] = join(dir, 't3');
 process.env['T3TUI_PAGES'] = join(dir, 'pages');
+process.env['T3TUI_LOG'] = join(dir, 'state', 'log.sqlite');
 const {inputFor, TURNS} = await import('../src/pages/brief.ts');
 const {PAGE_SCHEMA} = await import('../src/pages/page.ts');
 const {serviceFile} = await import('../src/pages/service.ts');
@@ -150,27 +153,57 @@ const answers = (all: unknown[]) => {
 	mkdirSync(join(dir, 'answers'));
 	all.forEach((a, i) => writeFileSync(join(dir, 'answers', i === all.length - 1 ? 'last' : String(i)), JSON.stringify(a)));
 };
-const good = (p: object) => ({is_error: false, result: '', structured_output: p});
+const USE = {'claude-sonnet-5-6': {inputTokens: 2, cacheCreationInputTokens: 9000, cacheReadInputTokens: 4000, outputTokens: 1200, costUSD: 0.05, costBasis: 'list'}};
+const good = (p: object) => ({is_error: false, result: '', structured_output: p, modelUsage: USE});
+const ABOUT = {thread: 'T', run: 'T-1', title: 'A thread'};
+// What the log has since it was last looked at.
+let looked = 0;
+const logged = () => {
+	const log = new DatabaseSync(process.env['T3TUI_LOG']!, {readOnly: true});
+	const asks = log.prepare('SELECT * FROM asks WHERE id > ? ORDER BY id').all(looked) as {id: number; thread: string; run: string; title: string; input: Uint8Array; output: string | null; wrong: string | null; at: number; ms: number}[];
+	const spend = log.prepare('SELECT ask, model, input, cache_write AS written, cache_read AS read, output, usd FROM spend WHERE ask > ? ORDER BY ask').all(looked).map(s => ({...s}));
+	log.close();
+	looked = asks.at(-1)?.id ?? looked;
+	return {asks: asks.map(a => ({...a, input: gunzipSync(a.input).toString()})), spend};
+};
 const asked = (i: number) => readFileSync(join(dir, `asked-${i}`), 'utf8');
 const signal = new AbortController().signal;
 {
 	process.env['CLAUDECODE'] = '1';
 	process.env['T3CODE_THREAD_ID'] = 'T';
 	answers([good(PAGE)]);
-	same('a page it wrote is the page', await writePage(claude, 'The thread.', signal), PAGE);
+	same('a page it wrote is the page', await writePage(claude, ABOUT, 'The thread.', signal), PAGE);
 	const args = readFileSync(join(dir, 'args-0'), 'utf8');
 	check('Sonnet is asked, with no tools, no settings of yours and nothing kept', ['--model sonnet', '--tools  ', '--setting-sources  ', '--strict-mcp-config', '--no-session-persistence', '--json-schema'].every(x => args.includes(x)), args.replace(PAGE_SCHEMA, ''));
 	check('the thread is given on stdin, not where other programs can read it', asked(0) === 'The thread.' && !args.includes('The thread.'));
 	check('and nothing says that it runs in an agent’s thread', !/^(CLAUDE|T3CODE_)/m.test(readFileSync(join(dir, 'env-0'), 'utf8')));
 	answers([good(page({settle: {ready: true, until: null, why: 'Done.'}})), good(PAGE)]);
-	await writePage(claude, 'The thread.', signal);
+	logged();
+	await writePage(claude, ABOUT, 'The thread.', signal);
 	check('one that says two things at once is sent back, saying what is wrong', asked(1).includes('something is still theirs to do') && asked(1).startsWith('The thread.'), asked(1));
+	{
+		const {asks, spend} = logged();
+		same('both times are in the log, with the thread, what it was given and what was wrong', asks.map(a => [a.thread, a.run, a.title, a.input === asked(asks.indexOf(a)), a.wrong?.includes('something is still theirs to do') ?? null]), [['T', 'T-1', 'A thread', true, true], ['T', 'T-1', 'A thread', true, null]]);
+		same('and the page as it came back', JSON.parse(asks[1]!.output!), PAGE);
+		same('with what each used, in Claude’s own count', spend.map(({ask: _, ...s}) => s), Array(2).fill({model: 'claude-sonnet-5-6', input: 2, written: 9000, read: 4000, output: 1200, usd: 0.05}));
+	}
 	const fails = async (all: unknown[]) => {
 		answers(all);
-		return writePage(claude, 'The thread.', signal).then(() => '', (e: Error) => e.message);
+		return writePage(claude, ABOUT, 'The thread.', signal).then(() => '', (e: Error) => e.message);
 	};
 	check('but only once', (await fails([good({})])).includes('wrong twice'));
-	check('a limit that has been reached is what it says', (await fails([{is_error: true, result: 'You’ve hit your limit · resets 3pm'}])).includes('You’ve hit your limit'));
+	check('a limit that has been reached is what it says', (await fails([{is_error: true, result: 'You’ve hit your limit · resets 3pm', modelUsage: {}}])).includes('You’ve hit your limit'));
+	const limit = logged();
+	same('which is in the log, and used nothing', [limit.asks.at(-1)!.output, limit.asks.at(-1)!.wrong?.includes('hit your limit'), limit.spend.filter(s => s['ask'] === limit.asks.at(-1)!.id)], [null, true, []]);
+	const odd = await fails([{is_error: false, structured_output: PAGE}]);
+	same('an answer that doesn’t say what it used is no page, and its use is logged as not known', [odd.includes('modelUsage'), logged().spend.map(s => [s['model'], s['usd']])], [true, [['use not reported', null]]]);
+	const slow = new AbortController();
+	writeFileSync(join(dir, 'slow'), '#!/bin/sh\nexec sleep 30\n', {mode: 0o755});
+	const stopped = writePage(join(dir, 'slow'), ABOUT, 'The thread.', slow.signal).then(() => '', (e: Error) => e.name);
+	setTimeout(() => slow.abort(), 100);
+	same('one that is stopped, for an update say, is logged the same way', [await stopped, logged().spend.map(s => s['usd'])], ['AbortError', [null]]);
+	check('no Claude there is said', (await writePage(join(dir, 'nowhere'), ABOUT, 'The thread.', signal).then(() => '', (e: Error) => e.message)).includes('couldn’t run'.replace('’', "'")));
+	check('only you can read the log', statSync(join(dir, 'state')).mode % 0o100 === 0);
 }
 
 // ---- all of it ---------------------------------------------------------------------------------------
@@ -191,7 +224,7 @@ const signal = new AbortController().signal;
 	same('and the index has what the list needs of it', [index.threads['one']!.page?.settle, index.threads['one']!.page?.yours.map(y => y.id)], [PAGE.settle, ['deploy', 'plug']]);
 	same('with every thread that isn’t put away in it', Object.keys(index.threads).sort(), ['busy', 'one', 'stopped', 'two']);
 	check('a page of a thread that is gone goes, and one you put away keeps its own', !existsSync(join(dir, 'pages', fileOf('long'))) && storedPage('settled')?.page.answer === READY.answer);
-	check('only you can read them', (await import('node:fs')).statSync(join(dir, 'pages', fileOf('one'))).mode % 0o100 === 0);
+	check('only you can read them', statSync(join(dir, 'pages', fileOf('one'))).mode % 0o100 === 0);
 	check('a second one doesn’t start beside it', (await runWriter(() => claude, null, () => {}).then(() => '', (e: Error) => e.message)).includes('another one is writing them already'));
 	check('the one an agent woke is still waiting to be quiet', storedPage('two') === null);
 
@@ -199,7 +232,7 @@ const signal = new AbortController().signal;
 	await until(() => storedPage('one')!.run === next);
 	check('the next turn’s page is written from the one before', storedPage('one')!.page.settle.ready && asked(1).includes(PAGE.answer) && asked(1).includes('They are fast too.'), asked(1));
 
-	answers([{is_error: true, result: 'You’ve hit your limit'}]);
+	answers([{is_error: true, result: 'You’ve hit your limit', modelUsage: {}}]);
 	const third = turn('one', 'And the rest?', 'Slow.');
 	await until(() => storedIndex()!.threads['one']!.problem !== null);
 	same('one that can’t be written says why, and keeps the page there was', [storedIndex()!.threads['one']!.problem?.run, storedIndex()!.threads['one']!.problem?.text.includes('hit your limit'), storedPage('one')!.run], [third, true, next]);

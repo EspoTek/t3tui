@@ -24,7 +24,7 @@ const drafts = (s: string) => s.split('\n').filter(l => l.slice(0, 34).includes(
 	await ws.when(inAlpha);
 	for (const k of ['e', 'p', 'w']) {
 		await ws.chord(k);
-		const s = await ws.when(x => x.includes(copy.newThread.onlyThere(k)));
+		const s = await ws.notice(x => x.includes(copy.newThread.onlyThere(k)));
 		check(`in a thread, ⌘${k.toUpperCase()} only says it is for the new-thread screen`, inAlpha(s) && !anyList(s) && s.includes(copy.newThread.onlyThere(k)), s);
 	}
 	await ws.type('one');
@@ -47,7 +47,7 @@ const drafts = (s: string) => s.split('\n').filter(l => l.slice(0, 34).includes(
 	check('⌘N opens the new-thread screen on the default machine, not the thread’s', s.includes(ON_BOX_SCREEN), s);
 	for (const [k, says] of [['k', copy.newThread.notStarted.kick], ['s', copy.newThread.notStarted.settle], ['t', copy.newThread.notStarted.terminal]] as const) {
 		await ws.chord(k);
-		s = await ws.when(x => x.includes(says));
+		s = await ws.notice(x => x.includes(says));
 		check(`there ⌘${k.toUpperCase()} says there is no thread for it yet`, onNew(s) && s.includes(says), s);
 	}
 	check('and asks T3 for nothing', ws.calls.length === 0, ws.calls);

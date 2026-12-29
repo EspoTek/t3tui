@@ -140,7 +140,14 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
 	const stdin = mouseStdin(source as unknown as NodeJS.ReadStream, out);
 	const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
-	out.on('data', (d: Buffer) => term.write(d));
+	const rows = () => Array.from({length: H}, (_, y) => term.buffer.active.getLine(term.buffer.active.baseY + y)!.translateToString(true)).join('\n');
+	// Every frame drawn since the last thing the test did (see notice below).
+	let frames: string[] = [];
+	out.on('data', (d: Buffer) => term.write(d, () => frames.push(rows())));
+	const did = (what: () => unknown) => {
+		frames = [];
+		return acted(what);
+	};
 	const resume: Resume | null = currentId === null ? null : {version: 1, currentId, openDraftId: null, drafts: [], draftCount: 0, typed: []};
 	let app!: Instance;
 	await acted(() => {
@@ -153,19 +160,24 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 			{stdout: out as unknown as NodeJS.WriteStream, stdin, patchConsole: false, exitOnCtrlC: false},
 		);
 	});
-	const key = (input: string, k: Partial<Key> = {}) => acted(() => dispatch(input, {...noKey, ...k}, () => {}));
+	const key = (input: string, k: Partial<Key> = {}) => did(() => dispatch(input, {...noKey, ...k}, () => {}));
 	const screen = async () => {
 		await app.waitUntilRenderFlush();
 		await new Promise<void>(drawn => term.write('', drawn));
-		const lines: string[] = [];
-		for (let y = 0; y < H; y++) lines.push(term.buffer.active.getLine(term.buffer.active.baseY + y)!.translateToString(true));
-		return lines.join('\n');
+		return rows();
 	};
 	// The screen once `shows` holds of it, or as it is when the wait runs out.
 	const when = async (shows: (screen: string) => boolean) => {
 		let last = '';
 		await until(async () => shows((last = await screen())));
 		return last;
+	};
+	// The first frame since the last key or click in which `shows` holds, for a
+	// notice that takes itself down again after a few seconds: on a busy machine
+	// it can be gone before the test looks at the screen, but it was drawn.
+	const notice = async (shows: (screen: string) => boolean) => {
+		await when(() => frames.some(shows));
+		return frames.find(shows) ?? rows();
 	};
 	const type = async (text: string) => {
 		for (const ch of text) await key(ch);
@@ -177,6 +189,7 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 		type,
 		enter,
 		when,
+		notice,
 		screen,
 		// As the t3tui app's window sends ⌘.
 		chord: (letter: string) => key(letter, {super: true}),
@@ -199,12 +212,12 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 			const row = lines.findIndex(l => l.includes(text));
 			if (row === -1) throw new Error(`nothing on screen says ${text}:\n${lines.join('\n')}`);
 			const at = `0;${lines[row]!.indexOf(text) + 1};${row + 1}`;
-			await acted(() => source.write(`\u001b[<${at}M\u001b[<${at}m`));
+			await did(() => source.write(`\u001b[<${at}M\u001b[<${at}m`));
 		},
 		// The wheel turned down over a cell of the screen, counted from 0.
-		wheel: (col: number, row: number, times: number) => acted(() => source.write(`\u001b[<65;${col + 1};${row + 1}M`.repeat(times))),
+		wheel: (col: number, row: number, times: number) => did(() => source.write(`\u001b[<65;${col + 1};${row + 1}M`.repeat(times))),
 		change: (to: (s: Snapshot) => Snapshot) =>
-			acted(() => {
+			did(() => {
 				snap = to(snap);
 				listener();
 			}),

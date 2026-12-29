@@ -218,7 +218,7 @@ const up = {meta: true, upArrow: true};
 	await ws.when(onPage);
 	await ws.click('×');
 	await until(() => gone.length > 0);
-	let s = await ws.when(x => x.includes(copy.desk.dismissed.slice(0, 30)));
+	let s = await ws.notice(x => x.includes(copy.desk.dismissed.slice(0, 30)));
 	check('the cross takes something off, and says that its agent will hear', gone.join() === 'page:plug' && s.includes(copy.desk.dismissed.slice(0, 30)), {gone, s});
 	await ws.change(withA(detail(bare)));
 	s = await ws.when(x => x.includes(copy.page.settles));

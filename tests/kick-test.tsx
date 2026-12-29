@@ -75,7 +75,7 @@ const kicks = (calls: string[]) => calls.filter(x => x.startsWith('setKicked'));
 	const ws = await start(snapshot(), 'A');
 	await ws.when(inAlpha);
 	await ws.chord('k');
-	let s = await ws.when(x => x.includes('Kicked "Alpha"'));
+	let s = await ws.notice(x => x.includes('Kicked "Alpha"'));
 	check('⌘K kicks the thread for good at once, and says how to set a time', kicks(ws.calls).join() === `setKicked A ${KICKED_FOR_GOOD}` && s.includes(copy.toasts.kicked('Alpha', null).slice(-30)), {calls: ws.calls, s});
 	ws.calls.length = 0;
 	const kickUntilKey = () => ws.key('k', {super: true, shift: true});
@@ -127,7 +127,7 @@ const kicks = (calls: string[]) => calls.filter(x => x.startsWith('setKicked'));
 	let s = await ws.when(x => x.includes(copy.sidebar.back(backAt(friday, Date.now(), true))));
 	check('the row of a thread that is kicked until a time says when', s.includes(copy.sidebar.back(backAt(friday, Date.now(), true))), s);
 	await ws.chord('k');
-	await ws.when(x => x.includes(copy.toasts.unkicked('Alpha')));
+	await ws.notice(x => x.includes(copy.toasts.unkicked('Alpha')));
 	check('⌘K brings a kicked one back', kicks(ws.calls).join() === 'setKicked A null', ws.calls);
 	for (const [why, patch, says] of [
 		['waits for an approval', {reason: 'approval'}, copy.toasts.kickApproval('Alpha')],
@@ -136,7 +136,7 @@ const kicks = (calls: string[]) => calls.filter(x => x.startsWith('setKicked'));
 		const refused = await start(now(patch), 'A');
 		await refused.when(inAlpha);
 		await refused.chord('k');
-		s = await refused.when(x => x.includes(says.slice(0, 40)));
+		s = await refused.notice(x => x.includes(says.slice(0, 40)));
 		check(`one that ${why} isn’t kicked, and it says why`, s.includes(says.slice(0, 40)) && kicks(refused.calls).length === 0, s);
 	}
 }

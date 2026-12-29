@@ -137,8 +137,8 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 	}) as Backend;
 	const {bus, dispatch} = createBus();
 	const source = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => source, ref: () => source, unref: () => source});
-	const stdin = mouseStdin(source as unknown as NodeJS.ReadStream);
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
+	const stdin = mouseStdin(source as unknown as NodeJS.ReadStream, out);
 	const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
 	out.on('data', (d: Buffer) => term.write(d));
 	const resume: Resume | null = currentId === null ? null : {version: 1, currentId, openDraftId: null, drafts: [], draftCount: 0, typed: []};

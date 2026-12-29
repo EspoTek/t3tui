@@ -1,6 +1,6 @@
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {noteFocus, noteInput} from './activity.ts';
+import {DISABLE_FOCUS, ENABLE_FOCUS, noteFocus, noteInput} from './activity.ts';
 
 // The mouse: the wheel, clicks, drags and where the pointer is. t3tui draws on
 // the terminal's alternate screen, where Terminal.app and Alacritty turn the
@@ -36,8 +36,12 @@ export const WHEEL_LINES = 3;
 
 // 1003 reports presses, releases and every movement, with a button held or
 // not; 1006 is the SGR encoding, which has no limit on the column.
-export const ENABLE_MOUSE = '\u001b[?1003h\u001b[?1006h';
-export const DISABLE_MOUSE = '\u001b[?1003l\u001b[?1006l';
+const ENABLE_MOUSE = '\u001b[?1003h\u001b[?1006h';
+const DISABLE_MOUSE = '\u001b[?1003l\u001b[?1006l';
+
+// The mouse and focus reports together, as mouseStdin turns them on and off.
+export const ENABLE_REPORTS = ENABLE_MOUSE + ENABLE_FOCUS;
+export const DISABLE_REPORTS = DISABLE_MOUSE + DISABLE_FOCUS;
 
 // What the left button did, on the cell it happened over (counted as Wheel's
 // are): went down, moved to another cell while held, or came up, and whether
@@ -128,10 +132,13 @@ const report = (button: number, column: number, row: number, pressed: boolean) =
 const FOCUS = /\u001b\[([IO])/g;
 
 // A stand-in for process.stdin that Ink reads instead: the same keys, minus
-// the mouse and focus reports. Raw mode and ref/unref go straight to the real
-// stdin. Anything else that arrives, mouse reports included, counts as using
-// t3tui (activity.ts).
-export const mouseStdin = (source: NodeJS.ReadStream): NodeJS.ReadStream => {
+// the mouse and focus reports. ref/unref go straight to the real stdin, and so
+// does raw mode, which the reports go with: outside raw mode the terminal's
+// driver prints whatever arrives on the screen (a report as ^[[<35;31;27M), so
+// `terminal` is asked for them only once raw mode is on, and told to stop
+// before it goes off. Anything else that arrives, mouse reports included,
+// counts as using t3tui (activity.ts).
+export const mouseStdin = (source: NodeJS.ReadStream, terminal: {write: (text: string) => unknown}): NodeJS.ReadStream => {
 	const out = new PassThrough({encoding: 'utf8'});
 	let held = '';
 	source.setEncoding('utf8');
@@ -157,7 +164,9 @@ export const mouseStdin = (source: NodeJS.ReadStream): NodeJS.ReadStream => {
 	return Object.assign(out, {
 		isTTY: true,
 		setRawMode: (on: boolean) => {
+			if (!on) terminal.write(DISABLE_REPORTS);
 			source.setRawMode(on);
+			if (on) terminal.write(ENABLE_REPORTS);
 			return out;
 		},
 		ref: () => {

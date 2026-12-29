@@ -125,8 +125,8 @@ const start = async (request: PendingRequest) => {
 	const {bus, dispatch} = createBus();
 	// What the terminal would send, read through the app's mouse filter.
 	const source = Object.assign(new PassThrough(), {isTTY: true, setRawMode: () => source, ref: () => source, unref: () => source});
-	const stdin = mouseStdin(source as unknown as NodeJS.ReadStream);
 	const out = Object.assign(new PassThrough(), {columns: W, rows: H, isTTY: true});
+	const stdin = mouseStdin(source as unknown as NodeJS.ReadStream, out);
 	const term = new xterm.Terminal({cols: W, rows: H, allowProposedApi: true, convertEol: true});
 	out.on('data', (d: Buffer) => term.write(d));
 	let app!: Instance;

@@ -130,7 +130,7 @@ const written: string[] = [];
 out.on('data', (d: Buffer) => written.push(d.toString()));
 let app!: Instance;
 await acted(() => {
-	app = render(<Harness />, {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream), patchConsole: false, exitOnCtrlC: false, kittyKeyboard: KITTY_KEYBOARD});
+	app = render(<Harness />, {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream, out), patchConsole: false, exitOnCtrlC: false, kittyKeyboard: KITTY_KEYBOARD});
 });
 check('it asks the terminal for them', written.join('').includes('\u001b[>3u'));
 

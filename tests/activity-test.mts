@@ -1,10 +1,11 @@
 // What t3tui tells T3 about you using it: the terminal's focus reports are
 // taken out of stdin before Ink reads them, and they, keys and mouse reports
-// set what activity() says, with a change told straight away.
+// set what activity() says, with a change told straight away. And the terminal
+// is asked for those reports only while it is in raw mode.
 //   npx tsx tests/activity-test.mts
 import {PassThrough} from 'node:stream';
 import {RECENT_MS, activity, onActivityChange} from '../src/ui/activity.ts';
-import {mouseStdin} from '../src/ui/mouse.ts';
+import {DISABLE_REPORTS, ENABLE_REPORTS, mouseStdin} from '../src/ui/mouse.ts';
 
 let failures = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -13,8 +14,20 @@ const eq = (name: string, got: unknown, want: unknown) => {
 	console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : `got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
 };
 
-const source = Object.assign(new PassThrough({encoding: 'utf8'}), {setRawMode: () => source, isTTY: true});
-const stdin = mouseStdin(source as unknown as NodeJS.ReadStream);
+// What the terminal is told, in order: raw mode, and what is written to it.
+const told: unknown[] = [];
+const source = Object.assign(new PassThrough({encoding: 'utf8'}), {
+	setRawMode: (on: boolean) => {
+		told.push(on);
+		return source;
+	},
+	isTTY: true,
+});
+const stdin = mouseStdin(source as unknown as NodeJS.ReadStream, {write: text => told.push(text)});
+eq('nothing is asked of the terminal before raw mode', told, []);
+stdin.setRawMode(true);
+stdin.setRawMode(false);
+eq('reports are on only inside raw mode, or they would be printed on the screen', told, [true, ENABLE_REPORTS, DISABLE_REPORTS, false]);
 let read = '';
 stdin.on('data', (chunk: string) => (read += chunk));
 let changes = 0;

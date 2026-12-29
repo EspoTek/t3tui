@@ -36,7 +36,7 @@ let left = 30;
 // Each step waits for what it changed to be drawn (acted.mts).
 let app!: Instance;
 await acted(() => {
-	app = render(at(left), {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream), patchConsole: false, exitOnCtrlC: false});
+	app = render(at(left), {stdout: out as unknown as NodeJS.WriteStream, stdin: mouseStdin(source as unknown as NodeJS.ReadStream, out), patchConsole: false, exitOnCtrlC: false});
 });
 await app.waitUntilRenderFlush();
 

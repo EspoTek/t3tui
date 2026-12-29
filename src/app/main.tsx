@@ -15,8 +15,7 @@ import {BackendContext} from '../ui/backend.tsx';
 import {Workspace} from '../ui/Workspace.tsx';
 import {createT3Backend} from '../t3/backend.ts';
 import {c} from '../ui/theme.ts';
-import {DISABLE_MOUSE, ENABLE_MOUSE, mouseStdin} from '../ui/mouse.ts';
-import {DISABLE_FOCUS, ENABLE_FOCUS} from '../ui/activity.ts';
+import {DISABLE_REPORTS, mouseStdin} from '../ui/mouse.ts';
 import type {Backend} from '../ui/model.ts';
 import {MANIFEST_URL, RELEASE, RESTART_CODE, UPDATE_PUBLIC_KEY} from './build.ts';
 import {APP_PID, DOCK, RESUME_FILE} from './launch.ts';
@@ -264,12 +263,17 @@ if (RELEASE !== null) {
 }
 const session: Session = {resume, release, leftover};
 
-// Mouse and focus reporting stay on only while t3tui runs; the exit handler
-// also runs after a crash, so the shell never gets their reports as junk text.
-process.stdout.write(ENABLE_MOUSE + ENABLE_FOCUS);
-process.on('exit', () => process.stdout.write(DISABLE_MOUSE + DISABLE_FOCUS));
+// Raw mode goes on before Ink draws. Ink itself turns it on only after its
+// first frame, and until then the terminal's driver would print each key and
+// mouse report over that frame, where it stays until that line changes.
+const stdin = mouseStdin(process.stdin, process.stdout);
+// Ink turns raw mode off as it unmounts, and the mouse and focus reports with
+// it. A crash before Ink is up, or while it unmounts, ends without that, and
+// the shell would get the reports as junk text.
+process.on('exit', () => process.stdout.write(DISABLE_REPORTS));
+stdin.setRawMode(true);
 
-app = render(<App backend={backend} session={session} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin: mouseStdin(process.stdin), kittyKeyboard: KITTY_KEYBOARD});
+app = render(<App backend={backend} session={session} />, {alternateScreen: true, incrementalRendering: true, exitOnCtrlC: false, stdin, kittyKeyboard: KITTY_KEYBOARD});
 // An error thrown while drawing ends the app through Ink, which has left the
 // alternate screen by the time this runs.
 app.waitUntilExit().then(() => (crashed ? report(crashed) : process.exit(exitCode)), report);

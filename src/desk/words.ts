@@ -41,3 +41,7 @@ export const tableText = (columns: string[], rows: string[][]): string => {
 	const row = (cells: string[]) => `| ${cells.map(x => x.replace(/\|/g, '\\|').replace(/\n/g, ' ')).join(' | ')} |`;
 	return [row(columns), row(columns.map(() => '---')), ...rows.map(row)].join('\n');
 };
+
+// A figure with its unit: 4.5 s, US$1.04.
+const MONEY = /^[A-Z]{2}[$¥£]$|^€$/;
+export const figure = (n: number, unit: string): string => (MONEY.test(unit) ? `${unit}${n.toLocaleString('en-AU', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : `${n.toLocaleString('en-AU', {maximumFractionDigits: 3})}${unit ? ` ${unit}` : ''}`);

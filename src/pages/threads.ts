@@ -7,6 +7,7 @@ import {existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import type {LogCall} from './work.ts';
 import {entryOf, isYours, type DeskItem, type DeskMessage} from '../desk/desk.ts';
 
 const P = 'orchestration_v2_projection_';
@@ -47,20 +48,31 @@ export const threadsLeft = (db: DatabaseSync): Set<string> => new Set((db.prepar
 // A turn as it was said. `by` is who began it, and `said` what came between: what you or
 // another agent wrote meanwhile, what the agent noted and told you as it went, what it
 // asked, and what you answered.
-export type Voice = 'you' | 'other' | 'agent' | 'news' | 'ask' | 'answered';
+export type Voice = 'you' | 'other' | 'agent' | 'news' | 'ask' | 'answered' | 'withdrew';
 export type Told = {who: Voice; at: number; text: string};
-export type SaidTurn = {run: string; start: number; end: number; said: Told[]; reply: string};
+// `nr` is which turn of the thread it is, from 1, and `logged` what the agent put in the
+// log itself.
+export type SaidTurn = {run: string; nr: number; start: number; end: number; said: Told[]; reply: string; logged: LogCall[]};
 type Run = {id: string; status: string; requestedAt: string; completedAt: string | null};
 type Asked = {id: string; question: string};
 const rows = <T>(db: DatabaseSync, sql: string, ...with_: string[]): T[] => (db.prepare(sql).all(...with_) as {payload: string}[]).map(r => JSON.parse(r.payload) as T);
 
-// The turns up to and with `run`, oldest first; at most `most` of them.
-export const turnsUpTo = (db: DatabaseSync, thread: string, run: string, most: number): SaidTurn[] => {
+const endOf = (r: Run) => Date.parse(r.completedAt ?? r.requestedAt);
+const runsUpTo = (db: DatabaseSync, thread: string, run: string): Run[] => {
 	const runs = rows<Run>(db, `SELECT payload_json AS payload FROM ${P}runs WHERE thread_id = ? AND status NOT IN ('rolled_back', 'cancelled', 'queued') ORDER BY ordinal`, thread);
 	const last = runs.findIndex(r => r.id === run);
 	if (last === -1) throw new Error(`T3 no longer has the turn ${run}`);
+	return runs.slice(0, last + 1);
+};
+// When each turn up to and with `run` ended, oldest first, without what was said in it.
+export const endsUpTo = (db: DatabaseSync, thread: string, run: string): {run: string; end: number}[] => runsUpTo(db, thread, run).map(r => ({run: r.id, end: endOf(r)}));
+
+// The turns up to and with `run`, oldest first; at most `most` of them.
+export const turnsUpTo = (db: DatabaseSync, thread: string, run: string, most: number): SaidTurn[] => {
+	const runs = runsUpTo(db, thread, run);
+	const from = Math.max(0, runs.length - most);
 	const messages = new Map(rows<DeskMessage>(db, `SELECT payload_json AS payload FROM ${P}messages WHERE thread_id = ? AND role = 'user'`, thread).map(m => [m.id, m]));
-	return runs.slice(Math.max(0, last + 1 - most), last + 1).map(r => {
+	return runs.slice(from).map((r, i) => {
 		const items = rows<DeskItem>(
 			db,
 			`SELECT payload_json AS payload FROM ${P}turn_items WHERE run_id = ? AND thread_id = ? AND (type IN ('user_message', 'assistant_message', 'user_input_request')
@@ -69,6 +81,10 @@ export const turnsUpTo = (db: DatabaseSync, thread: string, run: string, most: n
 			thread,
 		).filter(it => it['parentItemId'] == null && it.status !== 'cancelled');
 		const reply = items.findLast(it => it.type === 'assistant_message' && String(it['text'] ?? '').trim());
+		const asked = new Map(items.flatMap((it): [string, string][] => {
+			const entry = entryOf(it);
+			return entry?.type === 'ask' ? [[entry.need.id, entry.need.text]] : [];
+		}));
 		const said = items.flatMap((it): Told[] => {
 			if (it === reply) return [];
 			const at = Date.parse(it.startedAt ?? it.updatedAt);
@@ -82,10 +98,15 @@ export const turnsUpTo = (db: DatabaseSync, thread: string, run: string, most: n
 			const message = (it['input'] as {message?: unknown} | null)?.message;
 			if (/send_to_user$/.test(String(it['toolName']))) return typeof message === 'string' ? [{who: 'news', at, text: message}] : [];
 			const entry = entryOf(it);
+			if (entry?.type === 'withdraw') return [{who: 'withdrew', at, text: `${asked.get(entry.id) ?? entry.id}: ${entry.because}`}];
 			if (entry?.type === 'news') return [{who: 'news', at, text: entry.text}];
 			if (entry?.type === 'ask') return [{who: 'ask', at, text: [entry.need.text, entry.need.why, ...entry.need.options.map(o => `- ${o.label}${o.detail ? `: ${o.detail}` : ''}`)].filter(Boolean).join('\n')}];
 			return [];
 		});
-		return {run: r.id, start: Date.parse(r.requestedAt), end: Date.parse(r.completedAt ?? r.requestedAt), said, reply: String(reply?.['text'] ?? '').trim()};
+		const logged = items.flatMap((it): LogCall[] => {
+			const entry = entryOf(it);
+			return entry?.type === 'jobs' || entry?.type === 'tries' ? [{run: r.id, at: Date.parse(it.startedAt ?? it.updatedAt), ...entry}] : [];
+		});
+		return {run: r.id, nr: from + i + 1, start: Date.parse(r.requestedAt), end: endOf(r), said, reply: String(reply?.['text'] ?? '').trim(), logged};
 	});
 };

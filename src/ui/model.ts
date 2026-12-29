@@ -42,7 +42,7 @@ export type Msg =
 	| {kind: 'assistant'; id: string; text: string}
 	// What the agent told you with one of t3tui's own tools (src/desk), as it
 	// did: a message, a question, its lists or a result.
-	| {kind: 'said'; id: string; what: 'news' | 'question' | 'action'; text: string; detail: string | null}
+	| {kind: 'said'; id: string; what: 'news' | 'question' | 'action' | 'withdrawn' | 'log'; text: string; detail: string | null}
 	// `full` names the item whose whole output T3 left out of the
 	// conversation, which the expanded view (ctrl+o) reads (see ToolOutput).
 	| {kind: 'tool'; id: string; name: string; arg: string; status: 'ok' | 'err' | 'run'; out: string[]; full: OutputRef | null}

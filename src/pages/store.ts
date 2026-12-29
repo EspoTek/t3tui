@@ -7,6 +7,7 @@ import {existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync
 import {homedir} from 'node:os';
 import {join} from 'node:path';
 import type {Page} from './page.ts';
+import type {ThreadLog} from './work.ts';
 
 // From the home folder, which T3 names on any machine.
 export const FOLDER = '.local/state/t3tui/pages';
@@ -14,8 +15,9 @@ export const INDEX = 'index.json';
 export const fileOf = (threadId: string): string => `${encodeURIComponent(threadId)}.json`;
 
 // `run` is the turn it was written after, which places it in the thread: what was said
-// since isn't on it. `seconds` is how long it took to write.
-export type Stored = {thread: string; run: string; at: number; seconds: number; page: Page};
+// since isn't on it. `seconds` is how long it took to write. `log` is what stands beside
+// the page, which one written by an older t3tui doesn't have.
+export type Stored = {thread: string; run: string; at: number; seconds: number; page: Page; log?: ThreadLog};
 // Enough of the page of every thread that isn't put away, for the thread list. The page
 // of one that is stays in its own file. `writing`: the turn a page is being written
 // for. `problem`: why there is none for the last turn, when writing it failed.

@@ -29,7 +29,7 @@ import {copy} from '../ui/copy.ts';
 import {dismiss, dismissedIn} from '../ui/deskStore.ts';
 import {deskOf, EMPTY, entryOf, isDismissed, isErrand, isPendingSecret, saysNothing, toldIn, withoutDismissed, wroteAt, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
 import type {Entry} from '../desk/tools/tool.ts';
-import {headline, plain} from '../desk/words.ts';
+import {figure, headline, plain} from '../desk/words.ts';
 import {createPages} from './pages.ts';
 import type {Stored} from '../pages/store.ts';
 import {assetLink} from '../ui/links.ts';
@@ -567,8 +567,12 @@ const waiting = (it: TurnItem, request: RuntimeRequest | undefined) => (request 
 
 // A call to one of t3tui's own tools, as the conversation shows it: what it
 // said, and not that it was a call.
-const saidMsgs = (id: string, e: Entry): Msg[] =>
-	e.type === 'news'
+const saidMsgs = (id: string, e: Entry): Msg[] => {
+	const logged = (lines: {text: string; note: string | null}[]): Msg[] => lines.map((l, i) => ({kind: 'said', id: `${id}:${i}`, what: 'log', text: plain(l.text), detail: l.note}));
+	if (e.type === 'tries') return logged(e.tries.map(t => ({text: copy.log.tried(e.figure, t.name, t.value === null ? copy.log.noFigure : figure(t.value, e.unit)), note: t.note})));
+	if (e.type === 'jobs') return logged(e.jobs.map(j => ({text: copy.log.job(copy.log.states[j.state], j.text), note: j.note})));
+	if (e.type === 'withdraw') return [{kind: 'said', id, what: 'withdrawn', text: copy.desk.withdrew(plain(e.because)), detail: null}];
+	return e.type === 'news'
 		? [{kind: 'said', id, what: 'news', text: plain(e.text), detail: null}]
 		: [
 				{
@@ -579,6 +583,7 @@ const saidMsgs = (id: string, e: Entry): Msg[] =>
 					detail: [e.need.why, e.need.options.map(o => `- ${o.label}${o.detail ? `: ${o.detail}` : ''}`).join('\n'), e.need.command && `\`\`\`sh\n${e.need.command.text}\n\`\`\``].filter(Boolean).join('\n\n') || null,
 				},
 			];
+};
 
 // What T3's own tools gave you, as the conversation shows it: a message sent
 // with send_to_user, or a page made with html_render.

@@ -45,7 +45,7 @@ export const cut = (text: string, w: number): string => {
 	return `${out.trimEnd()}…`;
 };
 // A row cut or padded to exactly `w` columns, on a background if it is given one.
-const fit = (row: Row, w: number, bg?: string): Row => {
+export const fit = (row: Row, w: number, bg?: string): Row => {
 	const out: Row = [];
 	let used = 0;
 	for (const s of row) {
@@ -72,10 +72,10 @@ export const when = (at: number, now: number): string => {
 	return now - at < 6 * 86_400_000 ? d.toLocaleDateString('en-AU', {weekday: 'short'}) : d.toLocaleDateString('en-AU', {day: 'numeric', month: 'short'});
 };
 const gap: Row = [];
-const muted = (rows: Row[]): Row[] => rows.map(row => row.map(s => (s.link ? s : {...s, color: c.muted})));
+export const muted = (rows: Row[]): Row[] => rows.map(row => row.map(s => (s.link ? s : {...s, color: c.muted})));
 // Rows set in by a mark on the first of them, or on every one (`edge`).
-const under = (mark: Span, rows: Row[], edge = false): Row[] => rows.map((row, i) => [i && !edge ? {text: ' '.repeat(stringWidth(mark.text)), chrome: true} : {...mark, chrome: true}, ...row]);
-const linked = (rows: Row[], link: string): Row[] => rows.map(row => row.map(s => (s.link ? s : {...s, link})));
+export const under = (mark: Span, rows: Row[], edge = false): Row[] => rows.map((row, i) => [i && !edge ? {text: ' '.repeat(stringWidth(mark.text)), chrome: true} : {...mark, chrome: true}, ...row]);
+export const linked = (rows: Row[], link: string): Row[] => rows.map(row => row.map(s => (s.link ? s : {...s, link})));
 // Markdown without what a reply gives its first paragraph and its questions, which is a
 // band across the page: a paragraph is drawn as a list item with its bullet taken off.
 const OWN_KIND = /^\s*([-*+] |\d+[.)] |#{1,6} |\||>|```)/;
@@ -120,7 +120,7 @@ const numbers = (r: Extract<PageResult, {show: 'numbers'}>, w: number): Row[] =>
 	const cells = r.items.map(i => [[{text: i.value, color: '#ffffff', bold: true}], ...plainRows(i.what, cw, {color: c.muted})]);
 	return Array.from({length: Math.max(...cells.map(x => x.length))}, (_, n) => cells.flatMap((x, i) => [...(i ? [{text: '   ', chrome: true}] : []), ...fit(x[n] ?? [], cw)]));
 };
-const STANDS = {done: ['☑', c.ok], doing: ['◐', c.working], next: ['☐', c.muted], yours: ['◆', c.attention], problem: ['!', c.err], dropped: ['–', c.muted]} as const;
+export const STANDS = {done: ['☑', c.ok], doing: ['◐', c.working], next: ['☐', c.muted], yours: ['◆', c.attention], problem: ['!', c.err], dropped: ['–', c.muted]} as const;
 const list = (r: Extract<PageResult, {show: 'list'}>, w: number): Row[] =>
 	r.items.flatMap(i => {
 		const [glyph, color] = STANDS[i.state];
@@ -227,7 +227,7 @@ export const foldKey = (id: string) => `fold:${id}`;
 // Side by side takes at least this much for each, and one alone gets no wider than is
 // easy to read.
 const LEAST = 44;
-const WIDEST = 118;
+export const WIDEST = 118;
 const ACROSS = ' │ ';
 // What a failure says runs on into links and numbers; the conversation has all of it.
 const MOST_FAILURE = 240;
@@ -320,7 +320,7 @@ export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen
 // them stays where it is.
 const STEPS = 4;
 const MOST_NEWS = 4;
-export const workRows = ({going, news}: Desk, verb: string, startedAt: number, now: number, spinner: string, w: number, short: boolean): Row[] => {
+export const workRows = ({going, news, withdrawn}: Desk, verb: string, startedAt: number, now: number, spinner: string, w: number, short: boolean): Row[] => {
 	if (!going) return [];
 	const {count, last} = going.steps;
 	const told = news.filter(n => n.kind === 'news').slice(-MOST_NEWS).reverse();
@@ -328,6 +328,7 @@ export const workRows = ({going, news}: Desk, verb: string, startedAt: number, n
 	return [
 		ends(w, [{text: `${spinner} `, color: c.claude, chrome: true}, {text: verb, color: c.shimmer}, {text: ` (${duration(Math.max(0, Math.floor((now - startedAt) / 1000)))})`, color: c.muted}], count ? [{text: copy.page.steps(count), color: c.muted}] : []),
 		...Array.from({length: short ? 1 : STEPS}, (_, i): Row => (shown[i] ? [{text: '  ', chrome: true}, {text: cut(shown[i]!.text, w - 2), color: i ? (i < 3 ? c.muted : c.subtle) : undefined}] : [])),
+		...withdrawn.slice(-1).map((x): Row => fit([{text: `${copy.desk.withdrew(plain(x.because))} `, color: c.muted}, {text: plain(x.text), color: c.muted, strikethrough: true}], w)),
 		...told.map((n): Row => fit([{text: `${clock(n.at)} `, color: c.muted}, ...(prose(n.text, 1000)[0] ?? [])], w)),
 	];
 };

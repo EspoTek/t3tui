@@ -1,4 +1,5 @@
 import {ask} from './tools/ask.ts';
+import {jobs, tries} from './tools/log.ts';
 import {news} from './tools/news.ts';
 
 // What an agent is taught before anything else: that its reply is what the user's page
@@ -6,7 +7,7 @@ import {news} from './tools/news.ts';
 // (tools/). The first lines have to say it by themselves in 240 characters: Codex 0.180
 // shows an agent only that much before it looks the tools up. Claude Code shows the first
 // 2 KB of this and of each tool.
-export const INSTRUCTIONS = `The user sees your thread as one page, written from your final reply after each turn. So say in it all they need: the answer, what they have to do, how things stand. While you work: ${news.name}, ${ask.name}.
+export const INSTRUCTIONS = `The user sees your thread as one page, written from your final reply: put in it the answer, what they must do, how things stand. While you work: ${news.name}, ${ask.name}, ${tries.name}, ${jobs.name}.
 
 Who reads: one busy person with a dozen agents like you, in t3tui, a terminal app. They look at your thread for ten seconds, coming from other work, often hours later. What they see is: can I settle this, is there something I have to do, what has come of it. Another agent writes that page from what you say, and it can only use what is there. So your final reply says, wherever it applies:
 - the answer to what they asked, first

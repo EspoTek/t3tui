@@ -2,13 +2,14 @@
 // page: what waits on you, what its agent told you while it works, and what what you
 // write does to either. No T3, no Claude.
 //   npx tsx tests/desk-test.mts
-import {deskOf, entryOf, isErrand, withoutDismissed, wroteAt, type DeskItem, type DeskMessage, type DeskRun} from '../src/desk/desk.ts';
+import {deskOf, entryOf, isErrand, withoutDismissed, wroteAt, type Desk, type DeskItem, type DeskMessage, type DeskRun} from '../src/desk/desk.ts';
 import {unclearMoney} from '../src/desk/money.ts';
 import {ask} from '../src/desk/tools/ask.ts';
 import {deskTool, TOOLS} from '../src/desk/tools/index.ts';
 import {news} from '../src/desk/tools/news.ts';
 import {headline, plain} from '../src/desk/words.ts';
-import {problemsOf, pageShape, type Page} from '../src/pages/page.ts';
+import {logOf, type ThreadLog} from '../src/pages/work.ts';
+import {moneyProblems, problemsOf, pageShape, type Page} from '../src/pages/page.ts';
 import {page, PAGE, READY} from './pages.mts';
 
 let failures = 0;
@@ -52,6 +53,41 @@ const ids = (needs: {id: string}[]) => needs.map(x => x.id).join();
 const question = (id: string, text = 'Is it plugged in?') => ({id, kind: 'question', text, why: 'It holds up the test.'});
 const ASK = `mcp__t3tui__${ask.name}`;
 const NEWS = `t3tui.${news.name}`;
+
+// ---- the log, which the agent adds to while it works
+{
+	const TRY = 'mcp__t3tui__log_each_try_while_you_work';
+	const JOBS = 't3tui.log_jobs_while_you_work';
+	const attempt = (name: string, value: number) => ({figure: 'Time to rebuild', unit: 's', better: 'lower', tries: [{name, value, kept: true}]});
+	const log: ThreadLog = {upTo: T0, unread: 0, entries: [{nr: 1, run: 'r1', at: T0, kind: 'job', text: 'Move the shop', state: 'next', note: null}]};
+	const live = (t: Made, run: string | null) => deskOf({...t, page: run === null ? null : {page: PAGE, run, at: T0, log}});
+	const shown = (d: Desk) => logOf(d.log.entries);
+	const t = thread().run().you('Make it fast').says('It is.').run('running').you('Faster');
+	same('while a turn goes on the log is the one from before', live(t, 'r1').log, log);
+	t.calls(TRY, attempt('As it was', 250)).calls(JOBS, {jobs: [{job: 'Moved the shop', state: 'done', instead_of: 'Move the shop'}]}).calls(TRY, attempt('Cache on', 60), {status: 'running'});
+	const d = live(t, 'r1');
+	same('with what the agent puts in it, at once', [shown(d).climbs.map(c => c.tries.map(x => x.value)), shown(d).open.length, shown(d).over.map(j => j.text)], [[[250, 60]], 0, ['Moved the shop']]);
+	same('which is no news, no step and nothing for you', [d.news.length, d.going?.steps.count, d.needs.length], [0, 0, 0]);
+	same('not what a helper of its puts there, nor what was sent back', shown(live(thread().run('running').you('Go').calls(TRY, attempt('A', 1), {parentItemId: 'x'}).calls(TRY, {...attempt('B', 2), unit: '$'}, {status: 'failed'}), null)).climbs, []);
+	same('a thread without a page yet has it too', shown(live(t, null)).climbs.length, 1);
+	t.end('interrupted');
+	same('and it stays when the turn is stopped, which writes no page', shown(live(t, 'r1')).climbs.length, 1);
+	same('until the page of that turn, whose own log has it', live(t, 'r2').log, log);
+}
+
+// ---- what the agent takes back
+{
+	const BACK = 'mcp__t3tui__withdraw_question_while_you_work';
+	const t = thread().run().you('Make it fast').says('It is.').run('running').calls(ASK, question('kit', 'Which kit?')).calls(ASK, question('deploy', 'Which server?'));
+	same('two questions it asks as it works, beside the page’s own', ids(desk(t, {run: 'r1'}).needs), 'deploy,kit,plug');
+	t.calls(BACK, {id: 'kit', because: 'Only the blue one is left'});
+	const d = desk(t, {run: 'r1'});
+	same('one it takes back is gone, and says why', [ids(d.needs), d.withdrawn.map(w => [w.text, w.because])], ['deploy,plug', [['Which kit?', 'Only the blue one is left']]]);
+	same('one that isn’t there changes nothing', desk(t.calls(BACK, {id: 'plug', because: 'x'}), {run: 'r1'}).withdrawn.length, 1);
+	const own = thread().run().you('Make it fast').says('It is.').run('running').calls(BACK, {id: 'deploy', because: 'x'});
+	same('what the page asks isn’t its to take back, by whatever name', ids(desk(own, {run: 'r1'}).needs), 'deploy,plug');
+	same('asked again it is there again', ids(desk(t.calls(ASK, question('kit', 'Which kit then?')), {run: 'r1'}).needs), 'kit,deploy,plug');
+}
 
 // ---- the page, and what you write after it
 {
@@ -154,8 +190,8 @@ const NEWS = `t3tui.${news.name}`;
 	wrong('every result has one place', page({layout: [['yours', 'speed'], ['next']]}), '"how" is missing');
 	wrong('and only one', page({layout: [['yours', 'speed'], ['next', 'speed'], ['how']]}), 'twice');
 	wrong('the layout names nothing else', page({layout: [['yours', 'speed'], ['next'], ['how'], ['news']]}), 'no result');
-	wrong('money says whose it is', page({answer: 'It costs $5.'}), 'whose money');
-	check('but not in a command', problemsOf(page({answer: 'Run `echo $1`.'})).length === 0);
+	check('money says whose it is', moneyProblems(page({answer: 'It costs $5.'}))[0]?.includes('whose money') === true, moneyProblems(page({answer: 'It costs $5.'})));
+	check('but not in a command', moneyProblems(page({answer: 'Run `echo $1`.'})).length === 0);
 	const table = {show: 'table' as const, id: 'speed', title: 'T', says: null, folded: false, columns: ['a', 'b'], rows: [['1']], pick: 3};
 	check('a table adds up', problemsOf(page({results: [table, ...PAGE.results.slice(1)]})).length === 2, problemsOf(page({results: [table, ...PAGE.results.slice(1)]})));
 }

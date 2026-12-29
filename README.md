@@ -188,6 +188,14 @@ An open thread is one page, which says what you want to know at the moment you l
 
 Under those are the results of the thread so far, not only of the last turn. Whoever writes the page picks how each is shown, and what stands beside what: figures, a table with the recommended row marked (`◆`), bars, a list with how each thing stands, what happens when, things to open, or text. What you would only look up is folded (`▸`) until you click it.
 
+At the right of the page stands the thread's **log**. Where the page forgets, the log keeps, from the thread's first turn on:
+
+- **To do**: what is yours (`◆`, one line each, which a click goes to), what is being done (`◐`) and what is next (`☐`).
+- **The tries at a better figure**, when the work is to make something faster, smaller, cheaper or better by trying one thing after another. It says what the figure is now, what it was and what it should come to, and under that every try with a bar as long as its figure, the newest first: kept (`✓`), not kept (`✗`), and the best of them (`★`, grey when it isn't what you have). `○` is how it was before.
+- **Done**: each job with when it was done, the newest first, and what was dropped, struck out, with why.
+
+It is brought up to date when a turn ends, together with the page. In the middle of one, the agent can add to it itself, with two of [its tools](#what-agents-tell-you-while-they-work): a try is there the moment it has been measured, and a job when it is begun or done. Whoever writes the page goes on from that. The log scrolls by itself under the mouse wheel. In a window with no room for both, which is under about 115 columns beside the thread list, it is under the page. A thread whose turns were too many to read whole says at the end of its log how many aren't in it. Rewind a thread, and what came of the turns you took back is gone from the log too.
+
 While the agent works, a strip over the page says how long it has been at it, its last few steps, which T3 records by themselves, and what it has told you on the way. The page is then the one from before, in grey. When the turn ends you have the agent's reply at once, and the page in its place some 20 seconds later. `⌘J` or `Ctrl O` shows the conversation, as it always was.
 
 The first question is up in the input's place when you open the thread, if the input is empty. Several are asked together, one per tab, and you can answer some and leave the rest: your answers go to the agent as one message. There is always a line to type in, which is where you start when there are no answers to pick from. `Esc` puts them away, and a click brings one back. One you put away stays so until you open the thread again, or until it is asked in other words after you have written something; a new question always comes up while the input is empty. **done** beside something only you can do tells the agent that you have done it, and `×` dismisses anything: the agent is told with your next message, and until then it stays away even if the next page has it again. What you dismiss is remembered on the machine you do it on. When you write anything else, what was asked before no longer waits on you, since that may have settled it: it goes into a grey line that opens, and the next page asks again if it is still open.
@@ -198,7 +206,7 @@ A password or other secret that T3 asks you for on the agent's behalf is among w
 
 `t3tui pages on` has a machine's threads written up, `t3tui pages off` stops that, and `t3tui pages status` says which it is. Run it on each machine that runs T3. It is a service of yours that runs whether or not a t3tui is open (a systemd user service on Linux, a launchd agent on a Mac), so a page is there when you come to a thread hours later. Until a machine has it, its threads open on their conversation, which says so.
 
-The service reads T3's own database on that machine, and only reads it. When a turn has ended it asks Claude, once, to write the page: the newest Sonnet, through the Claude Code that is signed in there, with no tools and none of your settings. Claude is given what was said, by you and by the agent, and the page as it was; not what the agent did, or what its commands printed. A page takes about 20 seconds and counts towards your Claude plan's usage. A turn you began is written up at once. One that another agent or a finished background command began waits until the thread has been quiet for 45 seconds, since agents that work together wake each other in bursts. A page that contradicts itself, such as one that is ready to settle with something still yours to do, is sent back once. When none can be written, because a limit was reached, say, the thread says why and keeps the page it had, and it is tried again later. Threads you have settled or archived, and those agents start to work for them, get none.
+The service reads T3's own database on that machine, and only reads it. When a turn has ended it asks Claude, once, to write the page: the newest Sonnet, through the Claude Code that is signed in there, with no tools and none of your settings. Claude is given what was said, by you and by the agent, the page as it was, and the log; not what the agent did, or what its commands printed. A page takes about 20 seconds and counts towards your Claude plan's usage. A turn you began is written up at once. One that another agent or a finished background command began waits until the thread has been quiet for 45 seconds, since agents that work together wake each other in bursts. A page that contradicts itself, such as one that is ready to settle with something still yours to do, is sent back once, and so is one that leaves out a job the log has as open. For the log, Claude says only what is new or has changed, and t3tui adds that to what there is, so nothing in it is lost by being written again. When none can be written, because a limit was reached, say, the thread says why and keeps the page it had, and it is tried again later. Threads you have settled or archived, and those agents start to work for them, get none.
 
 ### What is logged
 
@@ -214,14 +222,20 @@ Nothing is removed from it. A page takes about 10 KB, so a hundred a day come to
 sqlite3 ~/.local/state/t3tui/log.sqlite "SELECT datetime(at/1000, 'unixepoch', 'localtime'), title, ms/1000, wrong FROM asks ORDER BY id DESC LIMIT 10"
 ```
 
-Pages are kept in `~/.local/state/t3tui/pages` on the thread's machine, for your user only, and every t3tui reads them through that machine's T3. The shape of a page is in `src/pages/page.ts`, and what Claude is told in `src/pages/brief.ts`. The log is in `~/Library/Logs/t3tui-pages.log` on a Mac, and `journalctl --user -u t3tui-pages` on Linux.
+Pages are kept in `~/.local/state/t3tui/pages` on the thread's machine, for your user only, and every t3tui reads them through that machine's T3. The shape of a page is in `src/pages/page.ts`, that of the log in `src/pages/work.ts`, and what Claude is told in `src/pages/brief.ts`. The log is in `~/Library/Logs/t3tui-pages.log` on a Mac, and `journalctl --user -u t3tui-pages` on Linux.
 
 ### What agents tell you while they work
 
-`t3tui agent-tools on` has this machine's T3 give its agents two tools, and tells them that their page is written from their final reply, so that everything you need has to be in it.
+`t3tui agent-tools on` has this machine's T3 give its agents five tools, and tells them that their page is written from their final reply, so that everything you need has to be in it.
 
 - `news_while_you_work`: a line for someone who may be watching, in a long turn. It goes when the turn ends.
 - `ask_while_you_work`: one thing it needs from you before it is done, on the page at once, while it carries on with the rest. A command only you can run is asked this way too, and **Put it in the terminal** types it into the thread's terminal for you to press `Enter` on.
+
+- `withdraw_question_while_you_work`: takes back something it asked with that, once it has the answer itself. It leaves your screen at once, and the strip over the page says why. If you were typing an answer, your words go to the input.
+- `log_each_try_while_you_work`: a try at a better figure, for the log beside the page, with what it came to and whether it was kept. One under a name or in a unit the log doesn't have for it is told what is there, and puts it right.
+- `log_jobs_while_you_work`: what it is going to do, is doing and has done, for the same log, in a turn with several jobs in it.
+
+What those last two put in the log stays when the turn ends. An agent that works for another one can't use them, so what a helper tries is in the log once its boss says so.
 
 An agent that asks for a password in words, or with a command that would ask you for one, is sent back and told how to ask for it properly.
 

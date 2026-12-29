@@ -3,10 +3,12 @@
 // agent's turn has ended it has the page written afresh (write.ts) and keeps it where
 // every t3tui finds it (store.ts). It only ever reads what T3 has.
 import {watchFile} from 'node:fs';
+import type {DatabaseSync} from 'node:sqlite';
 import {inputFor, TURNS} from './brief.ts';
-import {BEAT_MS, dropPagesBut, listedFor, storedIndex, storedPage, storeIndex, storePage, type Index, type Listed} from './store.ts';
-import {lastTurns, openRecord, threadsLeft, turnsUpTo, type Last} from './threads.ts';
-import {writePage} from './write.ts';
+import {logAfter, logWithCalls, newTurns, NO_LOG} from './work.ts';
+import {BEAT_MS, dropPagesBut, listedFor, storedIndex, storedPage, storeIndex, storePage, type Index, type Listed, type Stored} from './store.ts';
+import {endsUpTo, lastTurns, openRecord, threadsLeft, turnsUpTo, type Last} from './threads.ts';
+import {writePage, type Given} from './write.ts';
 
 const LOOK_MS = 2000;
 // A page nobody waits for is written once the thread has been quiet for this long: agents
@@ -28,6 +30,19 @@ export const due = (last: Last[], threads: Index['threads'], tried: ReadonlyMap<
 			return l.ended !== null && !busy.has(l.thread) && threads[l.thread]?.page?.run !== l.run && (l.byYou || now - l.ended >= QUIET_MS) && !(t?.run === l.run && now < t.next);
 		})
 		.sort((a, b) => Number(b.byYou) - Number(a.byYou) || b.ended - a.ended);
+
+// What a page is written from. One from a turn that was taken back since is of another
+// conversation, while the log keeps what came of the turns that are left. One from before
+// there were logs goes unread, so that the log starts with all that the thread has.
+export const givenFor = (db: DatabaseSync, l: Last, stored: Stored | null, now: number): Given => {
+	const ends = endsUpTo(db, l.thread, l.run);
+	// The turn it is written for is new in any case, also when those after it are gone.
+	const before = stored?.log ? logAfter(stored.log, ends.slice(0, -1)) : NO_LOG;
+	const turns = turnsUpTo(db, l.thread, l.run, TURNS);
+	const log = logWithCalls(before, newTurns(before, turns).flatMap(t => t.logged));
+	const {text, first} = inputFor(l.title, turns, stored?.log && ends.some(e => e.run === stored.run) ? stored.page : null, log, now);
+	return {input: text, turns: turns.filter(t => t.nr >= first), log, unread: ends.slice(0, first - 1).filter(e => e.end > log.upTo).length};
+};
 
 const alive = (pid: number): boolean => {
 	try {
@@ -69,12 +84,9 @@ export const runWriter = async (findClaude: () => string, bundle: string | null,
 		busy.add(l.thread);
 		entry.writing = l.run;
 		try {
-			const turns = turnsUpTo(db, l.thread, l.run, TURNS);
-			const before = storedPage(l.thread);
-			// A page from a turn that was taken back since is of another conversation.
-			const page = await writePage(claude, l, inputFor(l.title, turns, before && turns.some(t => t.run === before.run) ? before : null, started), stop.signal);
+			const {page, log} = await writePage(claude, l, givenFor(db, l, storedPage(l.thread), started), stop.signal);
 			const at = Date.now();
-			const stored = {thread: l.thread, run: l.run, at, seconds: Math.round((at - started) / 1000), page};
+			const stored = {thread: l.thread, run: l.run, at, seconds: Math.round((at - started) / 1000), page, log};
 			storePage(stored);
 			Object.assign(entry, listedFor(stored));
 			tried.delete(l.thread);

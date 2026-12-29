@@ -11,6 +11,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {gunzipSync} from 'node:zlib';
 import {until} from './until.mts';
 import {page, PAGE, READY} from './pages.mts';
+import type {LogSaid} from '../src/pages/work.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 't3tui-pages-'));
 process.env['T3CODE_HOME'] = join(dir, 't3');
@@ -22,7 +23,8 @@ const {serviceFile} = await import('../src/pages/service.ts');
 const {fileOf, listedFor, storedIndex, storedPage, storePage} = await import('../src/pages/store.ts');
 const {lastTurns, openRecord, turnsUpTo} = await import('../src/pages/threads.ts');
 const {writePage} = await import('../src/pages/write.ts');
-const {due, runWriter} = await import('../src/pages/writer.ts');
+const {due, givenFor, runWriter} = await import('../src/pages/writer.ts');
+const {logOf, NO_LOG} = await import('../src/pages/work.ts');
 
 let failures = 0;
 const check = (name: string, ok: boolean, detail: unknown = '') => {
@@ -125,19 +127,39 @@ same('one at work, or that you stopped, has nothing to write from yet', last.fil
 	item('told', run, 'dynamic_tool', {toolName: 'Read', input: {file_path: '/secret'}, output: 'a file'});
 	item('told', run, 'command_execution', {input: 'cat /secret', output: 'a file'});
 	item('told', run, 'user_input_request', {questions: [{id: 'q', question: 'Red or blue?'}], questionAnswer: {answers: {q: 'Blue'}}});
+	item('told', run, 'dynamic_tool', {toolName: 'mcp__t3tui__withdraw_question_while_you_work', input: {id: 'pay', because: 'It takes only cards'}});
 	message('told', run, 'From the shop’s thread: it has shipped', AGENT);
 	const turns = turnsUpTo(record, 'told', run, TURNS);
-	same('a turn is what was said in it, and by whom', turns.at(-1)!.said.map(s => s.who), ['you', 'news', 'ask', 'news', 'ask', 'answered', 'other']);
-	const input = inputFor('Kits', turns, null, Date.now());
-	check('with its reply, and the turns before', ['Which kit?', 'The blue one.', 'Ordered. It comes on Friday.', 'It is in the cart', 'Pay by card?', 'The shop takes both.', 'The receipt: 14', 'Red or blue?', 'THEY ANSWERED: Blue', 'ANOTHER AGENT OR AN AUTOMATIC CHECK: From the shop'].every(x => input.includes(x)), input);
+	same('a turn is what was said in it, and by whom', turns.at(-1)!.said.map(s => s.who), ['you', 'news', 'ask', 'news', 'ask', 'answered', 'withdrew', 'other']);
+	const input = inputFor('Kits', turns, null, NO_LOG, Date.now()).text;
+	check('with its reply, and the turns before', ['THE AGENT TOOK BACK what it had asked, which needs no answer any more: Pay by card?: It takes only cards', 'Which kit?', 'The blue one.', 'Ordered. It comes on Friday.', 'It is in the cart', 'Pay by card?', 'The shop takes both.', 'The receipt: 14', 'Red or blue?', 'THEY ANSWERED: Blue', 'ANOTHER AGENT OR AN AUTOMATIC CHECK: From the shop'].every(x => input.includes(x)), input);
 	check('and nothing of what it did, or a helper said', !input.includes('/secret') && !input.includes('a file') && !input.includes('A helper'), input);
-	const on = inputFor('Kits', turns, {page: PAGE, run: first}, Date.now());
+	const log = {...NO_LOG, upTo: turns.find(t => t.run === first)!.end};
+	const on = inputFor('Kits', turns, PAGE, log, Date.now()).text;
 	check('it goes on from the page there was', on.includes('<page_as_it_was>') && on.includes(PAGE.answer) && !input.includes(PAGE.answer), on);
+	{
+		thread('live');
+		const one = turn('live', 'Make it fast', 'It takes 60 s now.');
+		item('live', one, 'dynamic_tool', {toolName: 'mcp__t3tui__log_each_try_while_you_work', input: {figure: 'Time to rebuild', unit: 's', better: 'lower', tries: [{name: 'As it was', value: 250, kept: true}, {name: 'Cache on', value: 60, kept: true}]}});
+		const given = givenFor(record, lastTurns(record).find(l => l.thread === 'live')!, null, Date.now());
+		check('what the agent logged itself is in the log it goes on from', given.input.includes('Time to rebuild, in s, lower is better') && given.input.includes('Cache on: 60, kept') && given.log.entries.length === 3, given.input);
+		db.exec(`UPDATE ${P}threads SET deleted_at = 'x' WHERE thread_id = 'live'`);
+	}
 	thread('long');
-	for (let i = 0; i < 80; i++) turn('long', `Question ${i}.`, `Answer ${i}. ${'x'.repeat(1800)}`);
-	const long = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), null, Date.now());
+	for (let i = 0; i < 80; i++) turn('long', `Question ${i}.`, `Answer ${i}. ${'x'.repeat(1800)}`, {ended: T0 + i * 1000});
+	const long = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), null, NO_LOG, Date.now()).text;
 	check('a long thread is read from its end back, for as long as there is room', long.includes('Question 79.') && long.includes('Question 60.') && !long.includes('Question 10.') && long.length < 70_000, long.length);
-	const since = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), {page: PAGE, run: 'long-78'}, Date.now());
+	const of = lastTurns(record).find(l => l.thread === 'long')!;
+	const stored = (n: number, log = {...NO_LOG, upTo: T0 + (n - 1) * 1000}) => ({thread: 'long', run: `long-${n}`, at: 1, seconds: 1, page: PAGE, log});
+	const all = givenFor(record, of, null, Date.now());
+	check('with a log that says how many turns it was too long to read', all.unread === all.turns[0]!.nr - 1 && all.unread > 20 && all.turns.at(-1)!.nr === 80, all.unread);
+	same('and nothing is unread when the log goes on from the turn before', givenFor(record, of, stored(79), Date.now()).unread, 0);
+	const older = givenFor(record, of, {...stored(79), log: undefined}, Date.now());
+	check('a page from before there were logs has its thread read from the start', older.unread === all.unread && !older.input.includes(PAGE.answer), older.unread);
+	const entry = (nr: number, run: string) => ({nr, run, at: 1, kind: 'job' as const, text: `From ${run}`, state: 'done' as const, note: null});
+	const rewound = givenFor(record, of, {...stored(99, {upTo: T0 + 99_000, unread: 0, entries: [entry(1, 'long-70'), entry(2, 'long-99')]})}, Date.now());
+	check('one from a turn you took back is not gone on from, and its log keeps the rest', !rewound.input.includes(PAGE.answer) && rewound.log.entries.map(e => e.run).join() === 'long-70' && rewound.input.includes('New, and not in it yet: turn 80.'), rewound.log);
+	const since = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), PAGE, stored(78).log, Date.now()).text;
 	check('and with a page to go on from, from a little before that', since.includes('Question 73.') && !since.includes('Question 70.'), since.length);
 	check('the shape it answers in has no word Claude’s doesn’t know', !PAGE_SCHEMA.includes('oneOf') && !PAGE_SCHEMA.includes('$schema') && PAGE_SCHEMA.length > 2000);
 }
@@ -154,7 +176,9 @@ const answers = (all: unknown[]) => {
 	all.forEach((a, i) => writeFileSync(join(dir, 'answers', i === all.length - 1 ? 'last' : String(i)), JSON.stringify(a)));
 };
 const USE = {'claude-sonnet-5-6': {inputTokens: 2, cacheCreationInputTokens: 9000, cacheReadInputTokens: 4000, outputTokens: 1200, costUSD: 0.05, costBasis: 'list'}};
-const good = (p: object) => ({is_error: false, result: '', structured_output: p, modelUsage: USE});
+const SAID: LogSaid = {jobs: [{nr: null, text: 'Made the scan fast', state: 'done', note: null, turn: 1}], climbs: []};
+const good = (p: object, log: LogSaid = {jobs: [], climbs: []}) => ({is_error: false, result: '', structured_output: {...p, log}, modelUsage: USE});
+const GIVEN = {input: 'The thread.', turns: [{run: 'T-1', nr: 1, start: 1, end: 2, said: [], reply: '', logged: []}], log: NO_LOG, unread: 0};
 const ABOUT = {thread: 'T', run: 'T-1', title: 'A thread'};
 // What the log has since it was last looked at.
 let looked = 0;
@@ -171,25 +195,27 @@ const signal = new AbortController().signal;
 {
 	process.env['CLAUDECODE'] = '1';
 	process.env['T3CODE_THREAD_ID'] = 'T';
-	answers([good(PAGE)]);
-	same('a page it wrote is the page', await writePage(claude, ABOUT, 'The thread.', signal), PAGE);
+	answers([good(PAGE, SAID)]);
+	const wrote = await writePage(claude, ABOUT, GIVEN, signal);
+	same('a page it wrote is the page', wrote.page, PAGE);
+	same('and what it said of the log is in the log', logOf(wrote.log.entries).over.map(j => [j.text, j.run, j.at]), [['Made the scan fast', 'T-1', 2]]);
 	const args = readFileSync(join(dir, 'args-0'), 'utf8');
 	check('Sonnet is asked, with no tools, no settings of yours and nothing kept', ['--model sonnet', '--tools  ', '--setting-sources  ', '--strict-mcp-config', '--no-session-persistence', '--json-schema'].every(x => args.includes(x)), args.replace(PAGE_SCHEMA, ''));
 	check('the thread is given on stdin, not where other programs can read it', asked(0) === 'The thread.' && !args.includes('The thread.'));
 	check('and nothing says that it runs in an agent’s thread', !/^(CLAUDE|T3CODE_)/m.test(readFileSync(join(dir, 'env-0'), 'utf8')));
 	answers([good(page({settle: {ready: true, until: null, why: 'Done.'}})), good(PAGE)]);
 	logged();
-	await writePage(claude, ABOUT, 'The thread.', signal);
+	await writePage(claude, ABOUT, GIVEN, signal);
 	check('one that says two things at once is sent back, saying what is wrong', asked(1).includes('something is still theirs to do') && asked(1).startsWith('The thread.'), asked(1));
 	{
 		const {asks, spend} = logged();
 		same('both times are in the log, with the thread, what it was given and what was wrong', asks.map(a => [a.thread, a.run, a.title, a.input === asked(asks.indexOf(a)), a.wrong?.includes('something is still theirs to do') ?? null]), [['T', 'T-1', 'A thread', true, true], ['T', 'T-1', 'A thread', true, null]]);
-		same('and the page as it came back', JSON.parse(asks[1]!.output!), PAGE);
+		same('and the page as it came back', JSON.parse(asks[1]!.output!), good(PAGE).structured_output);
 		same('with what each used, in Claude’s own count', spend.map(({ask: _, ...s}) => s), Array(2).fill({model: 'claude-sonnet-5-6', input: 2, written: 9000, read: 4000, output: 1200, usd: 0.05}));
 	}
 	const fails = async (all: unknown[]) => {
 		answers(all);
-		return writePage(claude, ABOUT, 'The thread.', signal).then(() => '', (e: Error) => e.message);
+		return writePage(claude, ABOUT, GIVEN, signal).then(() => '', (e: Error) => e.message);
 	};
 	check('but only once', (await fails([good({})])).includes('wrong twice'));
 	check('a limit that has been reached is what it says', (await fails([{is_error: true, result: 'You’ve hit your limit · resets 3pm', modelUsage: {}}])).includes('You’ve hit your limit'));
@@ -199,10 +225,10 @@ const signal = new AbortController().signal;
 	same('an answer that doesn’t say what it used is no page, and its use is logged as not known', [odd.includes('modelUsage'), logged().spend.map(s => [s['model'], s['usd']])], [true, [['use not reported', null]]]);
 	const slow = new AbortController();
 	writeFileSync(join(dir, 'slow'), '#!/bin/sh\nexec sleep 30\n', {mode: 0o755});
-	const stopped = writePage(join(dir, 'slow'), ABOUT, 'The thread.', slow.signal).then(() => '', (e: Error) => e.name);
+	const stopped = writePage(join(dir, 'slow'), ABOUT, GIVEN, slow.signal).then(() => '', (e: Error) => e.name);
 	setTimeout(() => slow.abort(), 100);
 	same('one that is stopped, for an update say, is logged the same way', [await stopped, logged().spend.map(s => s['usd'])], ['AbortError', [null]]);
-	check('no Claude there is said', (await writePage(join(dir, 'nowhere'), ABOUT, 'The thread.', signal).then(() => '', (e: Error) => e.message)).includes('couldn’t run'.replace('’', "'")));
+	check('no Claude there is said', (await writePage(join(dir, 'nowhere'), ABOUT, GIVEN, signal).then(() => '', (e: Error) => e.message)).includes('couldn’t run'.replace('’', "'")));
 	check('only you can read the log', statSync(join(dir, 'state')).mode % 0o100 === 0);
 }
 
@@ -212,13 +238,14 @@ const signal = new AbortController().signal;
 	db.exec(`UPDATE ${P}threads SET deleted_at = 'x' WHERE thread_id IN ('long', 'told', 'back', 'taken-over')`);
 	storePage({thread: 'long', run: 'long-1', at: 1, seconds: 1, page: PAGE});
 	storePage({thread: 'settled', run: 'settled-1', at: 1, seconds: 1, page: READY});
-	answers([good(PAGE), good(READY)]);
+	answers([good(PAGE, SAID), good(READY)]);
 	const bundle = join(dir, 'pages.mjs');
 	writeFileSync(bundle, '1');
 	const running = runWriter(() => claude, bundle, line => said.push(line));
 	await until(() => storedPage('one') !== null);
 	const one = storedPage('one')!;
 	same('a thread whose turn has ended has its page', [one.run, one.page.answer], ['one-1', PAGE.answer]);
+	same('and its log', logOf(one.log!.entries).over.map(j => [j.text, j.run]), [['Made the scan fast', 'one-1']]);
 	await until(() => storedIndex()?.threads['one']?.page != null && storedIndex()?.threads['one']?.writing === null);
 	const index = storedIndex()!;
 	same('and the index has what the list needs of it', [index.threads['one']!.page?.settle, index.threads['one']!.page?.yours.map(y => y.id)], [PAGE.settle, ['deploy', 'plug']]);
@@ -230,6 +257,7 @@ const signal = new AbortController().signal;
 
 	const next = turn('one', 'And the backups?', 'They are fast too.');
 	await until(() => storedPage('one')!.run === next);
+	check('its log keeps what the page forgets', logOf(storedPage('one')!.log!.entries).over.length === 1 && asked(1).includes('#1 [') && asked(1).includes('done: Made the scan fast'), asked(1));
 	check('the next turn’s page is written from the one before', storedPage('one')!.page.settle.ready && asked(1).includes(PAGE.answer) && asked(1).includes('They are fast too.'), asked(1));
 
 	answers([{is_error: true, result: 'You’ve hit your limit', modelUsage: {}}]);

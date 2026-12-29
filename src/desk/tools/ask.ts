@@ -11,5 +11,7 @@ export const ask = defineTool({
 Only for what holds up the job or changes what you do next. What can wait until you're done goes in your final reply, and so does this one again if it is still open then. Don't ask what you could find out, or decide and tell them.`,
 	input: oneNeedInput,
 	check: needsCheck,
+	// An agent that had this tool before there was another to take it back hears of that here.
+	told: () => 'On their screen. It stays until they answer. If you find you no longer need it, take it back at once with withdraw_question_while_you_work. If it is still open when your turn ends, it has to be in your final reply: their page is written from that.',
 	entry: i => ({type: 'ask', need: needOf(i)}),
 });

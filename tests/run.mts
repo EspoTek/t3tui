@@ -68,6 +68,7 @@ const tests = [
 	'desk-test.mts',
 	'desk-answers-test.mts',
 	'page-rows-test.mts',
+	'log-test.mts',
 	'page-screen-test.tsx',
 	'pages-test.mts',
 	'agent-tools-test.mts',

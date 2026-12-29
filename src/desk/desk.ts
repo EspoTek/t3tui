@@ -1,6 +1,7 @@
 import {CONTINUE_TEXT} from '../ui/model.ts';
-import type {Page, PageNeed} from '../pages/page.ts';
+import type {PageNeed} from '../pages/page.ts';
 import type {Stored} from '../pages/store.ts';
+import {logWithCalls, NO_LOG, type LogCall, type ThreadLog} from '../pages/work.ts';
 import {deskTool} from './tools/index.ts';
 import type {Entry, NeedItem} from './tools/tool.ts';
 import {plain} from './words.ts';
@@ -34,7 +35,10 @@ export const isPendingSecret = (it: {type: string; [k: string]: unknown}): boole
 // What the agent has done in the turn it is in, from T3's own record of each step.
 export type Steps = {count: number; last: {id: string; text: string}[]};
 export type Desk = {
-	page: {page: Page; run: string; at: number} | null;
+	page: Pick<Stored, 'page' | 'run' | 'at'> | null;
+	// What has been done in it, tried and is to be done: as it was written with the page,
+	// and what the agent has put there since.
+	log: ThreadLog;
 	// Whether that is from the last turn: nothing has been started, said or stopped since.
 	current: boolean;
 	needs: Need[];
@@ -42,6 +46,8 @@ export type Desk = {
 	// asked again since. What you wrote may well have settled it, so it no longer counts
 	// as waiting.
 	passed: Need[];
+	// What the agent has taken back since, with why.
+	withdrawn: {key: string; text: string; because: string}[];
 	// T3's own cards that wait for a secret from you, oldest first: listed and counted
 	// with what needs you, though no page has them.
 	secrets: Secret[];
@@ -54,7 +60,7 @@ export type Desk = {
 	// How the last turn ended, when it has and the page is from before it.
 	reply: {run: string; text: string; at: number; byYou: boolean} | null;
 };
-export const EMPTY: Desk = {page: null, current: false, needs: [], passed: [], secrets: [], news: [], yours: null, going: null, reply: null};
+export const EMPTY: Desk = {page: null, log: NO_LOG, current: false, needs: [], passed: [], withdrawn: [], secrets: [], news: [], yours: null, going: null, reply: null};
 // When you last wrote in the thread, or 0.
 export const wroteAt = (d: Pick<Desk, 'yours'>): number => d.yours?.at ?? 0;
 
@@ -68,7 +74,7 @@ export type DeskRecord = {
 	items: {item: DeskItem; own: boolean}[];
 	runs: DeskRun[];
 	messages: DeskMessage[];
-	page?: Pick<Stored, 'page' | 'run' | 'at'> | null;
+	page?: Pick<Stored, 'page' | 'run' | 'at' | 'log'> | null;
 	// What one of T3's own tools gave you: a message, or a page you can open.
 	gave?: (item: DeskItem) => {kind: 'sent' | 'made'; text: string; link?: string} | null;
 	// A step of the agent's in a few words, or null for what is none.
@@ -151,9 +157,11 @@ export const deskOf = ({items, runs, messages, page = null, gave = () => null, s
 
 	let needs: Need[] = mine ? mine.page.yours.map(needOfPage) : [];
 	let passed: Need[] = [];
+	const withdrawn: Desk['withdrawn'] = [];
 	const secrets: Secret[] = [];
 	let news: News[] = [];
 	let yours: Desk['yours'] = null;
+	const logged: LogCall[] = [];
 	const wroteIn = new Set<string>();
 	const last = new Map<string, DeskItem>();
 	const steps: Steps = {count: 0, last: []};
@@ -214,6 +222,18 @@ export const deskOf = ({items, runs, messages, page = null, gave = () => null, s
 			passed = passed.filter(n => n.id !== entry.need.id);
 			continue;
 		}
+		if (entry?.type === 'withdraw') {
+			// What the page asks isn't the agent's to take back, whatever it is called.
+			const its = (n: Need) => n.place !== null && n.id === entry.id;
+			withdrawn.push(...[...needs, ...passed].filter(its).map(n => ({key: n.key, text: n.text, because: entry.because})));
+			needs = needs.filter(n => !its(n));
+			passed = passed.filter(n => !its(n));
+			continue;
+		}
+		if (entry) {
+			logged.push({run, at: time(it), ...entry});
+			continue;
+		}
 		if (run !== going?.id || it['parentItemId'] != null) continue;
 		const text = step(it);
 		if (text === null) continue;
@@ -231,9 +251,11 @@ export const deskOf = ({items, runs, messages, page = null, gave = () => null, s
 	const failure = ended?.status === 'failed' && !going ? of(ended.id).findLast(n => n.kind === 'failed') : undefined;
 	return {
 		page: mine,
+		log: logWithCalls(mine ? (page!.log ?? NO_LOG) : NO_LOG, logged),
 		current: mine !== null && !going && !ended,
 		needs,
 		passed,
+		withdrawn,
 		secrets,
 		news: going ? of(going.id).filter(n => n.kind !== 'failed') : [...(failure ? [failure] : []), ...news.filter(n => n.kind === 'sent' || n.kind === 'made')],
 		yours,

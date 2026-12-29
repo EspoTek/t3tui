@@ -29,6 +29,7 @@ const need = (id: string, text: string, more: Partial<Need> = {}): Need => ({id,
 const deploy = need('deploy', 'Shall I deploy it?', {why: 'It passed on **both** servers.', options: [{label: 'Yes, deploy it', detail: null}, {label: 'Not yet', detail: null}]});
 const plug = need('plug', 'Plug the board in', {kind: 'action', why: 'The timer needs it.', options: [], how: ['Use the left socket.', 'The light turns green.']});
 const desk: Desk = {...EMPTY, page: {page: PAGE, run: 'r1', at: NOW - 5e5}, current: true, needs: [deploy, plug]};
+const logged = (jobs: number): Desk => ({...desk, needs: [plug], log: {upTo: 1, unread: 0, entries: [{nr: 1, run: 'r1', at: NOW, kind: 'job', text: 'Copy the old parcels', state: 'next', note: null}, ...Array.from({length: jobs}, (_, i) => ({nr: i + 2, run: 'r1', at: NOW - 6e4 + i, kind: 'job' as const, text: `Sorted shelf ${i + 1}`, state: 'done' as const, note: null}))]}});
 const bare: Desk = {...desk, page: {page: READY, run: 'r1', at: NOW - 5e5}, needs: []};
 // What waits on you, as the backend asks it: what to answer or run in one prompt, and
 // each errand in its own.
@@ -61,6 +62,42 @@ const onPage = (s: string) => s.includes('The scan is fast now') && !s.includes(
 const inConversation = (s: string) => s.includes('CONVERSATION');
 const down = {meta: true, downArrow: true};
 const up = {meta: true, upArrow: true};
+
+// ---- the log beside it -----------------------------------------------------------------------
+{
+	const ws = await start(withA(detail(logged(60)))(snapshot()), 'A');
+	await ws.chord('b');
+	let s = await ws.when(s => onPage(s) && s.includes('Sorted shelf 60') && s.split('\n').some(l => l.includes('1 FOR YOU') && l.includes('To do')));
+	check('the log stands at the right of the page', s.split('\n').some(l => l.includes('1 FOR YOU') && l.includes('To do')) && s.includes('☐ Copy the old parcels') && s.includes('Sorted shelf 60') && !s.includes('Sorted shelf 1 '), s);
+	const at = s.split('\n').findIndex(l => l.includes('Sorted shelf 60'));
+	await ws.wheel(s.split('\n')[at]!.indexOf('Sorted shelf 60'), at, 5);
+	s = await ws.when(s => !s.includes('To do'));
+	check('and scrolls by itself', onPage(s) && s.includes('1 FOR YOU') && !s.includes('To do'), s);
+	ws.stop();
+	const narrow = await start(withA(detail(logged(3)))(snapshot()), 'A');
+	s = await narrow.when(s => onPage(s) && s.includes('Sorted shelf 3'));
+	const line = (x: string) => s.split('\n').findIndex(l => l.includes(x));
+	check('with the thread list open there is no room beside it, so it is under it', line('What happens next') < line('To do') && line('To do') < line('Sorted shelf 3'), s);
+	narrow.stop();
+}
+
+// ---- a question taken back while you answer it ----------------------------------------------
+{
+	const asked = need('kit', 'Which kit?', {key: 'i1:0', place: 's1', options: []});
+	const at = going({needs: [asked]});
+	const ws = await start(withA(detail(at))(snapshot()), 'A');
+	await ws.when(s => s.includes('Which kit?') && s.includes(copy.question.otherPlaceholder));
+	await armed();
+	await ws.type('the blue');
+	await ws.when(s => s.includes('the blue'));
+	await ws.change(withA(detail({...at, needs: [], withdrawn: [{key: 'i1:0', text: 'Which kit?', because: 'Only one is left'}]})));
+	let s = await ws.when(s => s.includes('❯ the blue') && s.includes('It withdrew the question'));
+	check('what you had typed is in the input, and you hear why', s.includes('❯ the blue') && s.includes('It withdrew the question (Only one is left)') && s.includes('Question withdrawn: Only one is left'), s);
+	await ws.type(' one');
+	s = await ws.when(s => s.includes('❯ the blue one'));
+	check('where you go on typing, and nothing is sent', s.includes('❯ the blue one') && !ws.calls.some(c => /send|answer/i.test(c)), {calls: ws.calls, s});
+	ws.stop();
+}
 
 // ---- the page and the conversation ---------------------------------------------------------
 {

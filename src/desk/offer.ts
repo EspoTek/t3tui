@@ -1,7 +1,9 @@
+import {storedPage} from '../pages/store.ts';
+import {NO_LOG} from '../pages/work.ts';
 import {INSTRUCTIONS} from './instructions.ts';
-import {worksForAnother} from './record.ts';
+import {deskCalls, worksForAnother} from './record.ts';
 import type {Offer} from './server.ts';
-import {SERVER, TOOLS} from './tools/index.ts';
+import {deskTool, SERVER, TOOLS} from './tools/index.ts';
 import type {DeskTool} from './tools/tool.ts';
 
 // What agents are offered, and what each call is answered. It only answers: what
@@ -32,6 +34,14 @@ export const offer: Offer = {
 	})),
 };
 
+const askedIn = (threadId: string): string[] => [
+	...new Set(
+		deskCalls(threadId).flatMap(({toolName, input}) => {
+			const entry = deskTool(toolName)?.entry(input);
+			return entry?.type === 'ask' ? [entry.need.id] : [];
+		}),
+	),
+];
 const said = (text: string, isError = false) => ({content: [{type: 'text' as const, text}], ...(isError && {isError})});
 const LATER = 'It goes when your turn ends. Your final reply says what still matters then: their page is written from it.';
 const answer = (threadId: string, tool: DeskTool, input: unknown) => {
@@ -46,5 +56,6 @@ const answer = (threadId: string, tool: DeskTool, input: unknown) => {
 	}
 	if (forAnother) return said('Not shown: you work for another agent, so this does not reach the user. Put it in your reply to that agent.', true);
 	const wrong = tool.check?.(input) ?? null;
-	return wrong === null ? said(`On their screen. ${LATER}`) : said(wrong, true);
+	if (wrong !== null) return said(wrong, true);
+	return said(tool.told ? tool.told(input, {log: () => storedPage(threadId)?.log ?? NO_LOG, asked: () => askedIn(threadId)}) : `On their screen. ${LATER}`);
 };

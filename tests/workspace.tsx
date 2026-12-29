@@ -201,6 +201,8 @@ export const start = async (snap: Snapshot, currentId: string | null, answers: R
 			const at = `0;${lines[row]!.indexOf(text) + 1};${row + 1}`;
 			await acted(() => source.write(`\u001b[<${at}M\u001b[<${at}m`));
 		},
+		// The wheel turned down over a cell of the screen, counted from 0.
+		wheel: (col: number, row: number, times: number) => acted(() => source.write(`\u001b[<65;${col + 1};${row + 1}M`.repeat(times))),
 		change: (to: (s: Snapshot) => Snapshot) =>
 			acted(() => {
 				snap = to(snap);

@@ -2,7 +2,8 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {Box, Text, measureElement, type DOMElement} from 'ink';
 import type {Desk} from '../desk/desk.ts';
 import {copy} from './copy.ts';
-import {barRow, deskLink, pageRows, workRows, type PageLook} from './pageRows.ts';
+import {BETWEEN, logRows, logWidth} from './logRows.ts';
+import {barRow, deskLink, pageRows, WIDEST, workRows, type PageLook} from './pageRows.ts';
 import {useEverySecond} from './keys.tsx';
 import type {Row} from './rows.ts';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
@@ -12,7 +13,7 @@ import {RowView, verbFor} from './Transcript.tsx';
 import {MOD} from './ui.tsx';
 
 // A thread as you see it: its page (src/pages), with what its agent is at over it while
-// it works. The panes here take rows from pageRows.ts and do what every pane of t3tui
+// it works, and its log at its right. The panes here take rows from pageRows.ts and logRows.ts and do what every pane of t3tui
 // does: text in them can be selected and copied, links open, and the wheel scrolls the
 // one it is over.
 
@@ -108,6 +109,7 @@ export const PageView = ({
 	working,
 	mouse,
 	stepsMouse,
+	logMouse,
 	onLayout,
 	...look
 }: Omit<PageLook, 'now'> & {
@@ -117,12 +119,18 @@ export const PageView = ({
 	working: {seed: string; startedAt: number} | null;
 	mouse: PaneMouse;
 	stepsMouse: PaneMouse;
+	logMouse: PaneMouse;
 	onLayout: (order: string[]) => void;
 }) => {
 	const [box, height] = useHeight();
-	const w = width - 3;
 	const day = new Date().toDateString();
 	const {standing, problem, on, asked, opened, passedOpen, settleKey} = look;
+	// Each pane is a column wider than its rows, for the bar that says there is more.
+	const all = width - 3;
+	const logW = logWidth(all);
+	const log = useMemo(() => logRows(desk, logW ?? Math.min(all, WIDEST), Date.now()), [desk, logW, all, day]);
+	const beside = log !== null && logW !== null;
+	const w = beside ? all - BETWEEN - logW : all;
 	const {rows, at, order} = useMemo(() => pageRows({desk, standing, problem, on, asked, opened, passedOpen, settleKey, now: Date.now()}, w), [desk, standing, problem, on, asked, opened, passedOpen, settleKey, w, day]);
 	const report = useRef(onLayout);
 	report.current = onLayout;
@@ -130,13 +138,23 @@ export const PageView = ({
 	useEffect(() => {
 		report.current(order);
 	}, [order.join('\n')]);
+	const about = `${threadId} ${desk.page?.at} ${desk.reply?.run}`;
+	const under = useMemo(() => (log && !beside ? [...rows, [], ...log] : rows), [rows, log, beside]);
 	const place = on === null ? undefined : at.get(on);
 	return (
 		<Box ref={box} width={width} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1} overflow="hidden">
 			{height === null ? null : (
 				<>
 					{working && desk.going ? <Working desk={desk} seed={working.seed} startedAt={working.startedAt} width={width - 1} short={height < SHORT} mouse={stepsMouse} /> : null}
-					<Rest rows={rows} width={width - 1} mouse={mouse} about={`${threadId} ${desk.page?.at} ${desk.reply?.run}`} jump={place ? {...place, id: on!} : null} />
+					<Box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="row" overflow="hidden">
+						<Rest rows={under} width={w + 1} mouse={mouse} about={about} jump={place ? {...place, id: on!} : null} />
+						{beside ? (
+							<>
+								<Box width={BETWEEN} flexShrink={0} borderStyle="single" borderColor={c.subtle} borderTop={false} borderBottom={false} borderRight={false} />
+								<Rest rows={log} width={logW + 1} mouse={logMouse} about={about} />
+							</>
+						) : null}
+					</Box>
 				</>
 			)}
 		</Box>
@@ -146,7 +164,7 @@ export const PageView = ({
 const Rest = (p: Omit<Parameters<typeof RowsPane>[0], 'height'>) => {
 	const [box, height] = useHeight();
 	return (
-		<Box ref={box} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" overflow="hidden">
+		<Box ref={box} width={p.width} flexShrink={0} flexDirection="column" overflow="hidden">
 			{height ? <RowsPane {...p} height={height} /> : null}
 		</Box>
 	);

@@ -92,5 +92,172 @@
 			"text",
 			"why"
 		]
+	},
+	"withdraw_question_while_you_work": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"id": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 40,
+				"description": "The id you asked it with."
+			},
+			"because": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 160,
+				"description": "Why they needn't answer, in a few plain words, with what you found: \"The shop only has the blue one, so I took that\"."
+			}
+		},
+		"required": [
+			"id",
+			"because"
+		]
+	},
+	"log_each_try_while_you_work": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"figure": {
+				"type": "string",
+				"minLength": 1,
+				"maxLength": 50,
+				"description": "What is to get better, in their words: \"Time to rebuild on Windows\". The same every time."
+			},
+			"unit": {
+				"type": "string",
+				"maxLength": 12,
+				"description": "\"s\", \"MB\", \"of 10\", \"US$\"; \"\" for none. The same every time."
+			},
+			"better": {
+				"type": "string",
+				"enum": [
+					"lower",
+					"higher"
+				]
+			},
+			"instead_of": {
+				"description": "Only to put a figure right that you logged in this turn under another name or unit: the name you gave it. That one goes.",
+				"type": [
+					"string",
+					"null"
+				]
+			},
+			"goal": {
+				"description": "What they said it should come to, if they did.",
+				"type": [
+					"number",
+					"null"
+				]
+			},
+			"tries": {
+				"minItems": 1,
+				"maxItems": 20,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"name": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 70,
+							"description": "What you changed, in a few plain words: \"Compiler cache on\". For the first: \"As it was\"."
+						},
+						"value": {
+							"description": "What it came to, in the unit. null when it gave no figure; the note says why.",
+							"type": [
+								"number",
+								"null"
+							]
+						},
+						"kept": {
+							"type": "boolean",
+							"description": "Whether it is in what they have now. true for how it was before."
+						},
+						"note": {
+							"description": "Why you didn't keep it, or what it cost. Leave it out when the figure says it.",
+							"anyOf": [
+								{
+									"type": "string",
+									"maxLength": 120
+								},
+								{
+									"type": "null"
+								}
+							]
+						}
+					},
+					"required": [
+						"name",
+						"value",
+						"kept"
+					]
+				}
+			}
+		},
+		"required": [
+			"figure",
+			"unit",
+			"better",
+			"tries"
+		]
+	},
+	"log_jobs_while_you_work": {
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "object",
+		"properties": {
+			"jobs": {
+				"minItems": 1,
+				"maxItems": 20,
+				"type": "array",
+				"items": {
+					"type": "object",
+					"properties": {
+						"job": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 110,
+							"description": "What is to be done. Once it is done: what was done and what came of it, \"Cut the update from 117 MB to 1 MB\"."
+						},
+						"state": {
+							"type": "string",
+							"enum": [
+								"next",
+								"doing",
+								"done",
+								"dropped"
+							]
+						},
+						"note": {
+							"description": "Only what they would miss: until when it runs, as a time of day, what it waits for, what it left open.",
+							"anyOf": [
+								{
+									"type": "string",
+									"maxLength": 140
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"instead_of": {
+							"description": "How the job begins as the log has it, when you now put it another way.",
+							"type": [
+								"string",
+								"null"
+							]
+						}
+					},
+					"required": [
+						"job",
+						"state"
+					]
+				}
+			}
+		},
+		"required": [
+			"jobs"
+		]
 	}
 }

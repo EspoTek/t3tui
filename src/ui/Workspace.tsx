@@ -39,6 +39,7 @@ import {FindBar} from './FindBar.tsx';
 import {backAt} from './kick.ts';
 import {ConversationBar, PageView, type PaneMouse} from './PageView.tsx';
 import {deskAction, foldKey, type DeskAction} from './pageRows.ts';
+import {plain} from '../desk/words.ts';
 import {hidePages, pagesHidden} from './deskStore.ts';
 import {logSeen, type Seen} from '../pages/log.ts';
 import {EMPTY, isDismissed, isErrand, wroteAt, type Desk, type Dismissed, type Need} from '../desk/desk.ts';
@@ -70,9 +71,9 @@ const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move', 'ki
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'bar' | 'steps' | 'page';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'bar' | 'steps' | 'page' | 'log';
 // The panes that scroll by themselves, whichever the wheel is over.
-const SCROLLED: PaneName[] = ['page'];
+const SCROLLED: PaneName[] = ['page', 'log'];
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
 // The longest gap between the clicks of a double or triple click, the Mac's own default.
 const CLICK_MS = 500;
@@ -240,7 +241,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), bar: useRef(null), steps: useRef(null), page: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), bar: useRef(null), steps: useRef(null), page: useRef(null), log: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -1100,6 +1101,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// ---------------------------------------------------------------- the page
 	const desk = detail?.desk ?? EMPTY;
 	const shelved = current?.status === 'settled';
+	// A question its agent takes back while you answer it leaves the input to you, and
+	// what you had typed goes there: your next key does too.
+	useLayoutEffect(() => {
+		for (const w of current ? desk.withdrawn : []) {
+			const begun = askDrafts.current[current!.id]?.[w.key]?.custom.trim();
+			if (!begun) continue;
+			forgetDrafts(current!.id, [w.key]);
+			composer.set(composer.value ? `${composer.value}\n${begun}` : begun);
+			showToast(copy.desk.withdrewYours(plain(w.because)), undefined, 10_000);
+		}
+	}, [current?.id, desk.withdrawn]);
 	// A settled thread's page is for reading.
 	const shownDesk = useMemo((): Desk => (shelved ? {...desk, needs: [], passed: [], secrets: []} : desk), [desk, shelved]);
 	useEffect(() => {
@@ -2074,7 +2086,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'bar', 'steps', 'page', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'bar', 'steps', 'page', 'log', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -2358,6 +2370,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				working={running}
 				mouse={mouse('page')}
 				stepsMouse={mouse('steps')}
+				logMouse={mouse('log')}
 				onLayout={order => {
 					lineOrder.current = order;
 				}}

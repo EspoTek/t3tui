@@ -205,6 +205,8 @@ const boxed = (rows: Row[], width: number, color: string): Row[] => {
 
 // The marks what an agent told you while it worked has.
 export const SAID: Record<Extract<Msg, {kind: 'said'}>['what'], {glyph: string; color: string}> = {
+	withdrawn: {glyph: '×', color: c.muted},
+	log: {glyph: '≡', color: c.muted},
 	news: {glyph: '◆', color: '#82aec0'},
 	question: {glyph: '?', color: c.attention},
 	action: {glyph: '☐', color: c.attention},

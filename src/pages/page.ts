@@ -8,6 +8,7 @@
 // of the one before, so nothing on it can be left over from an earlier turn.
 import * as z from 'zod/v4';
 import {unclearMoney} from '../desk/money.ts';
+import {logShape} from './work.ts';
 
 const id = z
 	.string()
@@ -52,7 +53,7 @@ const result = z.union([
 		.describe('Things side by side: parts, prices, before and after.'),
 	z
 		.object({show: z.literal('bars'), id, title, says, folded, unit: z.string().max(30), better: z.enum(['lower', 'higher']), bars: z.array(z.object({name: z.string().max(50), value: z.number(), note: z.string().max(80).nullable()})).min(2).max(8)})
-		.describe('One quantity measured for several things.'),
+		.describe('One quantity measured for several things. Not the tries at making it better, which the log has.'),
 	z
 		.object({
 			show: z.literal('list'),
@@ -62,7 +63,7 @@ const result = z.union([
 			folded,
 			items: z.array(z.object({text: z.string().min(1).max(120), state: z.enum(['done', 'doing', 'next', 'yours', 'problem', 'dropped']), note: z.string().max(160).nullable()})).min(2).max(20),
 		})
-		.describe('Several things, and how each stands. When they gave the list: every one of theirs, in their words.'),
+		.describe('Several things, and how each stands: parts, faults, places. When they gave the list: every one of theirs, in their words. Not the work itself, which the log has.'),
 	z
 		.object({
 			show: z.literal('times'),
@@ -97,9 +98,12 @@ export type PageNeed = Page['yours'][number];
 export type PageResult = Page['results'][number];
 export const YOURS = 'yours';
 
+// What the writer answers with: the page, and what goes in the log beside it (work.ts).
+export const writtenShape = pageShape.extend({log: logShape.describe('What is new or has changed in the log that stands beside the page.')});
+
 // The shape as Claude is given it, which knows `anyOf` and not `oneOf`.
 export const PAGE_SCHEMA: string = (() => {
-	const {$schema: _, ...schema} = z.toJSONSchema(pageShape) as Record<string, unknown>;
+	const {$schema: _, ...schema} = z.toJSONSchema(writtenShape) as Record<string, unknown>;
 	return JSON.stringify(schema).replaceAll('"oneOf"', '"anyOf"');
 })();
 
@@ -116,6 +120,6 @@ export const problemsOf = (p: Page): string[] => {
 		...ids.filter(x => placed.filter(y => y === x).length !== 1).map(x => `"${x}" is ${placed.includes(x) ? 'in the layout twice' : 'missing from the layout'}`),
 		...[...ids, ...p.yours.map(n => n.id)].filter((x, i, all) => all.indexOf(x) !== i).map(x => `two things are called "${x}"`),
 		...p.results.flatMap(r => (r.show !== 'table' ? [] : [...(r.rows.some(row => row.length !== r.columns.length) ? [`"${r.id}": a row has a different number of cells than there are columns`] : []), ...(r.pick !== null && r.pick >= r.rows.length ? [`"${r.id}": pick is past the last row`] : [])])),
-		...textsIn(p).flatMap(t => unclearMoney(t) ?? []).map(x => `"${x}" doesn't say whose money it is: US$4.53, AU$4.53, CN¥45`),
 	];
 };
+export const moneyProblems = (v: unknown): string[] => textsIn(v).flatMap(t => unclearMoney(t) ?? []).map(x => `"${x}" doesn't say whose money it is: US$4.53, AU$4.53, CN¥45`);

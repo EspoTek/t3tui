@@ -619,6 +619,23 @@ export const copy = {
 		hidden: 'Threads open on the conversation; the same key brings the pages back',
 		shown: 'Threads open on their page',
 	},
+	// Beside a thread's page: what is to be done in it, what was tried, and what was done.
+	log: {
+		toDo: 'To do',
+		done: 'Done',
+		today: 'today',
+		// The tries at making a figure better.
+		now: 'now',
+		from: (was: string) => `from ${was}`,
+		goal: (n: string) => `goal ${n}`,
+		noFigure: 'no figure',
+		// What the agent put in the log, in the conversation.
+		tried: (figure: string, name: string, value: string) => `${figure}: ${name}, ${value}`,
+		states: {next: 'Next', doing: 'Doing', done: 'Done', dropped: 'Dropped'},
+		job: (state: string, text: string) => `${state}: ${text}`,
+		// Under a log of a thread that was too long to read whole.
+		unread: (n: number) => (n === 1 ? 'One earlier turn isn’t in this log' : `${n} earlier turns aren’t in this log`),
+	},
 	desk: {
 		needsYou: 'Needs you',
 		// Your answers, each under the words it is to: the agent may have asked a long
@@ -628,6 +645,9 @@ export const copy = {
 		// something no longer matters.
 		doneIt: 'Done',
 		dismiss: 'Dismiss',
+		// When the agent takes back what it asked, over its steps and in the conversation.
+		withdrew: (because: string) => `Question withdrawn: ${because}`,
+		withdrewYours: (because: string) => `It withdrew the question (${because}). What you had typed is in the input`,
 		dismissHint: 'Takes it off the list. The agent hears of it with your next message.',
 		dismissed: 'Dismissed; the agent hears of it with your next message',
 		inTerminal: 'Put it in the terminal',

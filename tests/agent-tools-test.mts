@@ -12,6 +12,7 @@ import {launch, programOf} from '../src/desk/switch.ts';
 import {ask as askTool} from '../src/desk/tools/ask.ts';
 import {TOOLS} from '../src/desk/tools/index.ts';
 import {news} from '../src/desk/tools/news.ts';
+import {withdraw} from '../src/desk/tools/withdraw.ts';
 
 // What each tool has taken in any version so far. After a change that takes more,
 // write it again: npx tsx tests/agent-tools-test.mts --write
@@ -49,7 +50,7 @@ const check = (name: string, ok: boolean, detail: unknown = '') => {
 const home = mkdtempSync(join(tmpdir(), 't3tui-tools-'));
 mkdirSync(join(home, 'userdata'));
 const db = new DatabaseSync(join(home, 'userdata/statev2.sqlite'));
-db.exec('CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, payload_json TEXT)');
+db.exec('CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT, payload_json TEXT); CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT, thread_id TEXT, ordinal INTEGER, type TEXT, payload_json TEXT)');
 const thread = (id: string, more: object = {}) => db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?, ?)').run(id, JSON.stringify({id, lineage: {parentThreadId: null, relationshipToParent: null}, ...more}));
 thread('T');
 thread('sub', {lineage: {parentThreadId: 'T', relationshipToParent: 'subagent'}});
@@ -111,6 +112,13 @@ const [own, sub, sent, none, gone] = await Promise.all([serve('T'), serve('sub')
 	check('one can take the place of another', !(await own.call(news.name, {line: 'The hose leaks.', instead_of: 'The seal leaks'})).error);
 	const asked = await own.call(askTool.name, question());
 	check('a question is shown', !asked.error && asked.text.startsWith('On their screen.'), asked);
+	check('and it hears that it can take it back', asked.text.includes(withdraw.name) && asked.text.includes('final reply'), asked);
+	// As T3 records the call.
+	db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES ('i1', 'T', 1, 'dynamic_tool', ?)").run(JSON.stringify({toolName: `mcp__t3tui__${askTool.name}`, input: question()}));
+	const back = await own.call(withdraw.name, {id: 'which', because: 'It was the blue one.'});
+	check('which takes it off their screen', !back.error && back.text.startsWith('It is off their screen'), back);
+	const other = await own.call(withdraw.name, {id: 'whom', because: 'It was the blue one.'});
+	check('and one it never asked is said to be none, with what it did ask', other.text.includes('nothing was taken back') && other.text.includes('which'), other);
 	const bare = await own.call(askTool.name, {id: 'which', kind: 'question', text: 'Which one?'});
 	check('one without its background is sent back', bare.error && bare.text.includes('why'), bare);
 	const where = await own.call(askTool.name, question({kind: 'action', command: 'ls'}));

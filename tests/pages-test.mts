@@ -131,11 +131,11 @@ same('one at work, or that you stopped, has nothing to write from yet', last.fil
 	message('told', run, 'From the shop’s thread: it has shipped', AGENT);
 	const turns = turnsUpTo(record, 'told', run, TURNS);
 	same('a turn is what was said in it, and by whom', turns.at(-1)!.said.map(s => s.who), ['you', 'news', 'ask', 'news', 'ask', 'answered', 'withdrew', 'other']);
-	const input = inputFor('Kits', turns, null, NO_LOG, Date.now()).text;
+	const input = inputFor('Kits', turns, null, NO_LOG, [], Date.now()).text;
 	check('with its reply, and the turns before', ['THE AGENT TOOK BACK what it had asked, which needs no answer any more: Pay by card?: It takes only cards', 'Which kit?', 'The blue one.', 'Ordered. It comes on Friday.', 'It is in the cart', 'Pay by card?', 'The shop takes both.', 'The receipt: 14', 'Red or blue?', 'THEY ANSWERED: Blue', 'ANOTHER AGENT OR AN AUTOMATIC CHECK: From the shop'].every(x => input.includes(x)), input);
 	check('and nothing of what it did, or a helper said', !input.includes('/secret') && !input.includes('a file') && !input.includes('A helper'), input);
 	const log = {...NO_LOG, upTo: turns.find(t => t.run === first)!.end};
-	const on = inputFor('Kits', turns, PAGE, log, Date.now()).text;
+	const on = inputFor('Kits', turns, PAGE, log, [], Date.now()).text;
 	check('it goes on from the page there was', on.includes('<page_as_it_was>') && on.includes(PAGE.answer) && !input.includes(PAGE.answer), on);
 	{
 		thread('live');
@@ -145,9 +145,33 @@ same('one at work, or that you stopped, has nothing to write from yet', last.fil
 		check('what the agent logged itself is in the log it goes on from', given.input.includes('Time to rebuild, in s, lower is better') && given.input.includes('Cache on: 60, kept') && given.log.entries.length === 3, given.input);
 		db.exec(`UPDATE ${P}threads SET deleted_at = 'x' WHERE thread_id = 'live'`);
 	}
+	{
+		thread('lead');
+		turn('lead', 'Split it up', 'Three threads are at it.');
+		thread('launched', {launchedFrom: {threadId: 'lead'}});
+		turn('launched', 'A brief from the lead', 'May I push?', {by: AGENT});
+		const yes = turn('launched', '> May I push?\n\nYes, push it', 'Pushed.');
+		item('launched', yes, 'user_input_request', {questions: [{id: 'q', question: 'To which branch?'}], questionAnswer: {answers: {q: 'The new one'}}});
+		item('launched', yes, 'user_input_request', {questions: [{id: 'r', question: 'Still open?'}]});
+		message('launched', yes, 'A note from the lead', AGENT);
+		turn('launched', 'The check has ended', 'It is green.', {by: AGENT});
+		thread('quiet', {launchedFrom: {threadId: 'lead'}});
+		turn('quiet', 'Another brief', null, {by: AGENT, status: 'running'});
+		thread('of-another', {launchedFrom: {threadId: 'one'}});
+		turn('of-another', 'Not the lead’s', 'No.');
+		thread('launched-gone', {launchedFrom: {threadId: 'lead'}}, {deleted: iso(T0)});
+		turn('launched-gone', 'In one that was deleted', 'No.');
+		const lead = givenFor(record, lastTurns(record).find(l => l.thread === 'lead')!, null, Date.now()).input;
+		const part = /<threads_it_launched>\n([^]*)\n<\/threads_it_launched>/.exec(lead)?.[1] ?? '';
+		check('of the threads launched from it, it is told what you decided there', ['“Thread launched”', 'THEY WROTE: > May I push?\n\nYes, push it', 'To which branch?', 'THEY ANSWERED: The new one', '“Thread quiet”\n(they wrote nothing in it)'].every(x => part.includes(x)), lead);
+		check('and not what agents said there, what is still open there, or what is in other threads', !['brief', 'A note', 'The check', 'green', 'Still open?', 'Not the lead', 'deleted'].some(x => part.includes(x)), part);
+		check('and last of all, that those threads ask you themselves', lead.slice(lead.lastIndexOf('</this_turn>')).includes('What one of those threads asks or needs of them'), lead.slice(-900));
+		check('a thread that launched none hears nothing of it', !input.includes('threads_it_launched'));
+		db.exec(`UPDATE ${P}threads SET deleted_at = 'x' WHERE thread_id IN ('lead', 'launched', 'quiet', 'of-another')`);
+	}
 	thread('long');
 	for (let i = 0; i < 80; i++) turn('long', `Question ${i}.`, `Answer ${i}. ${'x'.repeat(1800)}`, {ended: T0 + i * 1000});
-	const long = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), null, NO_LOG, Date.now()).text;
+	const long = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), null, NO_LOG, [], Date.now()).text;
 	check('a long thread is read from its end back, for as long as there is room', long.includes('Question 79.') && long.includes('Question 60.') && !long.includes('Question 10.') && long.length < 70_000, long.length);
 	const of = lastTurns(record).find(l => l.thread === 'long')!;
 	const stored = (n: number, log = {...NO_LOG, upTo: T0 + (n - 1) * 1000}) => ({thread: 'long', run: `long-${n}`, at: 1, seconds: 1, page: PAGE, log});
@@ -159,7 +183,7 @@ same('one at work, or that you stopped, has nothing to write from yet', last.fil
 	const entry = (nr: number, run: string) => ({nr, run, at: 1, kind: 'job' as const, text: `From ${run}`, state: 'done' as const, note: null});
 	const rewound = givenFor(record, of, {...stored(99, {upTo: T0 + 99_000, unread: 0, entries: [entry(1, 'long-70'), entry(2, 'long-99')]})}, Date.now());
 	check('one from a turn you took back is not gone on from, and its log keeps the rest', !rewound.input.includes(PAGE.answer) && rewound.log.entries.map(e => e.run).join() === 'long-70' && rewound.input.includes('New, and not in it yet: turn 80.'), rewound.log);
-	const since = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), PAGE, stored(78).log, Date.now()).text;
+	const since = inputFor('Long', turnsUpTo(record, 'long', 'long-80', TURNS), PAGE, stored(78).log, [], Date.now()).text;
 	check('and with a page to go on from, from a little before that', since.includes('Question 73.') && !since.includes('Question 70.'), since.length);
 	check('the shape it answers in has no word Claude’s doesn’t know', !PAGE_SCHEMA.includes('oneOf') && !PAGE_SCHEMA.includes('$schema') && PAGE_SCHEMA.length > 2000);
 }

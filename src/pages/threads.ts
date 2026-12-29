@@ -110,3 +110,24 @@ export const turnsUpTo = (db: DatabaseSync, thread: string, run: string, most: n
 		return {run: r.id, nr: from + i + 1, start: Date.parse(r.requestedAt), end: endOf(r), said, reply: String(reply?.['text'] ?? '').trim(), logged};
 	});
 };
+
+// The threads that were launched from a thread, with what you wrote in each, oldest first.
+// Each has a page of its own and asks you there what it needs to know. The agent that
+// launched them hears from T3 when the first turn of one ends and never after that, so it
+// doesn't know what you answered. One on another machine is in that machine's record and
+// not here.
+export type Launched = {title: string; said: Told[]};
+const LAUNCHED_TURNS = 20;
+export const launchedFrom = (db: DatabaseSync, thread: string): Launched[] =>
+	(
+		db
+			.prepare(
+				`SELECT t.thread_id AS id, t.title AS title, r.run_id AS run FROM ${P}threads t JOIN ${P}runs r ON r.thread_id = t.thread_id
+				 AND r.ordinal = (SELECT max(ordinal) FROM ${P}runs WHERE thread_id = t.thread_id AND status NOT IN ('rolled_back', 'cancelled', 'queued'))
+				 WHERE t.deleted_at IS NULL AND json_extract(t.payload_json, '$.launchedFrom.threadId') = ?`,
+			)
+			.all(thread) as {id: string; title: string; run: string}[]
+	).map(t => ({
+		title: t.title,
+		said: turnsUpTo(db, t.id, t.run, LAUNCHED_TURNS).flatMap(turn => turn.said.filter((x, i, all) => x.who === 'you' || x.who === 'answered' || (x.who === 'ask' && all[i + 1]?.who === 'answered'))),
+	}));

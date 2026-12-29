@@ -7,7 +7,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import {inputFor, TURNS} from './brief.ts';
 import {logAfter, logWithCalls, newTurns, NO_LOG} from './work.ts';
 import {BEAT_MS, dropPagesBut, listedFor, storedIndex, storedPage, storeIndex, storePage, type Index, type Listed, type Stored} from './store.ts';
-import {endsUpTo, lastTurns, openRecord, threadsLeft, turnsUpTo, type Last} from './threads.ts';
+import {endsUpTo, lastTurns, launchedFrom, openRecord, threadsLeft, turnsUpTo, type Last} from './threads.ts';
 import {writePage, type Given} from './write.ts';
 
 const LOOK_MS = 2000;
@@ -41,7 +41,7 @@ export const givenFor = (db: DatabaseSync, l: Last, stored: Stored | null, now: 
 	const before = stored?.log ? logAfter(stored.log, ends.slice(0, -1)) : NO_LOG;
 	const turns = turnsUpTo(db, l.thread, l.run, TURNS);
 	const log = logWithCalls(before, newTurns(before, turns).flatMap(t => t.logged));
-	const {text, first} = inputFor(l.title, turns, stored && ends.some(e => e.run === stored.run) ? stored.page : null, log, now);
+	const {text, first} = inputFor(l.title, turns, stored && ends.some(e => e.run === stored.run) ? stored.page : null, log, launchedFrom(db, l.thread), now);
 	return {input: text, turns: turns.filter(t => t.nr >= first), log, unread: ends.slice(0, first - 1).filter(e => e.end > log.upTo).length};
 };
 

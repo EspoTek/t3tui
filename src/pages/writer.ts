@@ -33,14 +33,15 @@ export const due = (last: Last[], threads: Index['threads'], tried: ReadonlyMap<
 
 // What a page is written from. One from a turn that was taken back since is of another
 // conversation, while the log keeps what came of the turns that are left. One from before
-// there were logs goes unread, so that the log starts with all that the thread has.
+// there were logs is gone on from like any other: what it has for you to do can be from
+// long ago. The thread is then read from its start all the same, for the log.
 export const givenFor = (db: DatabaseSync, l: Last, stored: Stored | null, now: number): Given => {
 	const ends = endsUpTo(db, l.thread, l.run);
 	// The turn it is written for is new in any case, also when those after it are gone.
 	const before = stored?.log ? logAfter(stored.log, ends.slice(0, -1)) : NO_LOG;
 	const turns = turnsUpTo(db, l.thread, l.run, TURNS);
 	const log = logWithCalls(before, newTurns(before, turns).flatMap(t => t.logged));
-	const {text, first} = inputFor(l.title, turns, stored?.log && ends.some(e => e.run === stored.run) ? stored.page : null, log, now);
+	const {text, first} = inputFor(l.title, turns, stored && ends.some(e => e.run === stored.run) ? stored.page : null, log, now);
 	return {input: text, turns: turns.filter(t => t.nr >= first), log, unread: ends.slice(0, first - 1).filter(e => e.end > log.upTo).length};
 };
 

@@ -155,7 +155,7 @@ same('one at work, or that you stopped, has nothing to write from yet', last.fil
 	check('with a log that says how many turns it was too long to read', all.unread === all.turns[0]!.nr - 1 && all.unread > 20 && all.turns.at(-1)!.nr === 80, all.unread);
 	same('and nothing is unread when the log goes on from the turn before', givenFor(record, of, stored(79), Date.now()).unread, 0);
 	const older = givenFor(record, of, {...stored(79), log: undefined}, Date.now());
-	check('a page from before there were logs has its thread read from the start', older.unread === all.unread && !older.input.includes(PAGE.answer), older.unread);
+	check('a page from before there were logs is gone on from, with the thread read from its start', older.unread === all.unread && older.turns.length === all.turns.length && older.input.includes(PAGE.answer) && older.input.includes('Shall I deploy it?'), older.unread);
 	const entry = (nr: number, run: string) => ({nr, run, at: 1, kind: 'job' as const, text: `From ${run}`, state: 'done' as const, note: null});
 	const rewound = givenFor(record, of, {...stored(99, {upTo: T0 + 99_000, unread: 0, entries: [entry(1, 'long-70'), entry(2, 'long-99')]})}, Date.now());
 	check('one from a turn you took back is not gone on from, and its log keeps the rest', !rewound.input.includes(PAGE.answer) && rewound.log.entries.map(e => e.run).join() === 'long-70' && rewound.input.includes('New, and not in it yet: turn 80.'), rewound.log);

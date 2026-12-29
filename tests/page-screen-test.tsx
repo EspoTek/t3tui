@@ -222,6 +222,7 @@ const up = {meta: true, upArrow: true};
 	check('the other can be left for later', s.includes(copy.question.forLater), s);
 	await ws.key('', {return: true});
 	await until(() => ws.calls.length > 0);
+	await ws.change(withA(detail({...desk, needs: needs.filter(n => n.id !== 'n1')})));
 	check('and only the one you answered is sent', ws.calls.length === 1 && ws.calls[0]!.endsWith('{"page:n1":"192.168.1.4"}'), ws.calls);
 	s = await ws.when(x => x.includes('❯ Message'));
 	check('then the input is back, with the other still on the page', s.includes('Keep the scan as well?') && !s.includes('1. Yes'), s);
@@ -241,6 +242,79 @@ const up = {meta: true, upArrow: true};
 	await ws.type('wer');
 	s = await ws.when(x => x.includes('half an answer'));
 	check('and still typing', s.includes('half an answer'), s);
+	ws.stop();
+}
+// What you type to one question is never there for another, though a page may well call
+// both the same: "deploy" is about something else each time.
+{
+	const asks = (text: string, run: string): Desk => ({...desk, page: {page: page({answer: `Written after ${run}.`}), run, at: NOW}, needs: [need('deploy', text, {options: []})]});
+	let refuse = true;
+	const ws = await start(withA(detail(asks('Shall I deploy the scan?', 'r1')))(snapshot()), 'A', {answerQuestion: () => (refuse ? Promise.reject(new Error('T3 is away')) : Promise.resolve())});
+	await ws.when(x => x.includes(copy.question.otherPlaceholder));
+	await armed();
+	await ws.send('after lunch');
+	await ws.when(x => x.includes('T3 is away'));
+	await ws.click('Shall I deploy the scan?');
+	let s = await ws.when(x => x.includes('after lunch'));
+	check('an answer T3 refused is still there to send again', s.includes('after lunch'), s);
+	refuse = false;
+	await ws.enter();
+	await until(() => ws.calls.length === 2);
+	// The real backend takes what you answer off the page as you send it.
+	await ws.change(withA(detail({...asks('', 'r1'), needs: []})));
+	await ws.when(x => x.includes('❯ Message'));
+	await ws.change(withA(detail(asks('Shall I deploy the scan?', 'r2'))));
+	s = await ws.when(x => x.includes('Written after r2.') && x.includes(copy.question.otherPlaceholder));
+	check('one that was sent is gone when the next page asks under the same name, which comes up by itself even in the same words', s.includes(copy.question.otherPlaceholder) && !s.includes('after lunch'), s);
+	await armed();
+	await ws.type('not yet');
+	await ws.when(x => x.includes('not yet'));
+	// The other thread asks something it calls the same.
+	await ws.change(x => ({...x, details: {...x.details, B: detail(asks('Shall I deploy the shop?', 'r1'), {requests: [{...prompt([need('deploy', 'Shall I deploy the shop?', {options: []})]), threadId: 'B'}]})}}));
+	await ws.key('', {shift: true, upArrow: true});
+	s = await ws.when(x => x.includes('Shall I deploy the shop?') && x.includes(copy.question.otherPlaceholder));
+	check('nor is one you had begun in another thread', s.includes(copy.question.otherPlaceholder) && !s.includes('not yet'), s);
+	await ws.key('', {shift: true, downArrow: true});
+	s = await ws.when(x => x.includes('not yet'));
+	check('which is there when you go back', s.includes('Shall I deploy the scan?') && s.includes('not yet'), s);
+	await apart();
+	await ws.click('×');
+	await ws.change(withA(detail({...asks('', 'r2'), needs: []})));
+	await ws.when(x => x.includes('❯ Message'));
+	await ws.change(withA(detail(asks('Shall I deploy the board?', 'r3'))));
+	s = await ws.when(x => x.includes('Written after r3.') && x.includes(copy.question.otherPlaceholder));
+	check('and gone once you dismiss what it was to', s.includes(copy.question.otherPlaceholder) && !s.includes('not yet'), s);
+	ws.stop();
+}
+// One you put away stays away while it is the same question, however the next page words it
+// before you have written anything. A new one comes up, though it has the same name.
+{
+	const asks = (text: string, run: string, wrote = NOW - 1e6): Desk => ({...desk, yours: {text: 'Go on', at: wrote}, page: {page: page({answer: `Written after ${run}.`}), run, at: NOW}, needs: [need('deploy', text, {options: []})]});
+	const ws = await start(withA(detail(asks('Shall I deploy it?', 'r1')))(snapshot()), 'A');
+	const up = (x: string) => x.includes(copy.question.otherPlaceholder);
+	await ws.when(up);
+	await armed();
+	await ws.key('', {escape: true});
+	await ws.when(x => !up(x));
+	await ws.change(withA(detail(asks('Shall I deploy it now?', 'r2'))));
+	let s = await ws.when(x => x.includes('Written after r2.'));
+	check('one you put away stays away when the next page only words it otherwise', !up(s) && s.includes('Shall I deploy it now?'), s);
+	await ws.change(withA(detail(asks('Shall I deploy it?', 'r3', Date.now() + 1000))));
+	s = await ws.when(x => x.includes('Written after r3.'));
+	check('and in the same words after you have written something', !up(s), s);
+	await ws.change(withA(detail(asks('Shall I deploy the seal?', 'r4', Date.now() + 1000))));
+	s = await ws.when(x => x.includes('Written after r4.') && up(x));
+	check('but a new question under its name comes up by itself', up(s), s);
+	await armed();
+	await ws.key('', {escape: true});
+	await ws.when(x => !up(x));
+	await ws.type('half a sent');
+	await ws.change(withA(detail(asks('Shall I deploy the shop?', 'r5', Date.now() + 1000))));
+	s = await ws.when(x => x.includes('Written after r5.'));
+	check('and not over what you are typing', !up(s) && s.includes('❯ half a sent'), s);
+	await ws.key('u', {ctrl: true});
+	s = await ws.when(x => x.includes('❯ Message'));
+	check('nor when you have emptied the input again', !up(s) && s.includes('❯ Message'), s);
 	ws.stop();
 }
 {

@@ -41,7 +41,7 @@ import {ConversationBar, PageView, type PaneMouse} from './PageView.tsx';
 import {deskAction, foldKey, type DeskAction} from './pageRows.ts';
 import {hidePages, pagesHidden} from './deskStore.ts';
 import {logSeen, type Seen} from '../pages/log.ts';
-import {EMPTY, isErrand, type Desk, type Need} from '../desk/desk.ts';
+import {EMPTY, isDismissed, isErrand, wroteAt, type Desk, type Dismissed, type Need} from '../desk/desk.ts';
 import type {Draft, Resume, Session} from '../app/resume.ts';
 import {SETTINGS_FILE, SettingsError, readSettings, writeSettings, type DefaultModel, type Settings} from '../app/settings.ts';
 import {defaultModelOf, localModels, modellessOn, modelsOn, newThreadMode, newThreadModel, newThreadStart, samePreference, unavailable, whereYouWorked, type Missed} from './defaults.ts';
@@ -266,15 +266,22 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// A place in the conversation you asked to see.
 	const [lookAt, setLookAt] = useState<string | null>(null);
 	// Questions on the page you put away (Esc), or that came while you were
-	// typing, by keyOfRequest: they stay in the list, and the input stays. The
-	// one you went to is asked first.
-	const [putAway, setPutAway] = useState<Set<string>>(() => new Set());
+	// typing: they stay in the list, and the input stays. A name says too little of
+	// which question it was (see askDrafts), so each is kept with its words, under the
+	// rule for what you dismissed: one asked in other words since you last wrote is a
+	// new one, and comes up. The one you went to is asked first.
+	const [putAway, setPutAway] = useState<Dismissed[]>([]);
 	const [askFirst, setAskFirst] = useState<string | null>(null);
 	// The question that has the input's place now, which typing doesn't take away.
 	const askUp = useRef<string | null>(null);
-	const asksSeen = useRef(new Set<string>());
-	// Answers you had begun to give, by what they are to.
-	const askDrafts = useRef<Record<string, AnswerDraft>>({});
+	const asksSeen = useRef<Dismissed[]>([]);
+	// Answers you have begun to give, by thread and by what they are to: a page names what
+	// it asks, and "deploy" is the name of something else in each thread. One is kept only
+	// until it is sent or its question dismissed, since the next page may use the name again.
+	const askDrafts = useRef<Record<string, Record<string, AnswerDraft>>>({});
+	const forgetDrafts = (threadId: string, keys: string[]) => {
+		for (const key of keys) delete askDrafts.current[threadId]?.[key];
+	};
 	// The threads that show their conversation in place of their page, or the page although
 	// the others don't, because you said so.
 	const [swapped, setSwapped] = useState<ReadonlySet<string>>(() => new Set());
@@ -773,7 +780,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		setScroll(null);
 		setSideScroll(null);
 		setPutOff(new Set());
-		setPutAway(new Set());
+		setPutAway([]);
 		setAskFirst(null);
 	};
 	// The list from the top: the New Thread drafts, then the threads. It stops
@@ -1055,7 +1062,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// do away from here stays there.
 	const asks = requests.filter(isAsk);
 	const isPassed = (n: Need) => !!detail?.desk.passed.some(p => p.key === n.key);
-	const pops = asks.filter(r => r.ask.some(n => !isErrand(n) && !isPassed(n) && !putAway.has(n.key)));
+	const asAsked = (n: Need): Dismissed => ({id: `${current!.id} ${n.key}`, text: n.text, at: Date.now()});
+	const isAmong = (n: Need, all: Dismissed[]) => isDismissed(asAsked(n), all, wroteAt(detail!.desk));
+	const pops = asks.filter(r => r.ask.some(n => !isErrand(n) && !isPassed(n) && !isAmong(n, putAway)));
 	const askNow = asks.find(r => r.ask.some(n => n.key === askFirst)) ?? pops.find(r => keyOfRequest(r) === askUp.current) ?? (composer.text.trim() === '' ? pops[0] : undefined);
 	const answerable = [...mustAnswer, ...(askNow ? [askNow] : [])];
 	const request = current ? (answerable[0] ?? null) : null;
@@ -1066,12 +1075,12 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}, [requestKey]);
 	// One that comes while there is text in the input stays in the list until you
 	// go to it, even once you have sent that text: your next words aren't for it.
-	const askKeys = asks.flatMap(r => r.ask.map(n => n.key));
+	const askedNow = asks.flatMap(r => r.ask);
 	useEffect(() => {
-		const unseen = askKeys.filter(k => !asksSeen.current.has(k));
-		for (const k of unseen) asksSeen.current.add(k);
-		if (unseen.length && composer.text.trim() !== '') setPutAway(s => new Set([...s, ...unseen]));
-	}, [askKeys.join('\n')]);
+		const unseen = askedNow.filter(n => !isAmong(n, asksSeen.current)).map(asAsked);
+		asksSeen.current.push(...unseen);
+		if (unseen.length && composer.text.trim() !== '') setPutAway(all => [...all, ...unseen]);
+	}, [current?.id, askedNow.map(n => `${n.key} ${n.text}`).join('\n')]);
 	// What the prompt asks now, so that the page doesn't have its answers as well.
 	const askedKeys = useMemo((): ReadonlySet<string> => new Set(request && isAsk(request) ? request.ask.map(n => n.key) : []), [requestKey, request && isAsk(request) ? request.ask.map(n => n.key).join(' ') : '']);
 	const asksWaiting = current && !(request && isAsk(request)) ? asks.flatMap(r => r.ask.filter(n => !isErrand(n) && !isPassed(n))).length : 0;
@@ -1179,6 +1188,18 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			return next;
 		});
 	};
+	// Once T3 has your answer the question is over, and comes up like any other if it is
+	// ever asked again. What T3 refuses stays in the list, with your answer still in it.
+	const answerAsk = (request: Question, answers: Record<string, string | string[]>) => {
+		const keys = Object.keys(answers);
+		const over = new Set(askedNow.filter(n => keys.includes(n.key)).map(n => asAsked(n).id));
+		act(
+			backend.answerQuestion(request, answers).then(() => {
+				forgetDrafts(request.threadId, keys);
+				setPutAway(all => all.filter(d => !over.has(d.id)));
+			}),
+		);
+	};
 	const dismissNeed = (key: string) => {
 		const need = listed.find(n => n.key === key);
 		if (!need || !current) return;
@@ -1186,6 +1207,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		answeredAskAt.current = Date.now();
 		noted('dismiss', {about: key});
 		backend.dismissNeeds(current.id, [need]);
+		forgetDrafts(current.id, [key]);
 		showToast(copy.desk.dismissed);
 	};
 	const togglePages = () => {
@@ -1201,7 +1223,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		answeredAskAt.current = Date.now();
 		if (onLine === key) goTo(null);
 		noted('done', {about: key});
-		act(backend.answerQuestion(request, {[key]: copy.desk.doneIt}));
+		answerAsk(request, {[key]: copy.desk.doneIt});
 	};
 	// What a click on the page or the line over the conversation does.
 	const onDesk = ({do: what, on}: DeskAction) => {
@@ -2671,19 +2693,19 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			// Done with it, one way or the other: back to where the thread is. What you
 			// left stays in the list, and doesn't come back up by itself.
 			const leave = () => {
-				setPutAway(s => new Set([...s, ...askKeys]));
+				setPutAway(all => [...all, ...askedNow.map(asAsked)]);
 				if (ask.some(n => n.key === onLine)) goTo(null);
 				else setAskFirst(null);
 			};
-			const drafts = askDrafts.current;
+			const drafts = (askDrafts.current[current.id] ??= {});
 			const first = ask.findIndex(n => n.key === askFirst);
 			overlay = (
 				<QuestionPrompt
 					// Made anew when the list changes, with what you had begun in it.
-					key={ask.map(n => n.key).join(' ')}
+					key={[current.id, ...ask.map(n => n.key)].join(' ')}
 					{...common}
 					request={{...request, items}}
-					start={first === -1 ? Math.max(0, ask.findIndex(n => !putAway.has(n.key))) : first}
+					start={first === -1 ? Math.max(0, ask.findIndex(n => !isAmong(n, putAway))) : first}
 					onTab={n => goToAsk(ask[n]!.key)}
 					drafts={drafts}
 					onDrafts={now => Object.assign(drafts, now)}
@@ -2692,7 +2714,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						leave();
 						answeredAskAt.current = Date.now();
 						for (const [id, said] of Object.entries(answers)) noted(items.find(i => i.id === id)?.options.some(o => o.label === said) ? 'picked' : 'words', {about: id});
-						act(backend.answerQuestion(request, answers));
+						answerAsk(request, answers);
 					}}
 					onCancel={() => {
 						// All of them, so that one Esc gives you the input back, and the

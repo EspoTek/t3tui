@@ -108,6 +108,7 @@ In the app's window, t3tui's own shortcuts are `⌘` keys, and each one acts onc
 | `←` on empty input | Focus the thread list, where `↑` and `↓` move between threads. `→`, `Enter` or `Esc` come back to the input, and so does typing, which lands in the input as if it had never left |
 | `Shift ↑` / `Shift ↓` | Previous or next row of the thread list: New Thread drafts, then threads. It stops at the first and last rows |
 | `⌘K` | Kick the current thread, or bring it back (`/kick`, `/unkick`) |
+| `⌘⇧K` | Kick the current thread until a time you choose or type, or change the time of one that is kicked (`/kick-until`) |
 | `⌘S` | Settle the current thread, or unsettle it (`/settle`, `/unsettle`). A thread whose work isn't finished asks first (see below), and pressing `⌘S` again settles it all the same (as `/force-settle` does at once) |
 | `⌘B` | Show or hide the thread list (the keys stay where they were) |
 | `⌘T` | Show and focus the terminal on the thread's machine, or hide it when focused (the shell keeps running) |
@@ -279,7 +280,11 @@ A thread is under **Working** while its agent is busy or waiting on work it star
 
 Settling a thread goes by what its [page](#a-threads-page) says. One that is ready is settled there and then, and a random dot-matrix celebration plays over its title for a couple of seconds without repeating the previous one (any key ends it sooner). For any other, t3tui asks "This thread isn't finished. Are you sure you want to settle it?" with what is still open. When there is no page for its last turn, because that failed or was stopped, or the page is still being written, or nothing writes pages on its machine, it says that it can't tell, and why, and asks as well. It works the same however you settle: `⌘S`, `/settle`, or `⌘S` on a thread highlighted in Search, where it asks under the search screen. "No" is chosen to begin with, so `Enter` alone leaves the thread as it is, and so does `Esc`. Pressing `⌘S` again settles the thread straight away, with a note and no celebration, and `/force-settle` does the same without asking at all. No other shortcut acts while it asks.
 
-Kicking (`⌘K` or `/kick`) moves a thread to **Kicked** until you send something in it—a message, an approval or an answer—or settle it. Reading a kicked thread does not bring it back, and kicking does not stop the agent from working. Its row in the thread list doesn't count what waits on you in it, since you kicked it to stop thinking about it. A kicked thread that is settled goes to **Settled** wherever it was settled, in t3tui, in T3's own app or by an agent, and unsettling it brings it back to **Needs attention** rather than to **Kicked**. A settled thread can't be kicked, so `⌘K` on one tells you to unsettle it first. On the search screen, `⌘K` and `⌘S` act on the highlighted thread.
+Kicking (`⌘K` or `/kick`) puts a thread away in **Kicked**. It is T3's own snooze, so a thread you kick is under Snoozed in T3's apps, and one snoozed there, or by an agent, is under **Kicked** here. The thread comes back when you send something in it (a message, an approval or an answer), press `⌘K` on it again, or settle it. It also comes back by itself when something new needs you: its agent asks something, in a question or in the reply that ends a turn, it needs an approval, or a turn fails. What was already waiting on you when you kicked it doesn't bring it back, and nor does a turn that ends with nothing for you. Reading a kicked thread does not bring it back, and kicking does not stop the agent from working.
+
+`⌘⇧K` (or `/kick-until`, or **Kick until…** in the right-click menu) kicks a thread until a time: in an hour or three, this evening at 18:00, tomorrow or Monday at 9:00, or one you type, such as `3pm`, `fri 9:30`, `2 jan` or `45 min`. Dates are read with the day first, a day without a time means 9:00, and the time is shown as t3tui understood it before `Enter` takes it. Times are those of the machine t3tui runs on. The thread's row then says when it comes back, and when it does t3tui rings as for any other thread that needs attention. On a thread that is kicked already, `⌘⇧K` changes the time.
+
+T3 doesn't snooze a thread that waits for your approval or that has a message of yours queued, so t3tui says so instead of kicking it. A kicked thread that is settled goes to **Settled** wherever it was settled, in t3tui, in T3's own app or by an agent, and unsettling it brings it back to **Needs attention** rather than to **Kicked**. A settled thread can't be kicked, so `⌘K` on one tells you to unsettle it first. On the search screen, `⌘K`, `⌘⇧K` and `⌘S` act on the highlighted thread.
 
 ## After you answer a thread
 
@@ -308,7 +313,7 @@ Right-click on something to see what can be done with it. `Ctrl`-click does the 
 | A web address | Open in your browser; Copy address |
 | A page, image or attachment an agent gave you | Open; Save to Downloads; Copy image (for images) |
 | A link to a thread | Open; Copy link |
-| A thread in the thread list | Open; Settle or Unsettle; Kick or Unkick; Copy link |
+| A thread in the thread list | Open; Settle or Unsettle; Kick or Unkick; Kick until a time; Copy link |
 | Selected text | Copy; Quote in your message |
 | A code block | Copy code |
 

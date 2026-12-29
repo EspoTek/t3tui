@@ -16,7 +16,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {render, type Instance, type Key} from 'ink';
 import xterm from '@xterm/headless';
-import type {Asset, Backend, Msg, Snapshot, Thread} from '../src/ui/model.ts';
+import {KICKED_FOR_GOOD, type Asset, type Backend, type Msg, type Snapshot, type Thread} from '../src/ui/model.ts';
 import {acted} from './acted.mts';
 import {until} from './until.mts';
 
@@ -85,7 +85,7 @@ const thread = (machineId: string, machineName: string): Thread => ({
 	status: 'attention',
 	reason: 'finished',
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
 	startedAt: null,
@@ -133,7 +133,7 @@ const fakeBackend = (local: boolean): Backend => {
 		readOutputs: () => {},
 		findRepos: () => {},
 		agentCommands: () => [],
-		setShelved: async (id, shelved) => void calls.push(`setShelved ${id} ${shelved}`),
+		setKicked: async (id, until) => void calls.push(`setKicked ${id} ${until === KICKED_FOR_GOOD ? 'for good' : until}`),
 		fetchAsset: async (id, asset) => (calls.push(`fetchAsset ${id} ${asset.name}`), {path: fetchedCopy(asset.name, PNG), copiedFrom: null}),
 		localFile: async (id, path) => (calls.push(`localFile ${id} ${path}`), {path: fetchedCopy('http.ts', Buffer.from('export {};\n')), copiedFrom: 'omarchy'}),
 		// T3 says which folder it opened the shell in: for the client terminal
@@ -360,7 +360,7 @@ const start = async (local: boolean) => {
 	await ws.rightClick(row.col + 1, row.row);
 	const kick = await ws.at('Kick');
 	await ws.click(kick.col + 2, kick.row);
-	check('Kick kicks it', await until(() => calls.includes('setShelved T true'), 5000), JSON.stringify(calls));
+	check('Kick kicks it', await until(() => calls.includes('setKicked T for good'), 5000), JSON.stringify(calls));
 	const title = await ws.at(' t3tui ');
 	await ws.rightClick(title.col + 2, title.row);
 	check('a right-click on the list’s title opens no menu', !(await ws.shows('Copy link')));

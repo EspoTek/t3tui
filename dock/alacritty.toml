@@ -94,6 +94,8 @@ bindings = [
 	{ key = "t", mods = "Command", action = "ReceiveChar" },
 	{ key = "n", mods = "Command", action = "ReceiveChar" },
 	{ key = "k", mods = "Command", action = "ReceiveChar" },
+	# ⌘⇧K kicks a thread until a time you choose, where ⌘K just kicks it.
+	{ key = "k", mods = "Command|Shift", action = "ReceiveChar" },
 	{ key = "b", mods = "Command", action = "ReceiveChar" },
 	{ key = "u", mods = "Command", action = "ReceiveChar" },
 	# ⌘L opens Logins, each agent's sign-in on every machine.

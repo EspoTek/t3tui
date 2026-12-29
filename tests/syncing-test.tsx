@@ -53,7 +53,7 @@ const thread = (id: string, m: Machine): Thread => ({
 	status: 'attention',
 	reason: 'finished',
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
 	startedAt: null,

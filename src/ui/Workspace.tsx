@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalSt
 import {Box, Text, useApp, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import {CONTINUE_TEXT, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type PendingRequest, type Project, type Question, type QuestionItem, type Thread} from './model.ts';
+import {CONTINUE_TEXT, KICKED_FOR_GOOD, windowName, type ModelChoice, type ModelOffer, type MovePlan, type Msg, type PendingRequest, type Project, type Question, type QuestionItem, type Thread} from './model.ts';
 import {useBackend, useSnapshot} from './backend.tsx';
 import {DOUBLE_PRESS_MS, isChord, isCtrl, isText, useChords, useEscapeTakenAt, useInterrupt, useKeys} from './keys.tsx';
 import {basename} from 'node:path';
@@ -20,7 +20,7 @@ import {copyImageToClipboard, copyToClipboard, readClipboardImage, readClipboard
 import {ContextMenu, insideMenu, itemAt, type Menu, type MenuItem, type MenuSection} from './ContextMenu.tsx';
 import {saveToDownloads} from '../t3/fetched.ts';
 import {cleanPaste, imagesIn, keepImage} from './editor.ts';
-import {useLine, DefaultMachineDialog, DefaultModeDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, GitHubDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleDialog, SettledPanel, SettlingPanel, defaultMachineOf, effortFor, settleDialogRows, settledRows, settlingRows, type MoveList} from './dialogs.tsx';
+import {useLine, DefaultMachineDialog, DefaultModeDialog, DefaultProjectDialog, EffortDialog, MODEL_ROW, GitHubDialog, KickDialog, MachineDialog, ModelDialog, MoveDialog, NewProjectDialog, NightlyDialog, ProjectDialog, RewindDialog, SettingsDialog, SettleDialog, SettledPanel, SettlingPanel, defaultMachineOf, effortFor, settleDialogRows, settledRows, settlingRows, type MoveList} from './dialogs.tsx';
 import {findEffort, findModelAndEffort} from './modelArgs.ts';
 import {pickCelebration, type Celebration} from './celebrations/index.ts';
 import {SearchScreen} from './Search.tsx';
@@ -36,6 +36,7 @@ import {NEW_HEADING_ROWS, NEW_TAPIR_ROWS, NewThreadHeading, NewThreadTarget} fro
 import {recordSent, sentIn} from './history.ts';
 import {MOD, MODES, modeLook, pad, sectionOf, type Section} from './ui.tsx';
 import {FindBar} from './FindBar.tsx';
+import {backAt} from './kick.ts';
 import {ConversationBar, PageView, type PaneMouse} from './PageView.tsx';
 import {deskAction, foldKey, type DeskAction} from './pageRows.ts';
 import {hidePages, pagesHidden} from './deskStore.ts';
@@ -58,11 +59,11 @@ type SettleFlow =
 // 'search' is the search screen and 'done' the page after sending to a thread
 // in Needs attention (see AllDone.tsx), which take the whole pane; the others
 // open at the bottom of the conversation in place of the input.
-type Dialog = null | 'search' | 'done' | 'find' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultMode' | 'defaultModel' | 'nightly' | 'move';
+type Dialog = null | 'search' | 'done' | 'find' | 'kick' | 'machine' | 'project' | 'newProject' | 'github' | 'rewind' | 'model' | 'effort' | 'usage' | 'logins' | 'settings' | 'defaultMachine' | 'defaultProject' | 'defaultMode' | 'defaultModel' | 'nightly' | 'move';
 // The lists of where a new thread goes, which only its own screen opens (⌘E, ⌘P).
 const NEW_THREAD_LISTS: Dialog[] = ['machine', 'project', 'newProject', 'github'];
 // The dialogs about the thread or draft on screen, which act on whichever that is.
-const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move'];
+const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move', 'kick'];
 // A Draft (see resume.ts) is a thread that exists only here until its first
 // message creates it in T3. The new-thread screen shows one, and any you typed
 // in and left without sending wait in Needs attention as New Thread drafts.
@@ -125,6 +126,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const [starting, setStarting] = useState<Starting | null>(null);
 	// A release build asks about the nightly update first, until it is installed or declined.
 	const [dialog, setDialog] = useState<Dialog>(release?.nightly.offer ? 'nightly' : null);
+	// The thread the kick dialog is about, which a right-click can open it for.
+	const [kicking, setKicking] = useState<{id: string; fromDone: boolean} | null>(null);
 	// The all-done page's thread: the open one, which left Needs attention (see AllDone.tsx).
 	const [doneFor, setDoneFor] = useState<string | null>(null);
 	// The open thread's section as last seen, to catch it leaving Needs attention.
@@ -291,6 +294,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const escapeTakenAt = useEscapeTakenAt();
 	const timers = useRef<NodeJS.Timeout[]>([]);
 	const seenAttention = useRef<Set<string> | null>(null);
+	// The kicked threads when that was last looked at, and until when.
+	const seenKicked = useRef(new Map<string, number>());
 	const seenMachines = useRef(new Set<string>());
 	const readBefore = useRef(new Set<string>());
 	// A thread we just created, until it shows up in T3's list. Nothing may
@@ -685,11 +690,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 
 	// A thread arriving in Needs attention: bell, desktop notification where the
 	// terminal supports OSC 9 (the Dock app does; Terminal.app ignores it), a
-	// toast and a flash in the list. Not on start-up, and not for shelved threads.
+	// toast and a flash in the list. Not on start-up, and not for kicked threads.
 	useEffect(() => {
 		const now = new Set(snap.threads.filter(t => sectionOf(t) === 'attention').map(t => t.id));
 		const before = seenAttention.current;
 		seenAttention.current = now;
+		const kickedBefore = seenKicked.current;
+		seenKicked.current = new Map(snap.threads.flatMap(t => (t.kickedUntil === null ? [] : [[t.id, t.kickedUntil]])));
 		// A machine's threads all arrive at once when it connects; those were
 		// already waiting, so they are where its comparing starts.
 		const known = new Set(seenMachines.current);
@@ -703,7 +710,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const watched = dialog === 'done' ? null : current?.id;
 		for (const t of snap.threads) {
 			if (!now.has(t.id) || before.has(t.id) || t.id === watched || !known.has(t.machineId) || (t.needs > 0 && t.status === 'working' && !read.has(t.id))) continue;
-			const reason = copy.reasons[t.reason ?? 'finished'];
+			const until = kickedBefore.get(t.id);
+			const reason = until !== undefined && until <= Date.now() ? copy.notify.back : copy.reasons[t.reason ?? 'finished'];
 			if (process.env['TERM_PROGRAM'] !== 'Apple_Terminal') process.stdout.write(`\u001b]9;${copy.notify.title(t.projectName)}: ${copy.notify.body(t.title, reason)}\u0007`);
 			process.stdout.write('\u0007');
 			showToast(copy.notify.toast(t.projectName, t.title, reason), c.attention, 6000);
@@ -815,13 +823,33 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		// Folding tool output can shrink the conversation below where you were.
 		setScroll(s => (s !== null && s >= rows ? null : s));
 	};
-	// Kicked is called "shelved" in the code and in the tag T3 keeps for it.
-	// A settled thread stays in Settled whatever its tag says (see kicked in
-	// backend.ts), so kicking one would do nothing.
-	const toggleShelve = (t: Thread) => {
-		if (t.status === 'settled') return showToast(copy.toasts.kickSettled(t.title));
-		showToast(t.shelved ? copy.toasts.unshelved(t.title) : copy.toasts.shelved(t.title));
-		act(backend.setShelved(t.id, !t.shelved));
+	// Why a thread can't be kicked, or null when it can. A settled one stays in Settled;
+	// the rest is what T3 refuses to snooze. (A message queued behind a turn that failed
+	// may be waiting out a usage limit, with which T3 allows it, so there T3 is asked.)
+	const cantKick = (t: Thread): string | null => {
+		if (t.status === 'settled') return copy.toasts.kickSettled(t.title);
+		if (t.reason === 'approval') return copy.toasts.kickApproval(t.title);
+		if (t.reason === 'guest') return copy.toasts.kickGuest(t.title);
+		return t.reason !== 'error' && snap.details[t.id]?.queued.length ? copy.toasts.kickQueued(t.title) : null;
+	};
+	const kick = (t: Thread, until: number) => {
+		const cant = cantKick(t);
+		if (cant !== null) return showToast(cant);
+		showToast(copy.toasts.kicked(t.title, until >= KICKED_FOR_GOOD ? null : backAt(until, Date.now())));
+		act(backend.setKicked(t.id, until));
+	};
+	const toggleKick = (t: Thread) => {
+		if (t.kickedUntil === null) return kick(t, KICKED_FOR_GOOD);
+		showToast(copy.toasts.unkicked(t.title));
+		act(backend.setKicked(t.id, null));
+	};
+	// ⌘⇧K: the list of times, also for a thread that is kicked already. On the all-done
+	// page, which ⌘K brings up, it goes back there.
+	const kickUntil = (t: Thread) => {
+		const cant = cantKick(t);
+		if (cant !== null) return showToast(cant);
+		setKicking({id: t.id, fromDone: dialog === 'done'});
+		setDialog('kick');
 	};
 	const endSettle = () => {
 		flowRun.current++;
@@ -1230,9 +1258,9 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// new-thread screen has no thread yet for the commands that act on one.
 	const hiddenCommands = new Set(
 		draft || waiting !== null
-			? ['/new', '/btw', '/clear', '/compact', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/unkick', '/stop', '/terminal']
+			? ['/new', '/btw', '/clear', '/compact', '/continue', '/feedback', '/fork', '/move', '/rename', '/rewind', '/settle', '/force-settle', '/unsettle', '/kick', '/kick-until', '/unkick', '/stop', '/terminal']
 			: [
-					...(current?.status === 'settled' ? ['/kick', '/unkick', '/settle', '/force-settle'] : [current?.shelved ? '/kick' : '/unkick', '/unsettle']),
+					...(current?.status === 'settled' ? ['/kick', '/kick-until', '/unkick', '/settle', '/force-settle'] : [current && current.kickedUntil !== null ? '/kick' : '/unkick', '/unsettle']),
 					// Feedback goes to Anthropic, about a Claude thread.
 					...(current?.provider !== 'claude' ? ['/feedback'] : []),
 				],
@@ -1260,7 +1288,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				reason: 'new',
 				needs: 0,
 				stands: null,
-				shelved: false,
+				kickedUntil: null,
 				updatedAt: 0,
 				lastWroteAt: null,
 				startedAt: null,
@@ -1314,10 +1342,13 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		if (item.agent) return submit(item.name);
 		switch (item.name) {
 			case '/kick':
-				if (current && !current.shelved) toggleShelve(current);
+				if (current && current.kickedUntil === null) toggleKick(current);
+				return;
+			case '/kick-until':
+				if (current) kickUntil(current);
 				return;
 			case '/unkick':
-				if (current?.shelved) toggleShelve(current);
+				if (current && current.kickedUntil !== null) toggleKick(current);
 				return;
 			case '/new':
 			case '/clear':
@@ -1631,7 +1662,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					if (selection) copySelection(selection);
 					return true;
 				case 'k':
-					if (current && !draft) toggleShelve(current);
+					if (dialog === 'kick') setDialog(null);
+					else if (current && !draft) key.shift ? kickUntil(current) : toggleKick(current);
 					else showToast(copy.newThread.notStarted.kick);
 					return true;
 				case 's':
@@ -1863,6 +1895,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	useEffect(() => {
 		if (dialog === 'done' && !allDone) setDialog(null);
 	}, [dialog, allDone]);
+	// So does choosing when a thread comes back, once that thread isn't listed any more.
+	const kickingThread = dialog === 'kick' ? snap.threads.find(t => t.id === kicking?.id) : undefined;
+	useEffect(() => {
+		if (dialog === 'kick' && !kickingThread) setDialog(null);
+	}, [dialog, kickingThread]);
 	// The search screen and the all-done page take the whole pane.
 	const wholePane = searching || allDone;
 	const termH = term.open && current && !draft && !wholePane ? Math.max(8, Math.min(16, Math.floor(mainH * 0.4))) : 0;
@@ -2009,7 +2046,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	const nextShown = modeText.length + nextNow.length + interruptHint.length <= modeRoom ? nextNow : next;
 	const modeHint = next || interruptHint ? `${nextShown}${interruptHint}` : style?.hint ? ` ${copy.modeHint}` : '';
 
-	const placeholder = draft || waiting !== null ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current?.shelved ? copy.composer.placeholderShelved : copy.composer.placeholder;
+	const placeholder = draft || waiting !== null ? copy.newThread.placeholder : queued.length ? copy.composer.queued : current && current.kickedUntil !== null ? copy.composer.placeholderKicked : copy.composer.placeholder;
 
 	const shown = pseudo ?? view;
 	// The pane under a cell of the screen and the cell of its content there.
@@ -2209,8 +2246,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 		const items: MenuItem[] = [];
 		if (t.id !== here) items.push({label: copy.menu.open, run: () => select(t.id)});
 		items.push({label: t.status === 'settled' ? copy.menu.unsettle : copy.menu.settle, run: () => toggleSettle(t)});
-		// A settled thread stays in Settled whatever its kick says (toggleShelve).
-		if (t.status !== 'settled') items.push({label: t.shelved ? copy.menu.unkick : copy.menu.kick, run: () => toggleShelve(t)});
+		// A settled thread stays in Settled (cantKick).
+		if (t.status !== 'settled') items.push({label: t.kickedUntil === null ? copy.menu.kick : copy.menu.unkick, run: () => toggleKick(t)}, {label: copy.menu.kickUntil, run: () => kickUntil(t)});
 		// T3's link names the machine by T3's id for it, which t3tui learns once it has connected.
 		const environmentId = snap.machines.find(m => m.id === t.machineId)?.environmentId;
 		if (environmentId) items.push({label: copy.menu.copyLink, run: () => copyText(threadLinkText({environmentId, threadId: t.id}), copy.menu.link)});
@@ -2412,6 +2449,20 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 					);
 				}}
 				onClose={close}
+			/>
+		);
+	} else if (kickingThread) {
+		const t = kickingThread;
+		const leaveIt = () => setDialog(kicking?.fromDone ? 'done' : null);
+		overlay = (
+			<KickDialog
+				size={dialogSize}
+				thread={t.title}
+				onPick={until => {
+					leaveIt();
+					kick(t, until);
+				}}
+				onClose={leaveIt}
 			/>
 		);
 	} else if (dialog === 'move' && current) {
@@ -2781,7 +2832,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 						if (snap.threads.some(t => t.id === id && sectionOf(t) === 'settled')) setBroughtOut(id);
 						select(id);
 					}}
-					onKick={id => withThread(id, toggleShelve)}
+					onKick={id => withThread(id, toggleKick)}
+					onKickUntil={id => withThread(id, kickUntil)}
 					onSettle={id => withThread(id, toggleSettle)}
 					onClose={close}
 					onOther={globalChord}

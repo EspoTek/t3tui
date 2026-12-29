@@ -171,6 +171,9 @@ export type AttentionReason = 'approval' | 'question' | 'plan' | 'guest' | 'fini
 // away now, how much of it is yours to do, or when it will be done by itself. `writing`:
 // the turn has just ended, and its page comes in a moment.
 export type Standing = {look: 'ready'} | {look: 'yours'; count: number} | {look: 'later'; until: string | null} | {look: 'writing'};
+// The time a thread that is kicked with no time to come back is kicked until. It is T3's
+// own (what its Snooze menu calls Indefinitely), so each shows what the other did.
+export const KICKED_FOR_GOOD = Date.parse('9999-12-31T23:59:59.000Z');
 export type Thread = {
 	id: string;
 	machineId: string;
@@ -204,7 +207,9 @@ export type Thread = {
 	// What its page says of it (src/pages), or null when it has none, while its agent is
 	// at work, and once it is settled.
 	stands: Standing | null;
-	shelved: boolean;
+	// When it comes back from Kicked by itself, KICKED_FOR_GOOD for one that doesn't, and
+	// null for a thread that isn't kicked. Kicked is T3's snooze.
+	kickedUntil: number | null;
 	updatedAt: number;
 	// When you last wrote in the thread, or null if you never have. T3 also
 	// moves updatedAt for changes that aren't yours.
@@ -452,7 +457,9 @@ export type Backend = {
 	// folder on this Mac (see fetched.ts).
 	fetchAsset: (threadId: string, asset: Asset) => Promise<{path: string; copiedFrom: string | null}>;
 	interrupt: (threadId: string) => Promise<void>;
-	setShelved: (threadId: string, shelved: boolean) => Promise<void>;
+	// Kicks the thread until then (KICKED_FOR_GOOD: until you bring it back), or brings it
+	// back, with null.
+	setKicked: (threadId: string, until: number | null) => Promise<void>;
 	setModel: (threadId: string, model: ModelChoice, effort: string | null) => Promise<void>;
 	// Rolls the conversation back to just before this message, and the files
 	// too where T3 saved them; resolves to the message's text and whether the

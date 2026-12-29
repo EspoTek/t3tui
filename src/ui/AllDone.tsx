@@ -2,7 +2,8 @@ import {useState} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Thread} from './model.ts';
+import {KICKED_FOR_GOOD, type Thread} from './model.ts';
+import {backAt} from './kick.ts';
 import {ago} from './backend.tsx';
 import {POPUP, useKeys} from './keys.tsx';
 import {navOrder} from './Sidebar.tsx';
@@ -137,7 +138,7 @@ export const AllDone = ({
 					{copy.done.heading}
 				</Text>
 				<Text color={c.muted} wrap="truncate-end">
-					{copy.done.now[sectionOf(thread)](thread.title)}
+					{copy.done.now[sectionOf(thread)](thread.title, thread.kickedUntil === null || thread.kickedUntil >= KICKED_FOR_GOOD ? null : backAt(thread.kickedUntil, now))}
 				</Text>
 				<Text> </Text>
 				{waiting.length ? null : (

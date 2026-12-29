@@ -36,7 +36,7 @@ const item = (id: string, type: string, runId: string, more: Rec): Rec => ({id, 
 const run = (id: string, ordinal: number, status: string, userMessageId: string): Rec => ({id, ordinal, status, userMessageId, startedAt: iso(START), completedAt: status === 'completed' ? iso(START) : null, providerInstanceId: 'claudeAgent', providerThreadId: null, queuePosition: null});
 // A thread whose agent has asked one question, and is still at work or done.
 const thread = (id: string, working: boolean) => ({
-	shell: {id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm'}, runtimeMode: 'full-access', interactionMode: 'default', branch: null, worktreePath: null, status: working ? 'running' : 'completed', activeRunId: working ? 'r1' : null, latestRunId: 'r1', activityRunStatus: working ? 'running' : null, blockedOnThreadWait: false, pendingBackgroundTasks: [], pendingRuntimeRequest: null, hasActionableProposedPlan: false, lastError: null, settledOverride: null, settledAt: null, archivedAt: null, updatedAt: iso(START), latestUserAuthoredMessageAt: iso(START)} as Rec,
+	shell: {id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm'}, runtimeMode: 'full-access', interactionMode: 'default', branch: null, worktreePath: null, status: working ? 'running' : 'completed', activeRunId: working ? 'r1' : null, latestRunId: 'r1', activityRunStatus: working ? 'running' : null, blockedOnThreadWait: false, pendingBackgroundTasks: [], pendingRuntimeRequest: null, hasActionableProposedPlan: false, lastError: null, settledOverride: null, snoozedUntil: null, snoozedAt: null, latestRunCompletedAt: null, settledAt: null, archivedAt: null, updatedAt: iso(START), latestUserAuthoredMessageAt: iso(START)} as Rec,
 	runs: [run('r1', 1, working ? 'running' : 'completed', 'm1')],
 	messages: [{id: 'm1', createdAt: iso(START), createdBy: 'user', text: 'go'}] as Rec[],
 	items: [item('u1', 'user_message', 'r1', {messageId: 'm1', text: 'go'}), item(`ask-${id}`, 'dynamic_tool', 'r1', {toolName: `mcp__t3tui__${ask.name}`, input: {id: 'which', kind: 'question', text: 'Which one?', why: 'It holds up the test.', options: [{label: 'A'}, {label: 'B'}]}})],
@@ -323,6 +323,22 @@ shell(threads.get('idle')!, {pendingBackgroundTasks: [{taskId: 't', kind: 'comma
 const idle = () => here.snapshot().threads.find(t => t.id === 'idle')!;
 await until(() => idle().status === 'working' && idle().stands?.look === 'later');
 check('a thread that waits for something it left running says until when', idle().status === 'working' && JSON.stringify(idle().stands) === '{"look":"later","until":"13:00"}', idle());
+
+// ---- a kicked thread whose agent asks in its reply ------------------------------------------------
+const kickedNow = () => here.snapshot().threads.find(t => t.id === 'quiet')!;
+await here.send('quiet', 'And now?', []);
+shell(quiet, {snoozedUntil: '9999-12-31T23:59:59.000Z', snoozedAt: iso(Date.now())});
+await until(() => kickedNow().kickedUntil !== null && kickedNow().status === 'working');
+endTurn(quiet, READY)();
+shell(quiet, {latestRunCompletedAt: iso(Date.now() + 5)});
+await until(() => kickedNow().stands?.look === 'ready');
+check('a kicked thread whose turn ends with nothing for you stays kicked', kickedNow().stands?.look === 'ready' && kickedNow().kickedUntil !== null, kickedNow());
+written('quiet', quiet.runs.at(-1)!['id'], page({yours: [decide('ship', 'Shall I ship it?')]}));
+await until(() => kickedNow().needs === 1);
+check('one that ends with a question comes back', kickedNow().needs === 1 && kickedNow().kickedUntil === null, kickedNow());
+shell(quiet, {snoozedAt: iso(Date.now() + 10)});
+await until(() => kickedNow().kickedUntil !== null);
+check('kicked again, that question doesn’t bring it back', kickedNow().needs === 1 && kickedNow().kickedUntil !== null, kickedNow());
 
 // ---- a secret T3 asks for ----------------------------------------------------------------------
 const secretNow = (b: typeof here) => {

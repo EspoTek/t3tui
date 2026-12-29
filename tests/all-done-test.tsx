@@ -57,7 +57,7 @@ const base: Thread = {
 	status: 'attention',
 	reason: 'finished',
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now() - 5 * 60_000,
 	lastWroteAt: Date.now() - 5 * 60_000,
 	startedAt: null,
@@ -117,9 +117,9 @@ const known: Partial<Backend> = {
 	agentCommands: () => [],
 	refreshModelCatalog: async () => {},
 	checkFinished: () => verdict,
-	// As T3 does: a kicked thread is tagged, and a settled one is settled. These
+	// As T3 does: a kicked thread is snoozed, and a settled one is settled. These
 	// are called inside a key's act, so they change the snapshot directly.
-	setShelved: async (threadId, shelved) => change({id: threadId, shelved}),
+	setKicked: async (threadId, until) => change({id: threadId, kickedUntil: until}),
 	settle: async threadId => change({id: threadId, status: 'settled', reason: null}),
 	send: async (threadId, text) => {
 		sent.push([threadId, text]);
@@ -299,12 +299,12 @@ await report({id: 'B', status: 'attention', reason: 'finished'});
 await screenWhen(s => !onPage(s) && s.includes('Which courier?'));
 await key('k', {meta: true});
 const kicked = await screenWhen(onPage);
-check('kicking it opens the page, saying it is kicked', kicked.includes(copy.done.now.shelved('Answer the courier')), kicked);
+check('kicking it opens the page, saying it is kicked', kicked.includes(copy.done.now.kicked('Answer the courier', null)), kicked);
 await escape();
 await screenWhen(s => !onPage(s));
 
 // ---- settling one: the page once the celebration is over ---------------------------------
-await report({id: 'B', shelved: false});
+await report({id: 'B', kickedUntil: null});
 verdict = {finished: true};
 await key('s', {meta: true});
 const celebrating = await screenWhen(s => s.includes(copy.toasts.settled('Answer the courier')));

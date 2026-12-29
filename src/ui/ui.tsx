@@ -42,22 +42,22 @@ export const modeLook = (mode: string) => {
 	return {...style, text: `${style.glyph} ${copy.modes[mode] ?? mode}`};
 };
 
-export type Section = 'attention' | 'working' | 'shelved' | 'settled';
+export type Section = 'attention' | 'working' | 'kicked' | 'settled';
 // A thread at work in which something waits on you needs you, and carries on
 // meanwhile: a question, and just as much something only you can do. (It was only the
 // questions until 27 Dec 2026, when three threads waited on you under Working, one of
 // them held up until you plugged a phone in.)
-export const sectionOf = (t: Thread): Section => (t.shelved ? 'shelved' : t.needs && t.status === 'working' ? 'attention' : t.status);
+export const sectionOf = (t: Thread): Section => (t.kickedUntil !== null ? 'kicked' : t.needs && t.status === 'working' ? 'attention' : t.status);
 export const sectionColor: Record<Section, string | undefined> = {
 	attention: c.attention,
 	working: c.working,
-	shelved: c.shelved,
+	kicked: c.kicked,
 	settled: c.settled,
 };
 
 export const glyphFor = (t: Thread): {glyph: string; color?: string} => {
 	const s = sectionOf(t);
-	if (s === 'shelved') return {glyph: g.shelved, color: c.shelved};
+	if (s === 'kicked') return {glyph: g.kicked, color: c.kicked};
 	if (s === 'settled') return {glyph: g.settled, color: c.settled};
 	if (t.status === 'working') return {glyph: SPINNER.list, color: s === 'attention' ? c.attention : c.working};
 	if (t.reason === 'error') return {glyph: g.cross, color: c.err};

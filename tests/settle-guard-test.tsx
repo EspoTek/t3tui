@@ -181,7 +181,7 @@ const thread = (id: string, title: string, minutesAgo: number): Thread => ({
 	status: 'attention',
 	reason: 'finished',
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now() - minutesAgo * 60_000,
 	lastWroteAt: Date.now() - minutesAgo * 60_000,
 	startedAt: null,
@@ -224,8 +224,8 @@ const fakeBackend = (threads: Thread[], verdicts: Record<string, FinishedCheck>)
 		settle: async id => {
 			settled.push(id);
 		},
-		setShelved: async (id, shelved) => {
-			kicks.push(`${id} ${shelved}`);
+		setKicked: async (id, until) => {
+			kicks.push(`${id} ${until}`);
 		},
 	};
 	const backend = new Proxy(known, {

@@ -13,6 +13,7 @@
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
     "@xterm/headless": "^6.0.0",
+    "chrono-node": "^2.10.3",
     "entities": "^9.0.0",
     "ink": "^8.0.0",
     "lowlight": "^3.3.0",

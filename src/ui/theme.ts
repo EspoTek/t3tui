@@ -23,7 +23,7 @@ export const c = {
 	warn: '#ffc107', // 220: notices; auto mode
 	attention: '#ffc107',
 	working: '#d77757',
-	shelved: '#999999',
+	kicked: '#999999',
 	settled: '#4eba65',
 	ready: '#28c840', // a thread you can settle
 	diffDel: '#dc5a5a', // 167: number and sign of a removed line
@@ -174,7 +174,7 @@ export const hashColor = (s: string): string => {
 export const g = {
 	attention: '●',
 	working: '◐',
-	shelved: '◌',
+	kicked: '◌',
 	settled: '✓',
 	bullet: '⏺',
 	result: '⎿',

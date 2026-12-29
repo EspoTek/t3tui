@@ -19,6 +19,7 @@ const tests = [
 	'editor-test.mts',
 	'keywords-test.mts',
 	'order-test.mts',
+	'kick-test.tsx',
 	'selection-test.mts',
 	'markdown-test.mts',
 	'requests-test.tsx',

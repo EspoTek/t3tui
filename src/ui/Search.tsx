@@ -27,6 +27,7 @@ export const SearchScreen = ({
 	currentId,
 	onPick,
 	onKick,
+	onKickUntil,
 	onSettle,
 	onClose,
 	onOther,
@@ -37,6 +38,8 @@ export const SearchScreen = ({
 	currentId: string | null;
 	onPick: (id: string) => void;
 	onKick: (id: string) => void;
+	// With Shift: choosing when it comes back.
+	onKickUntil: (id: string) => void;
 	onSettle: (id: string) => void;
 	onClose: () => void;
 	// Keys the screen has no use for: stepping through the thread list, the mode.
@@ -126,7 +129,7 @@ export const SearchScreen = ({
 		// Shift+↑/↓ step through the thread list from here as from anywhere else.
 		if (key.shift && (key.upArrow || key.downArrow || key.tab)) return onOther(input, key);
 		if (key.return && ids[s]) return onPick(ids[s]);
-		if (isChord(key) && input === 'k' && ids[s]) return onKick(ids[s]);
+		if (isChord(key) && input.toLowerCase() === 'k' && ids[s]) return key.shift ? onKickUntil(ids[s]) : onKick(ids[s]);
 		if (isChord(key) && input === 's' && ids[s]) return onSettle(ids[s]);
 		const next = moveSel(input, key, s, entries.length);
 		if (next !== s) return setSel(next);

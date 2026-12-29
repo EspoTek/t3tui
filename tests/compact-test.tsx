@@ -58,7 +58,7 @@ const THREAD: Thread = {
 	status: 'attention',
 	reason: null,
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: 1,
 	lastWroteAt: 1,
 	startedAt: null,

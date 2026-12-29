@@ -51,7 +51,7 @@ const THREAD: Thread = {
 	status: 'working',
 	reason: null,
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now(),
 	lastWroteAt: Date.now(),
 	startedAt: Date.now(),

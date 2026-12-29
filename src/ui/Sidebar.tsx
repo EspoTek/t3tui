@@ -2,7 +2,8 @@ import {useEffect, type ReactNode} from 'react';
 import {Box, Text} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import type {Standing, Thread} from './model.ts';
+import {KICKED_FOR_GOOD, type Standing, type Thread} from './model.ts';
+import {backAt} from './kick.ts';
 import {ago, elapsed} from './backend.tsx';
 import {useEverySecond, useTick} from './keys.tsx';
 import {standingText} from './pageRows.ts';
@@ -27,7 +28,7 @@ export const groupOf = (t: Thread): Group => {
 	return t.needs ? 'yours' : t.stands?.look === 'ready' || t.stands?.look === 'later' ? t.stands.look : 'attention';
 };
 const topSections: Group[] = ['attention', 'yours', 'ready', 'later'];
-const bottomSections: Group[] = ['shelved', 'working', 'settled'];
+const bottomSections: Group[] = ['kicked', 'working', 'settled'];
 export const navSections: Group[] = [...topSections, ...bottomSections];
 const groupColor: Record<Group, string | undefined> = {...sectionColor, yours: c.attention, ready: c.ready, later: c.muted};
 
@@ -85,7 +86,7 @@ export const threadList = (order: Thread[], drafts: DraftRow[], here: string | n
 		const shown = s === 'settled' && !settledOpen ? list.filter(t => t.id === here) : list;
 		const rows: ListRow[] = [
 			...unsent.map(d => ({id: d.id, number: number(keptOnLeaving(d.preview)), kind: 'draft' as const, draft: d})),
-			...shown.map(t => ({id: t.id, number: number(s !== 'shelved'), kind: 'thread' as const, thread: t})),
+			...shown.map(t => ({id: t.id, number: number(s !== 'kicked'), kind: 'thread' as const, thread: t})),
 		];
 		return {section: s, count: unsent.length + list.length, rows};
 	});
@@ -99,6 +100,7 @@ type Line = {key: string; node: ReactNode; id?: string};
 const why = (t: Thread, now: number) => {
 	const s = sectionOf(t);
 	if (s === 'working') return elapsed(t.startedAt, now);
+	if (t.kickedUntil !== null && t.kickedUntil < KICKED_FOR_GOOD) return copy.sidebar.back(backAt(t.kickedUntil, now, true));
 	return groupOf(t) === 'attention' && t.stands === null ? `${copy.reasons[t.reason ?? 'finished']} ${ago(t.updatedAt, now)}` : ago(t.updatedAt, now);
 };
 
@@ -209,7 +211,7 @@ export const Sidebar = ({
 						<Text inverse={loud} backgroundColor={band(isCurrent, loud)}>
 							{edge(n, isCurrent, tone)}
 							<Text color={tone(color)}>{glyph} </Text>
-							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'shelved' ? c.muted : c.text)} bold={isCurrent}>
+							<Text color={tone(isCurrent ? c.accent : sectionOf(t) === 'kicked' ? c.muted : c.text)} bold={isCurrent}>
 								{pad(t.title, W - 4 - right.length)}
 							</Text>
 							{end(c.faint)}

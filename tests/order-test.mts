@@ -1,10 +1,9 @@
 // The thread list keeps its order: a thread moves only when it changes section.
 import {sectionOf} from '../src/ui/ui.tsx';
 import {navOrder} from '../src/ui/Sidebar.tsx';
-import {kicked} from '../src/t3/backend.ts';
 import type {Thread} from '../src/ui/model.ts';
 const t = (id: string, status: Thread['status'], updatedAt: number, startedAt: number | null = null): Thread =>
-	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeNext: null, providerInstanceId: 'c', runId: null, status, reason: null, needs: 0, stands: null, shelved: false, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
+	({id, machineId: 'm', machineName: 'M', projectId: 'p', projectName: 'P', title: id, provider: 'claude', model: 'x', modelId: 'x', effort: null, mode: 'auto', modeNext: null, providerInstanceId: 'c', runId: null, status, reason: null, needs: 0, stands: null, kickedUntil: null, updatedAt, lastWroteAt: updatedAt, startedAt, branch: null, worktree: null, cwd: '/', pr: null});
 let failures = 0;
 const eq = (name: string, got: string, want: string) => { const ok = got === want; if (!ok) failures++; console.log(ok ? 'PASS' : 'FAIL', name, ok ? '' : `got ${got}, want ${want}`); };
 const ids = (ts: Thread[]) => navOrder(ts).map(x => x.id).join(' ');
@@ -21,14 +20,8 @@ eq('a thread that changes section goes to the top of its new one; the rest stay'
 await new Promise(r => setTimeout(r, 5));
 threads = [t('a', 'working', 9500, 100), t('b', 'working', 9900, 9900), t('c', 'working', 9700, 300), t('w', 'attention', 9999)];
 eq('back to working: top of Working', ids(threads), 'w b c a');
-// Kicked holds a thread only while it isn't settled: one kicked and then
-// settled, here or anywhere else, keeps T3's tag but is in Settled.
-eq('a kicked thread that needs attention is in Kicked', String(kicked('attention', ['shelved'])), 'true');
-eq('a kicked thread that is working stays in Kicked', String(kicked('working', ['shelved'])), 'true');
-eq('a kicked thread that was settled is not in Kicked', String(kicked('settled', ['shelved'])), 'false');
-eq('nor is a settled thread without the tag', String(kicked('settled', [])), 'false');
 // What waits on you is in Needs attention, whatever its agent is doing meanwhile.
 eq('a thread at work that waits on you is in Needs attention', sectionOf({...t('x', 'working', 1), needs: 1}), 'attention');
 eq('one that waits on nobody is in Working', sectionOf(t('x', 'working', 1)), 'working');
-eq('and a kicked one stays kicked', sectionOf({...t('x', 'working', 1), needs: 1, shelved: true}), 'shelved');
+eq('and a kicked one stays kicked', sectionOf({...t('x', 'working', 1), needs: 1, kickedUntil: 1}), 'kicked');
 process.exit(failures ? 1 : 0);

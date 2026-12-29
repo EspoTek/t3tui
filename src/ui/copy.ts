@@ -14,8 +14,8 @@ export const copy = {
 	sections: {
 		attention: 'Needs attention',
 		working: 'Working',
-		// Called "shelved" in the code and in the tag T3 keeps for it.
-		shelved: 'Kicked',
+		// T3's Snoozed.
+		kicked: 'Kicked',
 		settled: 'Settled',
 		// Needs attention, once a thread's page says how it stands.
 		yours: 'Needs you',
@@ -33,7 +33,7 @@ export const copy = {
 	},
 	composer: {
 		placeholder: 'Message the agent',
-		placeholderShelved: 'Send a message to bring this thread back from Kicked',
+		placeholderKicked: 'Send a message to bring this thread back from Kicked',
 		placeholderNew: (project: string, machine: string) => `What should the agent do in ${project} on ${machine}?`,
 		effortHint: '/effort',
 		cleared: (n: number) => `Cleared ${plural(n, 'character')}; press ctrl+z to restore`,
@@ -182,6 +182,8 @@ export const copy = {
 		wrote: 'Wrote the file',
 	},
 	sidebar: {
+		// When a kicked thread comes back.
+		back: (at: string) => `till ${at}`,
 		// When a working thread's agent expects to finish.
 		finish: (at: string) => `till ${at}`,
 		focusHint: `↑↓ move between threads · ${M}+s settle · ${M}+k kick · ${M}+n new · → back to typing · ${M}+b hide`,
@@ -196,9 +198,13 @@ export const copy = {
 		attention: (n: number) => `${n} need${n === 1 ? 's' : ''} attention`,
 	},
 	toasts: {
-		shelved: (title: string) => `Kicked "${title}" until you send something`,
-		unshelved: (title: string) => `Brought "${title}" back from Kicked`,
+		kicked: (title: string, at: string | null) => (at === null ? `Kicked "${title}" · ${M}+shift+k to set when it comes back` : `Kicked "${title}" until ${at}`),
+		unkicked: (title: string) => `Brought "${title}" back from Kicked`,
 		kickSettled: (title: string) => `"${title}" is settled, so unsettle it before kicking it`,
+		// What T3 won't put a thread away with.
+		kickApproval: (title: string) => `"${title}" is waiting for your approval, so answer that before kicking it`,
+		kickGuest: (title: string) => `"${title}" has a guest’s message to send or dismiss, so do that before kicking it`,
+		kickQueued: (title: string) => `"${title}" still has a message of yours queued, so kick it once the agent has that`,
 		settled: (title: string) => `Settled "${title}"`,
 		interrupted: 'Interrupted the agent',
 		stopped: 'Stopped the agent and the tasks it delegated',
@@ -237,6 +243,7 @@ export const copy = {
 		unsettle: 'Unsettle',
 		kick: 'Kick',
 		unkick: 'Unkick',
+		kickUntil: 'Kick until…',
 		onMachine: (name: string, machine: string) => `${name} on ${machine}`,
 		threadLink: 'Link to a thread',
 		selection: 'Selected text',
@@ -266,12 +273,28 @@ export const copy = {
 		rereadFailed: (machine: string, detail: string) => `Couldn't refresh this thread from ${machine} (${detail}); trying again`,
 		empty: `There are no threads yet; press ${M}+n to start one.`,
 	},
+	// Choosing when a kicked thread comes back (see kick.ts).
+	kick: {
+		title: 'Kick until…',
+		search: 'Or type a time: 3pm, fri 9:30, 2 jan, 45 min…',
+		hour: 'In 1 hour',
+		hours: 'In 3 hours',
+		evening: 'This evening',
+		tomorrow: 'Tomorrow morning',
+		monday: 'Monday morning',
+		forGood: 'Until I bring it back',
+		forGoodHint: 'or it asks you something new, needs an approval or fails, as with the others',
+		typed: (at: string) => `Until ${at}`,
+		unread: 'No time in that yet',
+		passed: 'That time has passed',
+		footer: '↑↓ to choose · Enter to kick · Esc to cancel',
+	},
 	// The search screen: titles, projects and machines as you type, and the
 	// messages themselves from two letters on.
 	search: {
 		title: 'Search',
 		placeholder: 'Search threads by title, project, machine or message…',
-		footer: `Type to search · ↑↓ to choose · Enter to open · ${M}+k to kick · ${M}+s to settle · Esc to close`,
+		footer: `Type to search · ↑↓ to choose · Enter to open · ${M}+k to kick (+shift: until a time) · ${M}+s to settle · Esc to close`,
 		searching: 'Searching messages…',
 		none: 'No threads match',
 		inMessages: 'In messages',
@@ -285,7 +308,7 @@ export const copy = {
 		// Under the heading: where the thread is now, which can change while the page is open.
 		now: {
 			working: (title: string) => `“${title}” is at work and carries on without you.`,
-			shelved: (title: string) => `“${title}” is kicked until you send something in it.`,
+			kicked: (title: string, at: string | null) => (at === null ? `“${title}” is kicked until it asks you something or you bring it back.` : `“${title}” is kicked until ${at}, unless it asks you something sooner.`),
 			settled: (title: string) => `“${title}” is settled and put away.`,
 			attention: (title: string) => `“${title}” needs you again.`,
 		},
@@ -440,7 +463,8 @@ export const copy = {
 			{name: '/move', description: 'Move this thread to another machine, with its conversation and uncommitted work'},
 			{name: '/new', description: `Start a new thread (${M}+n), with its message if you type one: /new fix the login bug`},
 			{name: '/rename', description: 'Rename this thread (/rename New title)'},
-			{name: '/kick', description: `Move to Kicked until you send something (${M}+k)`},
+			{name: '/kick', description: `Move to Kicked until it asks you something or you bring it back (${M}+k)`},
+			{name: '/kick-until', description: `Move to Kicked until a time you choose (${M}+shift+k)`},
 			{name: '/resume', description: `Search for another thread and open it (${M === 'cmd' ? 'cmd+f' : 'opt+f on empty input'})`},
 			{name: '/rewind', description: 'Go back to an earlier message (esc esc)'},
 			{name: '/settings', description: 'Choose the machine, project, mode and model new threads start with'},
@@ -1067,6 +1091,8 @@ export const copy = {
 		title: (project: string) => `${project} needs attention`,
 		body: (title: string, reason: string) => `${title} (${reason})`,
 		toast: (project: string, title: string, reason: string) => `${project}: "${title}" (${reason})`,
+		// The reason, for a kicked thread whose time has come.
+		back: 'back from Kicked',
 	},
 	pr: {
 		checks: {pass: 'checks passed', fail: 'checks failing', pending: 'checks running', none: '', error: 'checks unavailable'},
@@ -1133,6 +1159,6 @@ export const copy = {
 	help: [
 		['/ for commands', 'esc esc to clear or rewind', '← for threads', `${M === 'cmd' ? 'shift' : 'opt'}+enter for newline`, 'ctrl+v to paste an image', 'ctrl+z to undo', ...(M === 'cmd' ? ['cmd+shift+z to redo'] : []), 'ctrl+c twice to quit', 'click a link or a thread to open it', 'opt+↑ and opt+↓ through the page'],
 		['shift+tab to cycle modes', `${M}+j for the conversation, or back`, `${M}+shift+j for it in every thread`, 'ctrl+o to expand tool output', `${M}+shift+f to find in this thread`, ...(M === 'cmd' ? ['cmd+shift+v to paste in full'] : []), `${M}+n for a new thread`, `${M}+e for a new thread’s machine`, `${M}+p for a new thread’s project`, `${M}+w for its worktree or folder`, `${M}+m for model and effort`],
-		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`],
+		[M === 'cmd' ? 'cmd+f to search threads' : 'opt+f on empty input to search', `${M}+b to show or hide threads`, `${M}+1 to ${M}+9 to open a thread`, `${M}+k to kick, ${M}+s to settle`, `${M}+shift+k to kick until a time`, `${M}+t for the terminal`, `${M}+shift+t for this machine’s terminal`, `${M}+u for usage, ${M}+l for logins`, 'wheel or pgup/pgdn to scroll', `drag to select, ${M}+c to copy`],
 	],
 };

@@ -44,7 +44,7 @@ db.exec(`
 let n = 0;
 const T0 = Date.now() - 3_600_000;
 const iso = (at: number) => new Date(at).toISOString();
-const thread = (id: string, more: object = {}, columns: {archived?: string; deleted?: string} = {}) => db.prepare(`INSERT INTO ${P}threads VALUES (?, ?, ?, ?, ?)`).run(id, `Thread ${id}`, columns.archived ?? null, columns.deleted ?? null, JSON.stringify({id, settledAt: null, settledOverride: null, lineage: {relationshipToParent: null}, ...more}));
+const thread = (id: string, more: object = {}, columns: {archived?: string; deleted?: string} = {}) => db.prepare(`INSERT INTO ${P}threads VALUES (?, ?, ?, ?, ?)`).run(id, `Thread ${id}`, columns.archived ?? null, columns.deleted ?? null, JSON.stringify({id, settledAt: null, settledOverride: null, snoozedUntil: null, snoozedAt: null, latestRunCompletedAt: null, lineage: {relationshipToParent: null}, ...more}));
 const item = (t: string, run: string, type: string, more: object) => {
 	const at = iso(T0 + ++n * 1000);
 	db.prepare(`INSERT INTO ${P}turn_items VALUES (?, ?, ?, ?, ?, ?)`).run(`i${n}`, t, run, n, type, JSON.stringify({id: `i${n}`, type, status: 'completed', startedAt: at, updatedAt: at, runId: run, parentItemId: null, ...more}));

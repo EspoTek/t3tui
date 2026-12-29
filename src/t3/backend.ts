@@ -6,7 +6,7 @@
 // one saved is refused.
 //
 // The screen never waits for T3 to answer. A change T3 sends about the open
-// thread is applied as it arrives, and what you do yourself (send, shelve,
+// thread is applied as it arrives, and what you do yourself (send, kick,
 // switch mode, rename) shows at once and is confirmed or undone when T3 replies.
 
 import {execFile, execFileSync} from 'node:child_process';
@@ -34,7 +34,7 @@ import {createPages} from './pages.ts';
 import type {Stored} from '../pages/store.ts';
 import {assetLink} from '../ui/links.ts';
 import {g} from '../ui/theme.ts';
-import {CONTINUE_TEXT, outputKey} from '../ui/model.ts';
+import {CONTINUE_TEXT, KICKED_FOR_GOOD, outputKey} from '../ui/model.ts';
 import type {
 	Approval,
 	Aside,
@@ -73,12 +73,22 @@ import type {
 } from '../ui/model.ts';
 
 const execFileAsync = promisify(execFile);
-const SHELVED_TAG = 'shelved';
-// Whether a thread is in Kicked: it carries T3's tag for it and isn't
-// settled. A settled thread is in Settled however it was settled (here, in
-// T3's own app, or by an agent), even while it still carries the tag from
-// having been kicked; t3tui's unsettle takes the tag off with it.
-export const kicked = (status: Thread['status'], tags: string[] | undefined): boolean => status !== 'settled' && (tags ?? []).includes(SHELVED_TAG);
+// When a thread comes back from Kicked by itself, or null for one that isn't in it.
+// Kicked is T3's snooze, by T3's own rule for it (isSnoozed in T3 0.1.18): it holds until
+// its time, or until something comes up that wasn't there when you kicked the thread. That
+// is an approval or a guest's message, a question asked since, or a turn that has failed
+// since. T3 says nothing when any of these ends a snooze; each client works it out.
+// `asks` is the request the thread waits on you for, its subagents' included.
+type Snoozed = Pick<ShellThread, 'snoozedUntil' | 'snoozedAt' | 'status' | 'latestRunCompletedAt' | 'pendingGuestMessageCount'>;
+export const kickedUntil = (t: Snoozed, status: Thread['status'], asks: ShellThread['pendingRuntimeRequest'], now: number): number | null => {
+	if (t.snoozedUntil === null || status === 'settled') return null;
+	const until = Date.parse(t.snoozedUntil);
+	if (until <= now || (t.pendingGuestMessageCount ?? 0) > 0) return null;
+	if (asks && (asks.kind !== 'user_input' || since(t, asks.createdAt))) return null;
+	return t.status === 'failed' && since(t, t.latestRunCompletedAt) ? null : until;
+};
+// Whether something happened after you kicked the thread.
+const since = (t: Pick<ShellThread, 'snoozedAt'>, at: string | null): boolean => at !== null && Date.parse(at) > time(t.snoozedAt);
 // Whether a thread is in the thread list and in Search. A task delegated from
 // another machine is once you have written in it, and before that only while
 // something in it waits on you, which nothing else would show, or while you
@@ -114,9 +124,10 @@ type ShellThread = {
 	pendingBackgroundTasks: unknown[];
 	latestRunId: string | null;
 	latestRunStartedAt?: string | null;
+	latestRunCompletedAt: string | null;
 	// The request the thread waits on. Secret and link cards count as input
 	// only you can give (`userOnly`).
-	pendingRuntimeRequest: {id: string; kind: string; userOnly?: boolean} | null;
+	pendingRuntimeRequest: {id: string; kind: string; createdAt: string; userOnly?: boolean} | null;
 	// Messages a guest suggested that wait for you to send or dismiss.
 	pendingGuestMessageCount?: number;
 	// A plan proposed in plan mode that hasn't been acted on.
@@ -130,7 +141,9 @@ type ShellThread = {
 	lastError: unknown;
 	linkedPullRequest?: {projectId: string; repository: string; number: number} | null;
 	pullRequests?: {number?: number; repository?: string; snapshot?: {state?: string; isDraft?: boolean}}[];
-	tags?: string[];
+	// T3's snooze, which is t3tui's Kicked (see kickedUntil).
+	snoozedUntil: string | null;
+	snoozedAt: string | null;
 	settledOverride: 'settled' | 'active' | null;
 	settledAt: string | null;
 	archivedAt: string | null;
@@ -1912,7 +1925,10 @@ export const createT3Backend = (): Backend => {
 		// A secret T3 asks for is something to answer, as a question is.
 		const waits = desk ? desk.needs.length + desk.secrets.length : 0;
 		const stands = told && standsOf(env, t, told, desk);
-		const bare = told && {...told, stands, needs: desk ? waits : stands?.look === 'yours' ? stands.count : 0};
+		// T3 knows of a question only when the agent stops to ask it. One in the reply of a
+		// turn that has ended since you kicked the thread brings it back just as well.
+		const kicked = told && !(stands?.look === 'yours' && since(t, t.latestRunCompletedAt)) ? told.kickedUntil : null;
+		const bare = told && {...told, stands, kickedUntil: kicked, needs: desk ? waits : stands?.look === 'yours' ? stands.count : 0};
 		const asked = !!desk && (desk.needs.some(n => !isErrand(n)) || desk.secrets.length > 0);
 		// What waits on you anyway keeps its own reason (an approval, a failure).
 		const reported = bare && asked ? {...bare, reason: bare.reason === null || bare.reason === 'finished' ? ('question' as const) : bare.reason} : bare;
@@ -2094,7 +2110,7 @@ export const createT3Backend = (): Backend => {
 			reason,
 			needs: 0,
 			stands: null,
-			shelved: kicked(status, t.tags),
+			kickedUntil: kickedUntil(t, status, asks, Date.now()),
 			updatedAt: time(t.updatedAt),
 			lastWroteAt: t.latestUserAuthoredMessageAt ? Date.parse(t.latestUserAuthoredMessageAt) : null,
 			startedAt: working ? time(t.latestRunStartedAt) || time(t.updatedAt) : null,
@@ -2257,6 +2273,15 @@ export const createT3Backend = (): Backend => {
 		};
 	};
 
+	// T3 doesn't say when a kicked thread's time has come, so the list is drawn again then.
+	// (A timer holds at most 2^31 - 1 ms, some 24 days; one that goes off early sets the next.)
+	let nextBack: NodeJS.Timeout | null = null;
+	const drawWhenBack = (threads: Thread[]) => {
+		if (nextBack) clearTimeout(nextBack);
+		const at = Math.min(...threads.flatMap(t => (t.kickedUntil === null || t.kickedUntil >= KICKED_FOR_GOOD ? [] : [t.kickedUntil])));
+		nextBack = at === Infinity ? null : setTimeout(changed, Math.min(Math.max(0, at - Date.now()), 2 ** 31 - 1)).unref();
+	};
+
 	const build = (): Snapshot => {
 		// A machine's No project is told apart by its config, so its projects count as listed once that has arrived too.
 		const machines: Machine[] = [...envs.values()].map(e => ({id: e.id, environmentId: e.environmentId, name: e.label, local: e.local, online: e.state.state === 'ready', connecting: e.state.state === 'connecting', listed: e.listed && e.config !== null}));
@@ -2264,6 +2289,7 @@ export const createT3Backend = (): Backend => {
 			[...e.projects.values()].filter(p => !p.archivedAt).map(p => toProject(e, p)),
 		);
 		const threads = [...envs.values()].flatMap(e => [...e.threads.values()].map(t => toThread(e, t)).filter((t): t is Thread => t !== null));
+		drawWhenBack(threads);
 		const details: Record<string, ThreadDetail> = {};
 		for (const [id, p] of projections) details[id] = detailOf(id, p);
 		const usage = usageOf(local.config?.providers ?? []);
@@ -2376,9 +2402,10 @@ export const createT3Backend = (): Backend => {
 		if (!env.conn) throw new Error(`${env.label} is not connected`);
 		await env.conn.call('orchestration.dispatchCommand', {commandId: randomUUID(), ...command});
 	};
-	// Anything you send in a thread takes it off the shelf.
-	const unshelve = async (threadId: string) => {
-		if ((shellThread(threadId).tags ?? []).includes(SHELVED_TAG)) await dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: false});
+	// An answer of any kind brings a thread back from Kicked. T3 does so itself for a
+	// message, but not for an approval or for what a subagent asks.
+	const unkick = async (threadId: string) => {
+		if (shellThread(threadId).snoozedUntil !== null) await dispatch(envOfThread(threadId), {type: 'thread.unsnooze', threadId, reason: 'user'});
 	};
 
 	// T3 sends more of a thread than t3tui reads: every item a second time
@@ -2543,8 +2570,8 @@ export const createT3Backend = (): Backend => {
 		[...envs.values()]
 			.filter(env => env.listed)
 			.flatMap(env => [...env.threads.values()].map(t => ({env, t: reportedThread(env, t)})))
-			.flatMap(({env, t}) => (t && t.status !== 'settled' ? [{env, id: t.id, shelved: t.shelved, updatedAt: t.updatedAt}] : []))
-			.sort((a, b) => Number(a.shelved) - Number(b.shelved) || b.updatedAt - a.updatedAt);
+			.flatMap(({env, t}) => (t && t.status !== 'settled' ? [{env, id: t.id, kicked: t.kickedUntil !== null, updatedAt: t.updatedAt}] : []))
+			.sort((a, b) => Number(a.kicked) - Number(b.kicked) || b.updatedAt - a.updatedAt);
 	// They are downloaded over HTTP, as T3's own client loads a thread before
 	// it follows it. On the machine's socket a thread is a single message, and
 	// everything else there would wait behind it: what you send, the thread you
@@ -2765,7 +2792,6 @@ export const createT3Backend = (): Backend => {
 		// the tool call it is on), and otherwise queues it.
 		const queued = delivery === 'last' || WORKING.has(t.status) || pendingSends.some(s => s.threadId === threadId);
 		const sent = (async () => {
-			await unshelve(threadId);
 			const attachments = await uploadImages(env, images);
 			await dispatch(env, {
 				type: 'message.dispatch',
@@ -2792,7 +2818,7 @@ export const createT3Backend = (): Backend => {
 			changed();
 			return sent.catch(refused);
 		}
-		return expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: mine.at}, () => sent).catch(refused);
+		return expect(threadId, {status: 'working', reason: null, kickedUntil: null, startedAt: mine.at}, () => sent).catch(refused);
 	};
 
 	// Plan is T3's interaction mode, separate from the runtime mode, so every
@@ -2897,10 +2923,10 @@ export const createT3Backend = (): Backend => {
 		// Every request is answered as T3's own client answers it (T3 Code
 		// 0.1.12: EnvironmentCommands and the answer RPCs of its cards). The
 		// thread listed for a subagent's request is the one that started it,
-		// which is what an answer takes off the shelf.
+		// which is what an answer brings back from Kicked.
 		answerApproval: (request, decision, feedback) =>
 			answering(request, async () => {
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				await dispatch(envOfThread(request.threadId), {type: 'runtime-request.respond', threadId: request.threadId, requestId: request.requestId, decision, ...(feedback ? {feedback} : {})});
 			}),
 		answerQuestion: (request, answers) => {
@@ -2912,7 +2938,7 @@ export const createT3Backend = (): Backend => {
 				return sendMessage(request.threadId, copy.desk.answers(given.map(a => ({question: a.need.text, answer: a.text}))), [], {}, 'typed', given.map(a => ({key: a.need.key, text: a.text})));
 			}
 			return answering(request, async () => {
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				await dispatch(envOfThread(request.threadId), {type: 'runtime-request.respond', threadId: request.threadId, requestId: request.requestId, answers});
 			});
 		},
@@ -2929,7 +2955,7 @@ export const createT3Backend = (): Backend => {
 				const one = values?.[''];
 				if (values && request.single && one === undefined) throw new Error('answerSecret: a single-value request was answered without its value');
 				const answer = values === null ? {type: 'decline'} : request.single ? {type: 'save', secret: one} : {type: 'save', values};
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				await env.conn.call('secrets.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer});
 			}),
 		// The machines the thread's machine could link: every other machine
@@ -2970,14 +2996,14 @@ export const createT3Backend = (): Backend => {
 						pairingCode: pairingCode.trim(),
 					};
 				}
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				await source.conn.call('peerLinks.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer: sent});
 			}),
 		answerFeedback: (request, send, includeConversation) =>
 			answering(request, async () => {
 				const env = envOfThread(request.threadId);
 				if (!env.conn) throw new Error(`${env.label} is not connected`);
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				await env.conn.call('agentFeedback.answerRequest', {threadId: request.threadId, turnItemId: request.itemId, answer: send ? 'send' : 'decline', ...(send && includeConversation ? {includeConversation: true} : {})});
 			}),
 		// Sending a guest's message queues it behind any running turn, with the
@@ -2986,7 +3012,7 @@ export const createT3Backend = (): Backend => {
 			answering(request, async () => {
 				const env = envOfThread(request.threadId);
 				if (!send) return dispatch(env, {type: 'thread.guest-message.dismiss', threadId: request.threadId, guestMessageId: request.messageId});
-				await unshelve(listedThreadOf(request.threadId));
+				await unkick(listedThreadOf(request.threadId));
 				const commandId = randomUUID();
 				await env.conn!.call('orchestration.dispatchCommand', {
 					type: 'message.dispatch',
@@ -3020,7 +3046,10 @@ export const createT3Backend = (): Backend => {
 			if (!runId) throw new Error('Nothing is running in this thread');
 			await dispatch(envOfThread(threadId), {type: 'run.interrupt', threadId, runId});
 		},
-		setShelved: (threadId, shelved) => expect(threadId, {shelved}, () => dispatch(envOfThread(threadId), {type: 'thread.tag.set', threadId, tag: SHELVED_TAG, tagged: shelved})),
+		setKicked: (threadId, until) =>
+			expect(threadId, {kickedUntil: until}, () =>
+				dispatch(envOfThread(threadId), until === null ? {type: 'thread.unsnooze', threadId, reason: 'user'} : {type: 'thread.snooze', threadId, snoozedUntil: new Date(until).toISOString()}),
+			),
 		setModel: (threadId, model, effort) =>
 			expect(threadId, {model: model.name, modelId: model.id, provider: model.provider, providerInstanceId: model.providerInstanceId, effort: model.effortOption ? effort : null}, () =>
 				dispatch(envOfThread(threadId), {
@@ -3030,13 +3059,8 @@ export const createT3Backend = (): Backend => {
 				}),
 			),
 		settle: threadId => expect(threadId, {status: 'settled', reason: null}, () => dispatch(envOfThread(threadId), {type: 'thread.settle', threadId})),
-		// Back to Needs attention, as it says, and not to Kicked if the
-		// thread was kicked before it was settled.
-		unsettle: threadId =>
-			expect(threadId, {status: 'attention', reason: 'finished', shelved: false}, async () => {
-				await dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'});
-				await unshelve(threadId);
-			}),
+		// Back to Needs attention, as it says: settling a kicked thread ended the kick.
+		unsettle: threadId => expect(threadId, {status: 'attention', reason: 'finished'}, () => dispatch(envOfThread(threadId), {type: 'thread.unsettle', threadId, reason: 'user'})),
 		// By what the thread list and the top of its page say of it (standsOf).
 		checkFinished: threadId => {
 			const env = envOfThread(threadId);
@@ -3179,8 +3203,8 @@ export const createT3Backend = (): Backend => {
 			if (carriesOn && p.runtimeRequests.some(r => r.status === 'pending')) throw new Error(copy.continueThread.waiting);
 			if (carriesOn) await sendMessage(threadId, CONTINUE_TEXT, [], resumable ? {manualContinuationOfRunId: stopped} : {});
 			if (heldQueue)
-				await expect(threadId, {status: 'working', reason: null, shelved: false, startedAt: Date.now()}, async () => {
-					await unshelve(threadId);
+				await expect(threadId, {status: 'working', reason: null, kickedUntil: null, startedAt: Date.now()}, async () => {
+					await unkick(threadId);
 					await dispatch(envOfThread(threadId), {type: 'queue.resume', threadId});
 				});
 		},

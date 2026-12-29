@@ -2,11 +2,13 @@ import {useEffect, useRef, useState, type ReactNode} from 'react';
 import {Box, Text, type Key} from 'ink';
 import {c, g} from './theme.ts';
 import {copy} from './copy.ts';
-import {windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOffer, type ModellessAgent, type MovePlan, type MoveTarget, type Msg, type Project, type Snapshot, type Usage} from './model.ts';
+import {KICKED_FOR_GOOD, windowName, type FoundRepo, type Machine, type ModelChoice, type ModelOffer, type ModellessAgent, type MovePlan, type MoveTarget, type Msg, type Project, type Snapshot, type Usage} from './model.ts';
 import type {DefaultMachine, DefaultMode, DefaultModel, DefaultProject, Settings} from '../app/settings.ts';
 import {ago, useBackend} from './backend.tsx';
+import {backAt, kickChoices, timeIn, type KickChoice} from './kick.ts';
+import {clock} from './pageRows.ts';
 import {defaultModelOf, localModels} from './defaults.ts';
-import {POPUP, isChord, isCtrl, isText, useEverySecond, useKeys} from './keys.tsx';
+import {POPUP, isChord, isCtrl, isText, useEverySecond, useKeys, useTick} from './keys.tsx';
 import {SPINNER} from './spinners.ts';
 import {CELEBRATION_ROWS, type Celebration} from './celebrations/index.ts';
 import {CelebrationPlayer} from './celebrations/Player.tsx';
@@ -500,6 +502,42 @@ export const RewindDialog = ({size, messages, worktree, onRewind, onClose}: {siz
 	return (
 		<Dialog width={size.width} title={copy.rewind.title} subtitle={subtitle} footer={copy.rewind.footer}>
 			{prompts.length === 0 ? <Text color={c.muted}>{copy.rewind.none}</Text> : <EntryList entries={entries} sel={sel} rows={rows} />}
+		</Dialog>
+	);
+};
+
+// ---------------------------------------------------------------- kick
+
+// When a kicked thread comes back: one of a few times, or one you type, which is shown as
+// it was understood before Enter takes it.
+export const KickDialog = ({size, thread, onPick, onClose}: {size: Size; thread: string; onPick: (until: number) => void; onClose: () => void}) => {
+	const q = useLine();
+	const [sel, setSel] = useState(0);
+	useTick(30_000, true);
+	const now = Date.now();
+	const read = q.value.trim() ? timeIn(q.value, now) : null;
+	const choices: KickChoice[] = !read ? kickChoices(now) : 'at' in read ? [{key: 'typed', label: copy.kick.typed(backAt(read.at, now)), until: read.at}] : [];
+	const s = Math.min(sel, Math.max(0, choices.length - 1));
+	useKeys((input, key) => {
+		if (key.escape) return onClose();
+		if (key.return) return choices[s] && onPick(choices[s].until);
+		const next = moveSel(input, key, s, choices.length);
+		if (next !== s) return setSel(next);
+		if (q.handle(input, key)) setSel(0);
+	}, DIALOG);
+	const day = (until: number) => new Date(until).toLocaleDateString('en-AU', {weekday: 'long', day: 'numeric', month: 'long'});
+	const entries: Entry[] = choices.map(x => ({
+		key: x.key,
+		group: null,
+		label: x.label,
+		detail: x.until >= KICKED_FOR_GOOD ? copy.kick.forGoodHint : `${day(x.until)}, ${clock(x.until)}`,
+	}));
+	const rows = size.height - dialogChrome(thread, size.width) - SEARCH_BOX_ROWS - 1;
+	return (
+		<Dialog width={size.width} title={copy.kick.title} subtitle={thread} footer={copy.kick.footer} gap={false}>
+			<SearchBox value={q.value} placeholder={copy.kick.search} width={size.width - 4} />
+			<Text color={c.muted}>{read && 'problem' in read ? `  ${copy.kick[read.problem]}` : ' '}</Text>
+			<EntryList entries={entries} sel={s} rows={rows} />
 		</Dialog>
 	);
 };

@@ -137,7 +137,7 @@ const thread: Thread = {
 	status: 'attention',
 	reason: 'finished',
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: Date.now() - 60_000,
 	lastWroteAt: Date.now() - 60_000,
 	startedAt: null,

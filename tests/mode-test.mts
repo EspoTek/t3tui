@@ -27,7 +27,7 @@ const check = (name: string, ok: boolean, detail: unknown = '') => {
 
 const at = new Date(Date.UTC(2026, 0, 1)).toISOString();
 type Shell = Record<string, unknown> & {id: string; runtimeMode: string; interactionMode: string; pendingBackgroundTasks: unknown[]};
-const thread = (id: string, more: Record<string, unknown> = {}): Shell => ({id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm', options: []}, runtimeMode: 'auto', interactionMode: 'default', branch: null, worktreePath: null, status: 'completed', activeRunId: null, latestRunId: 'r', activityRunStatus: null, pendingBackgroundTasks: [], pendingRuntimeRequest: null, lastError: null, settledOverride: null, settledAt: null, archivedAt: null, deletedAt: null, updatedAt: at, latestUserAuthoredMessageAt: at, tags: [], ...more});
+const thread = (id: string, more: Record<string, unknown> = {}): Shell => ({id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm', options: []}, runtimeMode: 'auto', interactionMode: 'default', branch: null, worktreePath: null, status: 'completed', activeRunId: null, latestRunId: 'r', activityRunStatus: null, pendingBackgroundTasks: [], pendingRuntimeRequest: null, lastError: null, settledOverride: null, snoozedUntil: null, snoozedAt: null, latestRunCompletedAt: null, settledAt: null, archivedAt: null, deletedAt: null, updatedAt: at, latestUserAuthoredMessageAt: at, tags: [], ...more});
 const task = {taskId: 'task', description: 'npm run watch'};
 const threads = new Map(
 	[

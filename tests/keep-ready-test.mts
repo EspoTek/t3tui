@@ -28,7 +28,7 @@ type FakeThread = {shell: Record<string, unknown> & {id: string}; items: Item[];
 const at = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const item = (id: string, text: string): Item => ({id, type: 'assistant_message', status: 'completed', startedAt: at(0), runId: null, messageId: id, text});
 const thread = (id: string, minute: number, more: Record<string, unknown> = {}): FakeThread => ({
-	shell: {id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm', options: []}, runtimeMode: 'full-access', interactionMode: 'default', branch: null, worktreePath: null, status: 'completed', activeRunId: null, latestRunId: 'r', activityRunStatus: null, pendingBackgroundTasks: [], pendingRuntimeRequest: null, lastError: null, settledOverride: null, settledAt: null, archivedAt: null, deletedAt: null, updatedAt: at(minute), latestUserAuthoredMessageAt: at(minute), tags: [], ...more},
+	shell: {id, projectId: 'p', title: id, modelSelection: {instanceId: 'claudeAgent', model: 'm', options: []}, runtimeMode: 'full-access', interactionMode: 'default', branch: null, worktreePath: null, status: 'completed', activeRunId: null, latestRunId: 'r', activityRunStatus: null, pendingBackgroundTasks: [], pendingRuntimeRequest: null, lastError: null, settledOverride: null, snoozedUntil: null, snoozedAt: null, latestRunCompletedAt: null, settledAt: null, archivedAt: null, deletedAt: null, updatedAt: at(minute), latestUserAuthoredMessageAt: at(minute), tags: [], ...more},
 	items: [item(`${id}-1`, `first in ${id}`)],
 	sequence: 100 + minute,
 });
@@ -128,7 +128,7 @@ const air = await fakeT3(
 	'env-air',
 	'Air',
 	[
-		thread('kicked', 50, {tags: ['shelved']}),
+		thread('kicked', 50, {snoozedUntil: '9999-12-31T23:59:59.000Z', snoozedAt: at(51)}),
 		thread('old', 10),
 		thread('newest', 40),
 		thread('settled', 45, {settledOverride: 'settled', settledAt: at(45)}),
@@ -145,10 +145,10 @@ mkdirSync(join(dir, 't3/userdata'), {recursive: true});
 writeFileSync(join(dir, 't3/userdata/server-runtime.json'), JSON.stringify({origin: mini.origin, pid: server.pid, serverVersion: '0.1.17', serviceManaged: true}));
 writeFileSync(join(dir, 'tokens.json'), JSON.stringify({'env-air': {label: 'Air', url: air.origin, token: 'login'}}));
 
-const {kicked, createT3Backend} = await import('../src/t3/backend.ts');
+const {createT3Backend} = await import('../src/t3/backend.ts');
+const {KICKED_FOR_GOOD} = await import('../src/ui/model.ts');
 const {LOG_FILE} = await import('../src/app/log.ts');
 if (!LOG_FILE.startsWith(dir)) throw new Error(`this test would write in your own log, ${LOG_FILE}`);
-check('the fake’s kicked thread is one to t3tui', kicked('attention', ['shelved']));
 const backend = createT3Backend();
 let redraws = 0;
 backend.subscribe(() => redraws++);
@@ -157,6 +157,7 @@ const says = (id: string) => backend.snapshot().details[id]?.messages.map(m => (
 // ---- what is downloaded, and in what order ---------------------------------
 
 await until(() => air.downloads.length === 4);
+check('the fake’s snoozed thread is kicked, for good', backend.snapshot().threads.find(t => t.id === 'kicked')?.kickedUntil === KICKED_FOR_GOOD, backend.snapshot().threads);
 // Asked for at the same moment, on four connections, they come in in any order.
 const download = (id: string) => {
 	const found = air.downloads.find(d => d.id === id);
@@ -254,6 +255,17 @@ air.update('kicked', {updatedAt: at(62)});
 await until(() => air.streams.has('kicked'));
 check('when it is followed again from the copy t3tui has', air.asked.at(-1)?.id === 'kicked' && air.asked.at(-1)?.afterSequence === 150, air.asked.at(-1));
 check('this machine’s own threads are kept ready too, so that the list can say what each has for you', mini.downloads.map(d => d.id).join() === 'here' || mini.asked.some(a => a.id === 'here'), {downloads: mini.downloads.map(d => d.id), asked: mini.asked});
+
+// ---- kicked until a time -----------------------------------------------------------
+
+const until1 = Date.now() + 1200;
+const untilOf = (id: string) => backend.snapshot().threads.find(t => t.id === id)!.kickedUntil;
+air.update('third', {snoozedUntil: new Date(until1).toISOString(), snoozedAt: new Date().toISOString()});
+await until(() => untilOf('third') !== null);
+check('a thread snoozed until a time is kicked until then', untilOf('third') === until1, untilOf('third'));
+const drawn = redraws;
+await until(() => redraws > drawn);
+check('when it comes, the list is drawn again though T3 says nothing, and the thread is back', Date.now() >= until1 && untilOf('third') === null, {late: Date.now() - until1, until: untilOf('third')});
 
 rmSync(dir, {recursive: true});
 if (failures) console.log(`${failures} failed`);

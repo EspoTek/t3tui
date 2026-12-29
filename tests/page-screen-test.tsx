@@ -8,7 +8,7 @@ import {check, done, LOG, said, snapshot, start, thread} from './workspace.tsx';
 import {until} from './until.mts';
 import {page, PAGE, READY} from './pages.mts';
 import type {Desk, Need} from '../src/desk/desk.ts';
-import type {Msg, Question, SecretRequest, Snapshot, Standing, Thread, ThreadDetail} from '../src/ui/model.ts';
+import {KICKED_FOR_GOOD, type Msg, type Question, type SecretRequest, type Snapshot, type Standing, type Thread, type ThreadDetail} from '../src/ui/model.ts';
 
 const {EMPTY, isErrand} = await import('../src/desk/desk.ts');
 const {copy} = await import('../src/ui/copy.ts');
@@ -280,7 +280,7 @@ const up = {meta: true, upArrow: true};
 {
 	const base = snapshot();
 	const list = (title: string, more: Partial<Thread>) => thread(title, title, {reason: 'finished', ...more});
-	const ws = await start({...base, threads: [list('Later', {stands: {look: 'later', until: '13:30'}}), list('Ready', {stands: {look: 'ready'}}), list('Yours', {needs: 2, stands: {look: 'yours', count: 2}}), list('Broken', {reason: 'error'}), list('Fresh', {stands: {look: 'writing'}}), list('Kicked', {shelved: true, needs: 3})]}, null);
+	const ws = await start({...base, threads: [list('Later', {stands: {look: 'later', until: '13:30'}}), list('Ready', {stands: {look: 'ready'}}), list('Yours', {needs: 2, stands: {look: 'yours', count: 2}}), list('Broken', {reason: 'error'}), list('Fresh', {stands: {look: 'writing'}}), list('Kicked', {kickedUntil: KICKED_FOR_GOOD, needs: 3})]}, null);
 	const s = await ws.when(x => x.includes('Later'));
 	const at = ['NEEDS ATTENTION', 'NEEDS YOU 1', 'Yours', '◆ 2 for you', 'READY TO SETTLE 1', '✓ Ready to settle', 'NOT YET 1', 'Later', '◐ Not yet: 13:30', 'KICKED 1'].map(x => s.indexOf(x));
 	check('the list says of each thread how it stands, what needs you before what doesn’t', at.every((n, i) => n > (at[i - 1] ?? -1)), {at, s});

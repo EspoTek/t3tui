@@ -42,7 +42,7 @@ const thread = (id: string, title: string, wroteAgo: number | null, extra: Parti
 	status: 'settled',
 	reason: null,
 	needs: 0, stands: null,
-	shelved: false,
+	kickedUntil: null,
 	updatedAt: now - 60_000,
 	lastWroteAt: wroteAgo === null ? null : now - wroteAgo,
 	startedAt: null,
@@ -80,7 +80,7 @@ await acted(() => {
 	app = render(
 		<KeyBusContext.Provider value={bus}>
 			<BackendContext.Provider value={backend}>
-				<SearchScreen width={W} height={H - 1} threads={threads} currentId={null} onPick={id => picked.push(id)} onKick={() => {}} onSettle={() => {}} onClose={() => {}} onOther={() => {}} />
+				<SearchScreen width={W} height={H - 1} threads={threads} currentId={null} onPick={id => picked.push(id)} onKick={() => {}} onKickUntil={() => {}} onSettle={() => {}} onClose={() => {}} onOther={() => {}} />
 			</BackendContext.Provider>
 		</KeyBusContext.Provider>,
 		{stdout: out as unknown as NodeJS.WriteStream, stdin: stdin as unknown as NodeJS.ReadStream, patchConsole: false, exitOnCtrlC: false},

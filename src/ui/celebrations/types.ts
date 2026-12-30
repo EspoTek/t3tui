@@ -22,27 +22,18 @@ export type Celebration = {
 
 export const CELEBRATION_ROWS = 10;
 export const FRAME_MS = 60;
-// Eight frames at 60 ms holds the finished banner completely still for 480 ms.
+// Eight frames at 60 ms holds the last picture completely still for 480 ms.
 export const HOLD_FRAMES = 8;
 
 export const makeGrid = (width: number, height: number): Grid =>
 	Array.from({length: height}, () => Array<Cell | null>(width).fill(null));
 
-export const cloneGrid = (grid: Grid): Grid =>
-	grid.map(row => row.map(cell => (cell ? {...cell} : null)));
-
-export const put = (grid: Grid, x: number, y: number, cell: Cell | null): void => {
-	const cx = Math.round(x);
-	const cy = Math.round(y);
-	if (cy >= 0 && cy < grid.length && cx >= 0 && cx < grid[cy]!.length) grid[cy]![cx] = cell;
-};
-
 export const putInt = (grid: Grid, x: number, y: number, cell: Cell | null): void => {
 	if (y >= 0 && y < grid.length && x >= 0 && x < grid[y]!.length) grid[y]![x] = cell;
 };
 
-// Seeded PRNG (mulberry32 over an FNV-1a hash of the seed), matching the
-// original Fireworks generator so a given seed always produces identical frames.
+// Seeded PRNG (mulberry32 over an FNV-1a hash of the seed), so a given seed
+// always produces identical frames.
 export const seededRng = (seed: string): (() => number) => {
 	let h = 2166136261;
 	for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
@@ -63,15 +54,9 @@ export const easeInOutCubic = (t: number): number => {
 	const u = clamp(t, 0, 1);
 	return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
 };
-export const easeOutBack = (t: number): number => {
-	const u = clamp(t, 0, 1) - 1;
-	const c1 = 1.70158;
-	const c3 = c1 + 1;
-	return 1 + c3 * u * u * u + c1 * u * u;
-};
 
 // Half-block pixel buffer: each terminal cell stacks two square pixels using
-// ▀, ▄ and █ so 5x7 dot-matrix letters keep an authentic square aspect ratio.
+// ▀, ▄ and █.
 export class PixelCanvas {
 	readonly width: number;
 	readonly height: number;
@@ -127,15 +112,3 @@ export class PixelCanvas {
 		return grid;
 	}
 }
-
-// Pinball dot-matrix display palette: warm plasma-amber shades that also
-// quantize cleanly in 256-colour terminals such as Terminal.app.
-export const DMD = {
-	bright: '#fff2a6',
-	gold: '#ffd84d',
-	amber: '#ffa800',
-	orange: '#ff7000',
-	deep: '#e04800',
-	dim: '#8a3d00',
-	dark: '#4d2200',
-} as const;

@@ -6,7 +6,7 @@ import {PixelCanvas, easeInOutCubic, easeOutCubic, makeGrid, type Grid} from './
 // A laptop seen from the side, closing its lid, on the all-done page when
 // nothing needs you: the lid, its screen glowing on the inside, swings down
 // onto the base, a few z's float up while it sleeps, and it opens again.
-// Drawn in half-block pixels, as the settle celebrations are, so the lid
+// Drawn in half-block pixels, as the scenes that play when a thread is settled are, so the lid
 // turns smoothly about its hinge.
 
 export const LID_WIDTH = 22;

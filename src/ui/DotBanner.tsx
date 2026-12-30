@@ -1,11 +1,10 @@
 import {Box, Text} from 'ink';
 import {useTick} from './keys.tsx';
-import {FONT_H, drawWord, letterColor, wordWidth} from './celebrations/banner.ts';
+import {FONT_H, drawWord, wordWidth} from './celebrations/font.ts';
 import {PixelCanvas, makeGrid} from './celebrations/types.ts';
 
-// A word in the settle celebrations' 5x7 pinball dot-matrix letters and their
-// amber gradient, with a white glint sweeping across it now and then. The
-// all-done page shows Shifty's "Orphiny" this way when nothing needs you.
+// A word in 5x7 dot-matrix letters with an amber gradient down them, and a white
+// glint sweeping across it now and then. The all-done page shows Shifty's "Orphiny" this way when nothing needs you.
 
 const FRAME_MS = 70;
 // One sweep and the rest before the next, in frames: about four seconds in all.
@@ -14,6 +13,8 @@ const PERIOD = 56;
 const SLANT = 0.6;
 const GLINT = '#fffbea';
 const GLOW = '#ffe9a8';
+// The gradient, a colour for each pixel row. Rows sharing a terminal cell share a colour.
+const AMBER = ['#ffd84d', '#ffd84d', '#ffa800', '#ffa800', '#ff7000', '#ff7000', '#e04800'];
 
 export const bannerRows = Math.ceil(FONT_H / 2);
 export const bannerWidth = (word: string) => wordWidth(word.toUpperCase());
@@ -27,7 +28,7 @@ export const DotBanner = ({word}: {word: string}) => {
 	const span = width + FONT_H * SLANT + 6;
 	const at = (frame % PERIOD) - 3;
 	const canvas = new PixelCanvas(width, bannerRows);
-	drawWord(canvas, text, 0, 0, row => letterColor(0, row));
+	drawWord(canvas, text, 0, 0, row => AMBER[row]!);
 	if (at >= 0 && at <= span)
 		for (let py = 0; py < FONT_H; py++)
 			for (let px = 0; px < width; px++) {

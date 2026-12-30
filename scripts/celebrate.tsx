@@ -3,7 +3,7 @@
 // terminal, or a single named celebration, using the same SettledPanel
 // component the app renders.
 //   npx tsx scripts/celebrate.tsx
-//   npx tsx scripts/celebrate.tsx multiball
+//   npx tsx scripts/celebrate.tsx settle-the-bill
 //   npx tsx scripts/celebrate.tsx --width 49
 //   npx tsx scripts/celebrate.tsx --list
 import {useCallback, useMemo, useState} from 'react';
@@ -83,7 +83,7 @@ const Preview = ({items, width}: {items: readonly Celebration[]; width: number})
 const {list, name, width} = parseArgs(process.argv.slice(2));
 if (list) {
 	for (const [i, item] of CELEBRATIONS.entries()) {
-		console.log(`${String(i + 1).padStart(2, ' ')}. ${item.name.padEnd(18, ' ')} ${item.description}`);
+		console.log(`${String(i + 1).padStart(2, ' ')}. ${item.name.padEnd(22, ' ')} ${item.description}`);
 	}
 	process.exit(0);
 }

@@ -1,5 +1,5 @@
 // Settling goes by the thread's page: one that is finished is settled there and then,
-// with a random dot-matrix celebration, and any other is asked about, behind a modal
+// while Shifty plays a random scene of settling something, and any other is asked about, behind a modal
 // panel. Every registered celebration's frames and timing, then the real Workspace driven
 // by its keys against a fake backend that records what it is asked to do.
 //   npx tsx tests/settle-guard-test.tsx
@@ -12,7 +12,11 @@ import {type Instance, type Key} from 'ink';
 import {render} from '../src/ui/spinners.ts';
 import stringWidth from 'string-width';
 import xterm from '@xterm/headless';
-import {CELEBRATIONS, CELEBRATION_ROWS, celebrationByName, pickCelebration, settledBanner} from '../src/ui/celebrations/index.ts';
+import {CELEBRATIONS, CELEBRATION_ROWS, celebrationByName, pickCelebration} from '../src/ui/celebrations/index.ts';
+import {wordPixels} from '../src/ui/celebrations/font.ts';
+import type {Grid} from '../src/ui/celebrations/types.ts';
+import {shiftyDots} from '../src/ui/celebrations/shifty.ts';
+import {TAPIR_PALETTE, TAPIR_PIXELS} from '../src/ui/tapir-pixels.ts';
 import {Workspace} from '../src/ui/Workspace.tsx';
 import {BackendContext} from '../src/ui/backend.tsx';
 import {KeyBusContext, createBus} from '../src/ui/keys.tsx';
@@ -36,9 +40,13 @@ const same = (name: string, got: unknown, want: unknown) => check(name, JSON.str
 
 // ---- 1. the celebrations ---------------------------------------------------------
 
-check('celebrations: registry holds between 30 and 48 entries', CELEBRATIONS.length >= 30 && CELEBRATIONS.length <= 48, `got ${CELEBRATIONS.length}`);
 check('celebrations: every animation has a unique name', new Set(CELEBRATIONS.map(c => c.name)).size === CELEBRATIONS.length);
-check('celebrations: fireworks is included in the registry', celebrationByName('fireworks').name === 'fireworks');
+{
+	// His poses are cut from the one drawing of him, so standing still he is that drawing.
+	const drawn = new Map(TAPIR_PIXELS.flatMap((row, y) => [...row].flatMap((p, x) => (p === '.' ? [] : [[`${x},${y}`, TAPIR_PALETTE[p]!] as const]))));
+	const posed = new Map(shiftyDots({}).map(d => [`${d.x},${d.y}`, d.color]));
+	check('shifty: standing still he is exactly as he is drawn', posed.size === drawn.size && [...drawn].every(([at, color]) => posed.get(at) === color));
+}
 check('celebrations: every animation uses a frame step between 50 and 80 ms', CELEBRATIONS.every(c => c.frameMs >= 50 && c.frameMs <= 80));
 
 {
@@ -48,14 +56,30 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	let width1Ok = true;
 	let lengthOk = true;
 	let detOk = true;
-	let endBannerOk = true;
 	let holdOk = true;
 	let visibleStartOk = true;
+	let wordsOk = true;
+	let shiftyOk = true;
 	let problem = '';
+	// The two words as rows of lit and unlit pixels, in the one colour each scene ends on.
+	const WORDS = wordPixels('THREAD').map(p => [p.x + 3, p.y]).concat(wordPixels('SETTLED').map(p => [p.x, p.y + 9])) as [number, number][];
+	const pixelsOf = (grid: Grid): (string | null)[][] =>
+		grid.flatMap(row => [
+			row.map(cell => (cell === null ? null : cell.ch === '▄' ? (cell.bg ?? null) : (cell.color ?? null))),
+			row.map(cell => (cell === null ? null : cell.ch === '▀' ? (cell.bg ?? null) : (cell.color ?? null))),
+		]);
+	// Where the words stand in a picture, or null when they aren't whole in it.
+	const wordsAt = (px: (string | null)[][], w: number): number | null => {
+		for (let x = 0; x + 41 <= w; x++) {
+			const color = px[2]![x + 3];
+			if (color && WORDS.every(([dx, dy]) => px[2 + dy]![x + dx] === color)) return x;
+		}
+		return null;
+	};
 	// A glyph a font may only have as an emoji (✳, ❇, ⚡...) is drawn two cells
 	// wide or as a coloured picture in Terminal.app's fallback fonts.
 	let pictographicProblem = '';
-	// The banner may sit still for the hold and about three frames more; any
+	// The last picture may sit still for the hold and about three frames more; any
 	// longer and the animation is over before it ends.
 	let stillProblem = '';
 	// The same few glyphs fill every frame of every animation, so each is
@@ -64,7 +88,6 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	const measured = new Set<string>();
 
 	for (const w of testWidths) {
-		const wantBanner = JSON.stringify(settledBanner(w, h));
 		for (const anim of CELEBRATIONS) {
 			const len = anim.length(w, h, 'thread-x');
 			const durationMs = len * anim.frameMs;
@@ -73,6 +96,7 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 				problem ||= `${anim.name}@${w}: duration ${durationMs}ms out of 1500..3500`;
 			}
 			const holdCount = Math.ceil(400 / anim.frameMs);
+			const lastPicture = JSON.stringify(anim.frame(len - 1, w, h, 'thread-x'));
 			let stillRun = 0;
 			for (let f = 0; f < len; f++) {
 				const grid = anim.frame(f, w, h, 'thread-x');
@@ -100,19 +124,29 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 					visibleStartOk = false;
 					problem ||= `${anim.name}@${w}: frame 0 is empty`;
 				}
-				const isBanner = JSON.stringify(grid) === wantBanner;
-				if (f >= len - holdCount && !isBanner) {
+				const isLast = JSON.stringify(grid) === lastPicture;
+				if (f >= len - holdCount && !isLast) {
 					holdOk = false;
-					problem ||= `${anim.name}@${w} f=${f}: hold frame does not match settledBanner`;
+					problem ||= `${anim.name}@${w} f=${f}: the last picture isn't held`;
 				}
-				stillRun = isBanner ? stillRun + 1 : 0;
+				stillRun = isLast ? stillRun + 1 : 0;
 			}
 			if (stillRun * anim.frameMs > 700) {
-				stillProblem ||= `${anim.name}@${w}: the finished banner sits still for the last ${stillRun} frames (${stillRun * anim.frameMs} ms)`;
+				stillProblem ||= `${anim.name}@${w}: the last picture sits still for the last ${stillRun} frames (${stillRun * anim.frameMs} ms)`;
 			}
-			if (JSON.stringify(anim.frame(len - 1, w, h, 'thread-x')) !== wantBanner) {
-				endBannerOk = false;
-				problem ||= `${anim.name}@${w}: last frame does not match settledBanner`;
+			const px = pixelsOf(anim.frame(len - 1, w, h, 'thread-x'));
+			const at = wordsAt(px, w);
+			if (at === null) {
+				wordsOk = false;
+				problem ||= `${anim.name}@${w}: the last frame doesn't have THREAD SETTLED whole`;
+			} else {
+				// All of him where there is room, and at least the front of his nose where there isn't.
+				const his = new Set([TAPIR_PALETTE['D'], TAPIR_PALETTE['h'], TAPIR_PALETTE['S']]);
+				const columns = Array.from({length: w - at - 41}, (_, i) => at + 41 + i).filter(x => px.some(row => his.has(row[x] ?? '')));
+				if (columns.length < (w >= 73 ? 28 : 5)) {
+					shiftyOk = false;
+					problem ||= `${anim.name}@${w}: Shifty is in only ${columns.length} columns beside the words`;
+				}
 			}
 			const sampleFrame = Math.floor(len / 3);
 			if (JSON.stringify(anim.frame(sampleFrame, w, h, 'thread-x')) !== JSON.stringify(anim.frame(sampleFrame, w, h, 'thread-x'))) {
@@ -127,15 +161,16 @@ check('celebrations: every animation uses a frame step between 50 and 80 ms', CE
 	check('celebrations: every cell glyph has terminal width 1', width1Ok, problem);
 	check('celebrations: the same seed always gives the same frames', detOk, problem);
 	check('celebrations: every animation shows visible art immediately on frame 0', visibleStartOk, problem);
-	check('celebrations: every animation ends on the shared banner exactly', endBannerOk, problem);
+	check('celebrations: every animation ends on the words THREAD SETTLED', wordsOk, problem);
+	check('celebrations: and with Shifty beside them', shiftyOk, problem);
 	check('celebrations: no cell is drawn with an emoji codepoint', !pictographicProblem, pictographicProblem);
-	check('celebrations: the finished banner sits still for no more than 700 ms at the end', !stillProblem, stillProblem);
-	check('celebrations: every animation holds the shared banner still for at least 400 ms', holdOk, problem);
+	check('celebrations: the last picture sits still for no more than 700 ms at the end', !stillProblem, stillProblem);
+	check('celebrations: every animation holds its last picture still for at least 400 ms', holdOk, problem);
 }
 
 {
-	const fw = celebrationByName('fireworks');
-	check('fireworks: another thread gets a different show', JSON.stringify(fw.frame(10, 90, CELEBRATION_ROWS, 'thread-y')) !== JSON.stringify(fw.frame(10, 90, CELEBRATION_ROWS, 'thread-x')));
+	const show = celebrationByName('settle-the-wild-ones');
+	check('settle-the-wild-ones: another thread gets a different show', JSON.stringify(show.frame(10, 90, CELEBRATION_ROWS, 'thread-y')) !== JSON.stringify(show.frame(10, 90, CELEBRATION_ROWS, 'thread-x')));
 }
 
 {
@@ -419,7 +454,7 @@ const quietly = (screen: string, title: string) =>
 	await ws.press('opt+1', 'opt+s');
 	const screen = await ws.screen();
 	same('finished: a finished thread is settled without asking', settled, ['t2']);
-	check('finished: with fireworks', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Finished change"'));
+	check('finished: with a scene over it', !screen.includes(ASKED) && sparked(screen) && bottom(screen).includes('Settled "Finished change"'));
 	await ws.press('x');
 	check('finished: any key ends them sooner', !bottom(await ws.screen()).includes('Settled "Finished change"'));
 	ws.stop();
@@ -444,7 +479,7 @@ const quietly = (screen: string, title: string) =>
 	await ws.press('enter', 'down', 'opt+s');
 	screen = await ws.screen();
 	same('search: the next thread down settles on its own', settled, ['b']);
-	check('search: with fireworks under the search screen', sparked(screen) && screen.includes('Settled "Second thread"') && screen.includes('Type to search'));
+	check('search: with a scene under the search screen', sparked(screen) && screen.includes('Settled "Second thread"') && screen.includes('Type to search'));
 	await ws.press('x');
 	check('search: and Search stays open afterwards', !bottom(await ws.screen()).includes('Settled "Second thread"') && (await ws.screen()).includes('Type to search'));
 	ws.stop();

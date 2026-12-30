@@ -1,25 +1,18 @@
-import {cosmicCelebrations} from './cosmic.ts';
-import {energyCelebrations} from './energy.ts';
-import {kineticCelebrations} from './kinetic.ts';
-import {pinballCelebrations} from './pinball.ts';
-import {playfieldCelebrations} from './playfield.ts';
-import {retroCelebrations} from './retro.ts';
-import {wordplayCelebrations} from './wordplay.ts';
+import {bath, eggs, film, ghost, look, nap, nerves, orchestra, roundUp, sign, stomach} from './calm.ts';
+import {argument, balance, bill, cards, court, mystery, score, tab, toss} from './disputes.ts';
 import type {Celebration} from './types.ts';
+import {campfire, dust, leaves, moon, parachutes, snow, swarm, visitors, waters} from './weather.ts';
+import {bricks, fizz, magic, mess, paint, settler, tangle} from './work.ts';
 
-export {CELEBRATION_ROWS, DMD, FRAME_MS, HOLD_FRAMES, type Celebration, type Cell, type Grid} from './types.ts';
-export {bannerLayout, settledBanner} from './banner.ts';
+export {CELEBRATION_ROWS, FRAME_MS, HOLD_FRAMES, type Celebration, type Cell, type Grid} from './types.ts';
 
-// Every celebration that can play when a thread is settled. Each entry has a
-// unique name, a pure deterministic frame function, and ends on settledBanner.
+// Every scene that can play when a thread is settled: Shifty comes and settles
+// something, and ends up beside the words THREAD SETTLED.
 export const CELEBRATIONS: readonly Celebration[] = [
-	...pinballCelebrations,
-	...kineticCelebrations,
-	...energyCelebrations,
-	...cosmicCelebrations,
-	...retroCelebrations,
-	...playfieldCelebrations,
-	...wordplayCelebrations,
+	...[nap, look, roundUp, nerves, orchestra, sign, ghost, stomach, bath, eggs, film],
+	...[bill, argument, court, tab, score, mystery, toss, balance, cards],
+	...[dust, snow, leaves, waters, swarm, campfire, moon, visitors, parachutes],
+	...[settler, tangle, bricks, paint, fizz, magic, mess],
 ];
 
 // Picks one celebration at random, excluding the one that played just before so

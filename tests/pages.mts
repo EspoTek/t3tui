@@ -6,7 +6,7 @@ export const PAGE: Page = {
 	asked: 'Is the scan fast now?',
 	answer: 'The scan is fast now: 25 ms, down from four minutes.',
 	yours: [
-		{kind: 'decide', id: 'deploy', text: 'Shall I deploy it?', why: 'It passed on **both** servers.', answers: [{label: 'Yes, deploy it', detail: 'About a minute.'}, {label: 'Not yet', detail: null}]},
+		{kind: 'decide', id: 'deploy', text: 'Shall I deploy it?', why: 'It passed on **both** servers.', answers: [{label: 'Yes, deploy it', detail: 'About a minute.'}, {label: 'Not yet', detail: null}], sides: {for: ['It passed on **both** servers.'], against: ['The night shift is packing until 22:00.']}},
 		{kind: 'do', id: 'plug', text: 'Plug the board in', why: 'The timer can’t be tested without it.', how: ['Use the left socket.', 'The light turns green.']},
 	],
 	results: [

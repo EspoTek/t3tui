@@ -638,6 +638,10 @@ export const copy = {
 	},
 	desk: {
 		needsYou: 'Needs you',
+		// What speaks for and against what is asked, and what a Shifty with no argument says.
+		sides: {for: 'For', against: 'Against'},
+		sidesOf: (answer: string) => `For and against “${answer}”:`,
+		noArgument: {for: 'I’ve got nothing.', against: 'For once, I’ve got nothing.'},
 		// Your answers, each under the words it is to: the agent may have asked a long
 		// way back.
 		answers: (all: {question: string; answer: string}[]) => all.map(({question, answer}) => `> ${question}\n\n${answer}`).join('\n\n'),

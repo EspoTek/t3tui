@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import type {Sides} from '../sides.ts';
 import type {JobsCall, ThreadLog, TriesCall} from '../../pages/work.ts';
 
 // What an agent puts on your screen itself, while it works: news, what it needs from you
@@ -21,7 +22,8 @@ export type Entry =
 	| {type: 'withdraw'; id: string; because: string}
 	| JobsCall
 	| TriesCall;
-export type NeedItem = {id: string; kind: 'question' | 'action'; text: string; why: string | null; options: {label: string; detail: string | null}[]; command: Command | null};
+// `sides`: what speaks for and against the first of the options, when that was given.
+export type NeedItem = {id: string; kind: 'question' | 'action'; text: string; why: string | null; options: {label: string; detail: string | null}[]; sides: Sides | null; command: Command | null};
 // A command for you to run. `on` is the machine it is for, as the agent named it,
 // or null for the one the agent works on.
 export type Command = {text: string; on: string | null};

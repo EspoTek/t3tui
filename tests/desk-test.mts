@@ -54,6 +54,19 @@ const question = (id: string, text = 'Is it plugged in?') => ({id, kind: 'questi
 const ASK = `mcp__t3tui__${ask.name}`;
 const NEWS = `t3tui.${news.name}`;
 
+// ---- what speaks for and against a question
+{
+	const sides = {for: ['It is fast.'], against: ['It is untested.']};
+	const asked = (more: object) => desk(thread().run('running').you('Go').calls(ASK, {...question('ship'), ...more})).needs[0]!.sides;
+	const options = [{label: 'Yes'}, {label: 'Not yet'}];
+	same('the agent can argue what it asks while it works', asked({options, sides}), sides);
+	same('or leave it, and with no answer to argue there are no sides', [asked({options}), asked({sides})], [null, null]);
+	const ended = thread().run().you('Go').says('It is.');
+	const of = (p: Page) => desk(ended, {run: 'r1', page: p}).needs.map(n => n.sides !== null);
+	const {sides: _, ...older} = PAGE.yours[0] as Extract<Page['yours'][number], {kind: 'decide'}>;
+	same('the page argues its own, and one from before it could has none', [of(PAGE), of(page({yours: [older as Page['yours'][number], PAGE.yours[1]!]}))], [[true, false], [false, false]]);
+}
+
 // ---- the log, which the agent adds to while it works
 {
 	const TRY = 'mcp__t3tui__log_each_try_while_you_work';
@@ -193,6 +206,8 @@ const NEWS = `t3tui.${news.name}`;
 	check('money says whose it is', moneyProblems(page({answer: 'It costs $5.'}))[0]?.includes('whose money') === true, moneyProblems(page({answer: 'It costs $5.'})));
 	check('but not in a command', moneyProblems(page({answer: 'Run `echo $1`.'})).length === 0);
 	const table = {show: 'table' as const, id: 'speed', title: 'T', says: null, folded: false, columns: ['a', 'b'], rows: [['1']], pick: 3};
+	const [deploy, plug] = PAGE.yours as [Extract<Page['yours'][number], {kind: 'decide'}>, Page['yours'][number]];
+	check('sides are about an answer, so without any there are none', problemsOf(page({yours: [{...deploy, answers: []}, plug]})).join().includes('"deploy" has sides but no answers') && problemsOf(page({yours: [{...deploy, answers: [], sides: null}, plug]})).length === 0);
 	check('a table adds up', problemsOf(page({results: [table, ...PAGE.results.slice(1)]})).length === 2, problemsOf(page({results: [table, ...PAGE.results.slice(1)]})));
 }
 

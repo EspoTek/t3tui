@@ -28,6 +28,7 @@ import {claudeLogins} from './claude-login.ts';
 import {copy} from '../ui/copy.ts';
 import {dismiss, dismissedIn} from '../ui/deskStore.ts';
 import {deskOf, EMPTY, entryOf, isDismissed, isErrand, isPendingSecret, saysNothing, toldIn, withoutDismissed, wroteAt, type Answer, type Desk, type DeskItem, type Need} from '../desk/desk.ts';
+import {sidesText} from '../desk/sides.ts';
 import type {Entry} from '../desk/tools/tool.ts';
 import {figure, headline, plain} from '../desk/words.ts';
 import {createPages} from './pages.ts';
@@ -665,7 +666,7 @@ const needsRequest = (threadId: string, requestId: string, needs: Need[]): Quest
 		id: n.key,
 		header: copy.desk.needsYou,
 		question: n.text,
-		about: [n.why, n.how.map((t, i) => `${i + 1}. ${t}`).join('\n')].filter(Boolean).join('\n\n') || null,
+		about: [n.why, n.sides && sidesText(n.sides, copy.desk.sides), n.how.map((t, i) => `${i + 1}. ${t}`).join('\n')].filter(Boolean).join('\n\n') || null,
 		options: [
 			...n.options.map(o => ({label: o.label, description: o.detail ?? '', value: o.label, preview: null})),
 			...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : []),

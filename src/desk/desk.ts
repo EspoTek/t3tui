@@ -142,8 +142,9 @@ const begins = (line: string, of: string): boolean => of.length >= BEGINS && lin
 export const pageNeedKey = (id: string): string => `page:${id}`;
 const needOfPage = (n: PageNeed): Need =>
 	n.kind === 'decide'
-		? {key: pageNeedKey(n.id), id: n.id, kind: 'question', text: n.text, why: n.why, options: n.answers, command: null, how: [], place: null}
-		: {key: pageNeedKey(n.id), id: n.id, kind: 'action', text: n.text, why: n.why, options: [], command: null, how: n.how, place: null};
+		? // A page from before the two sides were argued has none.
+			{key: pageNeedKey(n.id), id: n.id, kind: 'question', text: n.text, why: n.why, options: n.answers, sides: n.sides ?? null, command: null, how: [], place: null}
+		: {key: pageNeedKey(n.id), id: n.id, kind: 'action', text: n.text, why: n.why, options: [], sides: null, command: null, how: n.how, place: null};
 
 export const deskOf = ({items, runs, messages, page = null, gave = () => null, step = () => null}: DeskRecord): Desk => {
 	const messageById = new Map(messages.map(m => [m.id, m]));

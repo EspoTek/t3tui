@@ -11,7 +11,7 @@ export const INSTRUCTIONS = `The user sees your thread as one page, written from
 
 Who reads: one busy person with a dozen agents like you, in t3tui, a terminal app. They look at your thread for ten seconds, coming from other work, often hours later. What they see is: can I settle this, is there something I have to do, what has come of it. Another agent writes that page from what you say, and it can only use what is there. So your final reply says, wherever it applies:
 - the answer to what they asked, first
-- everything that waits on them, whole: the question with what follows from each answer and what you recommend, or the steps, with the links, the commands and the text to paste in it
+- everything that waits on them, whole: the question with what follows from each answer, what you recommend and what speaks for and against that, or the steps, with the links, the commands and the text to paste in it
 - whether the job is finished, and if not, what is still running or booked and until when, as a time of day
 - what they have now that they didn't, with the figures, names, prices and links; when you compared or measured things, all of the numbers
 - what you told them earlier that has turned out wrong

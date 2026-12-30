@@ -101,7 +101,7 @@ const first = logWith(NO_LOG, jobs(job(null, 'Deploy', 'done', 1), job(null, 'Mo
 	const NOW = day(5) + 3_600_000;
 	const text = (rows: Row[] | null) => (rows ?? []).map(r => r.map(s => s.text).join('').trimEnd()).join('\n');
 	const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n, i, all) => n > (all[i - 1] ?? -1));
-	const needs: Need[] = [{key: 'page:plug', id: 'plug', kind: 'action', text: 'Plug the board in, in the left socket and not in the right one', why: null, options: [], command: null, place: null, how: []}];
+	const needs: Need[] = [{key: 'page:plug', id: 'plug', kind: 'action', text: 'Plug the board in, in the left socket and not in the right one', why: null, options: [], sides: null, command: null, place: null, how: []}];
 	const desk = (log: ThreadLog, more: Partial<Desk> = {}): Desk => ({...EMPTY, page: {page: PAGE, run: 'r5', at: NOW}, log, current: true, needs, ...more});
 	const tried = logWith(first, climb(null, attempt('As it was', 250, true, 3), attempt('Compiler cache on', 60, true, 4), attempt('Without the last step', 29, false, 5, 'You chose to keep it'), attempt('Twice the memory', null, false, 5, 'It crashed')), [turn(3), turn(4), turn(5)], 0);
 	const full = logWith(tried, jobs(job(2, 'Move the shop', 'dropped', 5, 'The shop’s thread does it'), job(null, 'Paid', 'done', 5)), [turn(5)], 7);

@@ -186,6 +186,8 @@ An open thread is one page, which says what you want to know at the moment you l
 - **The answer** to what you last asked, under your question, or what has come of the thread. Under it is anything the page or a reply told you that has turned out wrong, struck out, with what is true now.
 - **What is yours**: what you have to decide, with all you need to know for it, and what only you can do, with the steps.
 
+A question that has answers to pick from is argued over the top of the page by two Shifties. The angel, on the left, says what speaks for the first answer, which is the recommended one and stands between them; the devil, on the right, says what speaks against it. They go by what the agent has said, and one with nothing to say admits it. With several questions they argue the one that is up in the input's place, and go on to the next with you; the others have their arguments (`+` and `−`) where they stand on the page. A click on what either says goes to the question. In a narrower window the two only lean in from the edges, and where there is no room for that either (under about 105 columns beside the thread list, or too few rows left for the page), all the arguments are with their questions. In the conversation they are over the answers. A question an agent asks in the middle of a turn has them when it sends them along, and one asked with the agent's own question tool never does.
+
 Under those are the results of the thread so far, not only of the last turn. Whoever writes the page picks how each is shown, and what stands beside what: figures, a table with the recommended row marked (`◆`), bars, a list with how each thing stands, what happens when, things to open, or text. What you would only look up is folded (`▸`) until you click it.
 
 At the right of the page stands the thread's **log**. Where the page forgets, the log keeps, from the thread's first turn on:
@@ -229,7 +231,7 @@ Pages are kept in `~/.local/state/t3tui/pages` on the thread's machine, for your
 `t3tui agent-tools on` has this machine's T3 give its agents five tools, and tells them that their page is written from their final reply, so that everything you need has to be in it.
 
 - `news_while_you_work`: a line for someone who may be watching, in a long turn. It goes when the turn ends.
-- `ask_while_you_work`: one thing it needs from you before it is done, on the page at once, while it carries on with the rest. A command only you can run is asked this way too, and **Put it in the terminal** types it into the thread's terminal for you to press `Enter` on.
+- `ask_while_you_work`: one thing it needs from you before it is done, on the page at once, while it carries on with the rest. A command only you can run is asked this way too, and **Put it in the terminal** types it into the thread's terminal for you to press `Enter` on. With a question it can send what speaks for and against its recommendation, for the two Shifties.
 
 - `withdraw_question_while_you_work`: takes back something it asked with that, once it has the answer itself. It leaves your screen at once, and the strip over the page says why. If you were typing an answer, your words go to the input.
 - `log_each_try_while_you_work`: a try at a better figure, for the log beside the page, with what it came to and whether it was kept. One under a name or in a unit the log doesn't have for it is told what is there, and puts it right.

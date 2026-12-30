@@ -6,6 +6,7 @@ import {BETWEEN, logRows, logWidth} from './logRows.ts';
 import {barRow, deskLink, pageRows, WIDEST, workRows, type PageLook} from './pageRows.ts';
 import {useEverySecond} from './keys.tsx';
 import type {Row} from './rows.ts';
+import {sidesRows} from './sidesRows.ts';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
 import {SPINNER} from './spinners.ts';
 import {c} from './theme.ts';
@@ -13,7 +14,7 @@ import {RowView, verbFor} from './Transcript.tsx';
 import {MOD} from './ui.tsx';
 
 // A thread as you see it: its page (src/pages), with what its agent is at over it while
-// it works, and its log at its right. The panes here take rows from pageRows.ts and logRows.ts and do what every pane of t3tui
+// it works, its log at its right, and the question you are asked argued over all of it. The panes here take rows from pageRows.ts and logRows.ts and do what every pane of t3tui
 // does: text in them can be selected and copied, links open, and the wheel scrolls the
 // one it is over.
 
@@ -102,22 +103,29 @@ const Working = ({desk, seed, startedAt, width, short, mouse}: {desk: Desk; seed
 // The page of a thread. `onLayout` hears what is on it to go to, top to bottom, for the
 // keys that step through it.
 const SHORT = 22;
+// The two sides of a question go over the page only where this much is left under them.
+const LEAST_UNDER = 14;
 export const PageView = ({
 	desk,
 	threadId,
 	width,
 	working,
+	asking,
 	mouse,
+	sidesMouse,
 	stepsMouse,
 	logMouse,
 	onLayout,
 	...look
-}: Omit<PageLook, 'now'> & {
+}: Omit<PageLook, 'now' | 'argued'> & {
 	threadId: string;
 	width: number;
 	// The run in progress, or null.
 	working: {seed: string; startedAt: number} | null;
+	// The question the prompt below is on, by its key.
+	asking: string | null;
 	mouse: PaneMouse;
+	sidesMouse: PaneMouse;
 	stepsMouse: PaneMouse;
 	logMouse: PaneMouse;
 	onLayout: (order: string[]) => void;
@@ -131,7 +139,12 @@ export const PageView = ({
 	const log = useMemo(() => logRows(desk, logW ?? Math.min(all, WIDEST), Date.now()), [desk, logW, all, day]);
 	const beside = log !== null && logW !== null;
 	const w = beside ? all - BETWEEN - logW : all;
-	const {rows, at, order} = useMemo(() => pageRows({desk, standing, problem, on, asked, opened, passedOpen, settleKey, now: Date.now()}, w), [desk, standing, problem, on, asked, opened, passedOpen, settleKey, w, day]);
+	// With nothing asked below, as while you type a message, the first that has any.
+	const question = [...desk.needs, ...desk.passed].find(n => n.key === asking) ?? desk.needs.find(n => n.sides);
+	const sides = useMemo(() => (question ? sidesRows(question, width - 2) : null), [question, width]);
+	const over = sides && height !== null && height - sides.length - 1 >= LEAST_UNDER ? sides : null;
+	const argued = over ? question!.key : null;
+	const {rows, at, order} = useMemo(() => pageRows({desk, standing, problem, on, asked, argued, opened, passedOpen, settleKey, now: Date.now()}, w), [desk, standing, problem, on, asked, argued, opened, passedOpen, settleKey, w, day]);
 	const report = useRef(onLayout);
 	report.current = onLayout;
 	// Braces: an effect may only return a cleanup function, never the callback's result.
@@ -145,6 +158,12 @@ export const PageView = ({
 		<Box ref={box} width={width} flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="column" paddingLeft={1} overflow="hidden">
 			{height === null ? null : (
 				<>
+					{over ? (
+						<Box flexDirection="column" flexShrink={0}>
+							<RowsPane rows={over} width={width - 1} height={over.length} mouse={sidesMouse} about="" />
+							<Text color={c.subtle}>{'─'.repeat(width - 2)}</Text>
+						</Box>
+					) : null}
 					{working && desk.going ? <Working desk={desk} seed={working.seed} startedAt={working.startedAt} width={width - 1} short={height < SHORT} mouse={stepsMouse} /> : null}
 					<Box flexGrow={1} flexShrink={1} flexBasis={0} flexDirection="row" overflow="hidden">
 						<Rest rows={under} width={w + 1} mouse={mouse} about={about} jump={place ? {...place, id: on!} : null} />

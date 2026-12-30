@@ -40,6 +40,7 @@ import {backAt} from './kick.ts';
 import {ConversationBar, PageView, type PaneMouse} from './PageView.tsx';
 import {deskAction, foldKey, type DeskAction} from './pageRows.ts';
 import {plain} from '../desk/words.ts';
+import {sidesText} from '../desk/sides.ts';
 import {hidePages, pagesHidden} from './deskStore.ts';
 import {logSeen, type Seen} from '../pages/log.ts';
 import {EMPTY, isDismissed, isErrand, wroteAt, type Desk, type Dismissed, type Need} from '../desk/desk.ts';
@@ -71,7 +72,7 @@ const ABOUT_THREAD: Dialog[] = ['find', 'rewind', 'model', 'effort', 'move', 'ki
 // The panes whose text can be selected with the mouse, and whose links a
 // click opens. A prompt takes the input's place, so only one of those two is
 // on screen at a time.
-type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'bar' | 'steps' | 'page' | 'log';
+type PaneName = 'conversation' | 'terminal' | 'composer' | 'prompt' | 'aside' | 'dialog' | 'bar' | 'sides' | 'steps' | 'page' | 'log';
 // The panes that scroll by themselves, whichever the wheel is over.
 const SCROLLED: PaneName[] = ['page', 'log'];
 type Selected = {pane: PaneName; anchor: Cell; head: Cell; unit: Unit; block: boolean; text: string};
@@ -241,7 +242,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// last set, so a change to that text can drop it. The panes fill in their
 	// handles as they draw.
 	const [selection, setSelection] = useState<Selected | null>(null);
-	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), bar: useRef(null), steps: useRef(null), page: useRef(null), log: useRef(null)};
+	const panes: Record<PaneName, {current: PaneHandle | null}> = {conversation: useRef(null), terminal: useRef(null), composer: useRef(null), prompt: useRef(null), aside: useRef(null), dialog: useRef(null), bar: useRef(null), sides: useRef(null), steps: useRef(null), page: useRef(null), log: useRef(null)};
 	// The left button while it is down: where it went down, the selection it
 	// is making there (none for a press outside every pane), whether it has
 	// moved since (a drag) or not (a click), and where the pointer is now.
@@ -1084,6 +1085,11 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	}, [current?.id, askedNow.map(n => `${n.key} ${n.text}`).join('\n')]);
 	// What the prompt asks now, so that the page doesn't have its answers as well.
 	const askedKeys = useMemo((): ReadonlySet<string> => new Set(request && isAsk(request) ? request.ask.map(n => n.key) : []), [requestKey, request && isAsk(request) ? request.ask.map(n => n.key).join(' ') : '']);
+	// Which of them it is on, by its number: the one you went to, or else the first you
+	// haven't put away. It is told where you go from there (goToAsk).
+	const wentTo = request && isAsk(request) ? request.ask.findIndex(n => n.key === askFirst) : -1;
+	const askStart = request && isAsk(request) ? (wentTo === -1 ? Math.max(0, request.ask.findIndex(n => !isAmong(n, putAway))) : wentTo) : null;
+	const askingKey = askStart !== null && request && isAsk(request) ? request.ask[askStart]!.key : null;
 	const asksWaiting = current && !(request && isAsk(request)) ? asks.flatMap(r => r.ask.filter(n => !isErrand(n) && !isPassed(n))).length : 0;
 	// A selection in a prompt goes when another request takes its place.
 	useEffect(() => setSelection(s => (s?.pane === 'prompt' ? null : s)), [requestKey]);
@@ -2086,7 +2092,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 	// The pane under a cell of the screen and the cell of its content there.
 	// With `within`, the nearest cell of that pane, for a drag that has left it.
 	const cellAt = (x: number, y: number, within?: PaneName): {pane: PaneName; cell: Cell} | null => {
-		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'bar', 'steps', 'page', 'log', 'conversation'] as const)) {
+		for (const pane of within ? [within] : (['dialog', 'composer', 'prompt', 'aside', 'terminal', 'bar', 'sides', 'steps', 'page', 'log', 'conversation'] as const)) {
 			const handle = panes[pane].current;
 			if (!handle) continue;
 			const r = handle.rect();
@@ -2238,7 +2244,7 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 			},
 		});
 		const need = (what === 'answer' || what === 'dismiss' || what === 'done') && listed.find(n => n.key === on);
-		if (need) return [{title: need.text, items: [{label: copy.desk.dismiss, run: () => dismissNeed(need.key)}, ...(need.place ? [show(need.place)] : []), {label: copy.desk.copyText, run: () => copyText([need.text, need.why, need.how.map((t, i) => `${i + 1}. ${t}`).join('\n')].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
+		if (need) return [{title: need.text, items: [{label: copy.desk.dismiss, run: () => dismissNeed(need.key)}, ...(need.place ? [show(need.place)] : []), {label: copy.desk.copyText, run: () => copyText([need.text, need.why, need.sides && sidesText(need.sides, copy.desk.sides), need.how.map((t, i) => `${i + 1}. ${t}`).join('\n')].filter(Boolean).join('\n\n'), copy.menu.selection)}]}];
 		const r = what === 'fold' ? desk.page?.page.results.find(x => x.id === on) : undefined;
 		return r ? [{title: r.title, items: [{label: foldsOpen.has(r.id) ? copy.desk.fold : copy.desk.open, run: () => toggleFold(r.id)}]}] : [];
 	};
@@ -2369,6 +2375,8 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				settleKey={`${MOD}+s`}
 				working={running}
 				mouse={mouse('page')}
+				asking={askingKey}
+				sidesMouse={mouse('sides')}
 				stepsMouse={mouse('steps')}
 				logMouse={mouse('log')}
 				onLayout={order => {
@@ -2711,18 +2719,17 @@ export const Workspace = ({width: W, height: H, session}: {width: number; height
 				else setAskFirst(null);
 			};
 			const drafts = (askDrafts.current[current.id] ??= {});
-			const first = ask.findIndex(n => n.key === askFirst);
 			overlay = (
 				<QuestionPrompt
 					// Made anew when the list changes, with what you had begun in it.
 					key={[current.id, ...ask.map(n => n.key)].join(' ')}
 					{...common}
 					request={{...request, items}}
-					start={first === -1 ? Math.max(0, ask.findIndex(n => !isAmong(n, putAway))) : first}
+					start={askStart!}
 					onTab={n => goToAsk(ask[n]!.key)}
 					drafts={drafts}
 					onDrafts={now => Object.assign(drafts, now)}
-					wait={first === -1}
+					wait={wentTo === -1}
 					onSubmit={answers => {
 						leave();
 						answeredAskAt.current = Date.now();

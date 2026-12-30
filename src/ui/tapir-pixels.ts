@@ -1,7 +1,7 @@
 // The t3tui tapir, Shifty: a Malayan tapir (dark head, shoulders and legs, white
 // saddle over the back and rump) facing left, as two-colour pixel art. Drawn
 // from a generated reference (dock/tapir-reference.png), shrunk and finished by
-// hand. Shared by the terminal (Tapir.tsx) and the Dock icon (dock/make-icon.ts).
+// hand. Shared by the terminal (pixelRows.ts) and the Dock icon (dock/make-icon.ts).
 //
 // One character per pixel; '.' is transparent.
 export const TAPIR_PIXELS = [
@@ -41,4 +41,65 @@ export const TAPIR_PALETTE: Record<string, string> = {
 	s: '#b2b2b2', // saddle in shadow, toes
 	p: '#d78787', // inner ear
 	E: '#ffffff', // eye glint
+};
+
+// ------------------------------------------------------------- the angel and the devil
+
+// The two of him that argue over a question (sidesRows.ts): himself in other colours,
+// with what each has on drawn over him. These are as wide as he is and begin DRESSED rows
+// above him; '.' leaves what is there. He keeps his eye as it is, and looks the way he is
+// drawn: the angel is turned round, so that the two face each other.
+const DRESSED = 3;
+const HALO_AND_WING = [
+	'....YYYYYYY..........WWWWWWW.',
+	'...Y.......Y.......WWWWWWWWWW',
+	'....yyyyyyy.......WWWwwwwwww.',
+	'.................WWWWWWWWWWW.',
+	'.................WWWwwwwwww..',
+	'.................WWWWWWWWW...',
+	'.................wWWwwwww....',
+	'..................wWWWWW.....',
+	'...................wwww......',
+];
+const HORNS_AND_TAIL = [
+	'..........................R..',
+	'..R.............R........RRR.',
+	'..RR...........RR.......RRRRR',
+	'...RR.........RRR.........R..',
+	'...RRR........RR..........R..',
+	'....RR........R............R.',
+	'.....R.....................R.',
+	'...........................R.',
+	'............................R',
+	'............................R',
+];
+const dressed = (on: string[]): string[] => {
+	const his = [...Array.from({length: DRESSED}, () => '.'.repeat(TAPIR_PIXELS[0]!.length)), ...TAPIR_PIXELS];
+	return his.map((row, y) => [...row].map((p, x) => (on[y] && on[y][x] !== '.' ? on[y][x] : p)).join(''));
+};
+export const ANGEL_PIXELS = dressed(HALO_AND_WING).map(row => [...row].reverse().join(''));
+export const DEVIL_PIXELS = dressed(HORNS_AND_TAIL);
+export const ANGEL_PALETTE: Record<string, string> = {
+	...TAPIR_PALETTE,
+	D: '#7d8794',
+	d: '#59626e',
+	h: '#a3adba',
+	S: '#ffffff',
+	s: '#cfdcea',
+	p: '#f0a8a8',
+	Y: '#ffd454', // halo
+	y: '#d9a520', // its near side
+	W: '#ffffff', // wing
+	w: '#9fc3e6', // between its feathers
+};
+export const DEVIL_PALETTE: Record<string, string> = {
+	...TAPIR_PALETTE,
+	D: '#7a2020',
+	d: '#4d1212',
+	h: '#a83a3a',
+	S: '#e06a5a',
+	s: '#a8443a',
+	p: '#ffb0a0',
+	E: '#ffe45c', // eye glint
+	R: '#ff4d4d', // horns and tail
 };

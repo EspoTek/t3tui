@@ -6,6 +6,7 @@ import {EMPTY, type Desk, type Need} from '../src/desk/desk.ts';
 import type {Page, PageResult} from '../src/pages/page.ts';
 import {copy} from '../src/ui/copy.ts';
 import type {Standing} from '../src/ui/model.ts';
+import {sidesRows} from '../src/ui/sidesRows.ts';
 import {deskAction, foldKey, pageRows, standingText, widthOf, workRows, type PageLook} from '../src/ui/pageRows.ts';
 import type {Row} from '../src/ui/rows.ts';
 import {page, PAGE, READY} from './pages.mts';
@@ -18,11 +19,11 @@ const check = (name: string, ok: boolean, detail: unknown = '') => {
 const NOW = Date.now();
 const text = (rows: Row[]) => rows.map(r => r.map(s => s.text).join('').trimEnd()).join('\n');
 const needs: Need[] = [
-	{key: 'page:deploy', id: 'deploy', kind: 'question', text: 'Shall I deploy it?', why: 'It passed on **both** servers.', options: [{label: 'Yes, deploy it', detail: null}, {label: 'Not yet', detail: null}], command: null, place: null, how: []},
-	{key: 'page:plug', id: 'plug', kind: 'action', text: 'Plug the board in', why: null, options: [], command: null, place: null, how: ['Use the left socket.', 'The light turns green.']},
+	{key: 'page:deploy', id: 'deploy', kind: 'question', text: 'Shall I deploy it?', why: 'It passed on **both** servers.', options: [{label: 'Yes, deploy it', detail: null}, {label: 'Not yet', detail: null}], sides: {for: ['It passed on **both** servers.', 'It is 40 times as fast.'], against: ['The night shift is packing until 22:00.']}, command: null, place: null, how: []},
+	{key: 'page:plug', id: 'plug', kind: 'action', text: 'Plug the board in', why: null, options: [], sides: null, command: null, place: null, how: ['Use the left socket.', 'The light turns green.']},
 ];
 const desk = (more: Partial<Desk> = {}): Desk => ({...EMPTY, page: {page: PAGE, run: 'r1', at: NOW}, current: true, needs, ...more});
-const look = (more: Partial<PageLook> = {}): PageLook => ({desk: desk(), standing: {look: 'yours', count: 2}, problem: null, on: null, asked: new Set(), opened: new Set(), passedOpen: false, now: NOW, settleKey: 'cmd+s', ...more});
+const look = (more: Partial<PageLook> = {}): PageLook => ({desk: desk(), standing: {look: 'yours', count: 2}, problem: null, on: null, asked: new Set(), argued: null, opened: new Set(), passedOpen: false, now: NOW, settleKey: 'cmd+s', ...more});
 const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n, i, all) => n > (all[i - 1] ?? -1));
 
 // ---- from the top
@@ -35,6 +36,9 @@ const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n
 	check('each step of a deed is there, and each answer to a question', ['1. Use the left socket.', '2. The light turns green.', '○ Yes, deploy it', '○ Not yet'].every(x => s.includes(x)), s);
 	const asked = text(pageRows(look({asked: new Set(['page:deploy'])}), 140).rows);
 	check('but not while the prompt below has them', !asked.includes('○ Yes, deploy it') && asked.includes('Shall I deploy it?'), asked);
+	check('what speaks for and against an answer is with the question', ['For and against “Yes, deploy it”:', '+ It passed on both servers.', '− The night shift is packing'].every(x => s.includes(x)), s);
+	const argued = text(pageRows(look({argued: 'page:deploy'}), 140).rows);
+	check('but not while it is argued over the page', !argued.includes('For and against') && !argued.includes('night shift') && argued.includes('Shall I deploy it?'), argued);
 	check('what is folded is its title', !s.includes('It keeps a map'), s);
 	check('and all of it once opened', text(pageRows(look({opened: new Set(['how'])}), 140).rows).includes('It keeps a map of the parcels.'));
 	check('the way through it is what is yours, then what is folded', order.join() === `page:deploy,page:plug,${foldKey('how')}` && order.every(k => at.get(k)!.to >= at.get(k)!.from), order);
@@ -55,6 +59,20 @@ const falling = (s: string, ...x: string[]) => x.map(y => s.indexOf(y)).every((n
 	check('and nothing is when you asked nothing, or the page is from before it was said', quiet.every(q => !q.includes('You asked') && q.includes('The scan is fast now')), quiet[1]);
 	const wrong = text(pageRows(look({desk: desk({page: {page: page({corrected: [{was: 'It takes a minute', now: 'It takes **an hour**'}]}), run: 'r1', at: NOW}})}), 120).rows);
 	check('what it takes back is under the answer', falling(wrong, 'The scan is fast now', '✗ It takes a minute', 'It takes an hour', 'Shall I deploy it?'), wrong);
+}
+
+// ---- the two sides of a question, over the page
+{
+	const [deploy, plug] = needs as [Need, Need];
+	const rows = sidesRows(deploy, 160)!;
+	const s = text(rows);
+	const at = (x: string) => Math.max(...s.split('\n').map(l => l.indexOf(x)));
+	check('the angel says what speaks for it, at the left, and the devil what speaks against it', s.includes('“Yes, deploy it”') && at('It passed on both servers.') < at('AGAINST') && at('FOR') < at('AGAINST') && at('The night shift') > at('AGAINST') - 5, s);
+	for (const w of [103, 114, 127, 171, 240]) check(`and they fill ${w} columns`, sidesRows(deploy, w)!.every(r => widthOf(r) >= w - 1 && widthOf(r) <= w), sidesRows(deploy, w)!.map(widthOf));
+	check('a click on what they say goes to the question', rows.flat().filter(x => !x.chrome && x.text.trim() && x.link).every(x => deskAction(x.link!)?.on === 'page:deploy') && rows.flat().some(x => x.link), rows);
+	check('all of it is there when it is long, with the two still on their feet', (r => r.length > rows.length && text(r).split('gate').length === 5 && r.at(-1)!.length > 5)(sidesRows({...deploy, sides: {for: [], against: Array.from({length: 4}, () => 'A long one about the parcels that are still waiting in the far corner behind the gate')}}, 131)!));
+	check('one with nothing to say says so', text(sidesRows({...deploy, sides: {for: ['It is fast.'], against: []}}, 160)!).includes(copy.desk.noArgument.against));
+	check('there are none where there is no room, or nothing to argue', [sidesRows(deploy, 102), sidesRows(plug, 160), sidesRows({...deploy, sides: {for: [], against: []}}, 160)].every(r => r === null));
 }
 
 // ---- what isn't from the page

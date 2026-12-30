@@ -8,6 +8,7 @@
 // of the one before, so nothing on it can be left over from an earlier turn.
 import * as z from 'zod/v4';
 import {unclearMoney} from '../desk/money.ts';
+import {sidesShape} from '../desk/sides.ts';
 import {logShape} from './work.ts';
 
 const id = z
@@ -23,11 +24,12 @@ const need = z.union([
 		kind: z.literal('decide'),
 		id,
 		text: z.string().min(1).max(200).describe('The question as you would ask it, in one sentence that names the actual thing.'),
-		why: z.string().min(1).max(900).describe('All they need to answer it, having forgotten the thread: what the thing does for them or their customers, what each answer costs and brings, with the figures, what is recommended. Markdown.'),
+		why: z.string().min(1).max(900).describe('All they need to answer it, having forgotten the thread: what the thing does for them or their customers, where it stands, what the other answers would mean, what is recommended. What speaks for and against the first answer is in sides, and not here as well. Markdown.'),
 		answers: z
 			.array(z.object({label: z.string().min(1).max(120).describe('The answer in full, as they would say it: it is sent to the agent as it stands.'), detail: z.string().max(200).nullable()}))
 			.max(4)
 			.describe('Only for a choice between a few things you can name, the recommended one first, with one for no or not yet. [] when the answer is in their head.'),
+		sides: sidesShape.nullable().describe('The case for and against the first of the answers, which they see as an argument between two. null when there are no answers to pick from, or when it is a question of fact and not a decision.'),
 	}),
 	z.object({
 		kind: z.literal('do'),
@@ -119,6 +121,7 @@ export const problemsOf = (p: Page): string[] => {
 		...placed.filter(x => x !== YOURS && !ids.includes(x)).map(x => `the layout names "${x}", which is no result`),
 		...ids.filter(x => placed.filter(y => y === x).length !== 1).map(x => `"${x}" is ${placed.includes(x) ? 'in the layout twice' : 'missing from the layout'}`),
 		...[...ids, ...p.yours.map(n => n.id)].filter((x, i, all) => all.indexOf(x) !== i).map(x => `two things are called "${x}"`),
+		...p.yours.flatMap(n => (n.kind === 'decide' && n.sides && !n.answers.length ? [`"${n.id}" has sides but no answers, and they are about the first answer`] : [])),
 		...p.results.flatMap(r => (r.show !== 'table' ? [] : [...(r.rows.some(row => row.length !== r.columns.length) ? [`"${r.id}": a row has a different number of cells than there are columns`] : []), ...(r.pick !== null && r.pick >= r.rows.length ? [`"${r.id}": pick is past the last row`] : [])])),
 	];
 };

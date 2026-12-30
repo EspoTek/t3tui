@@ -8,6 +8,7 @@ import {outputKey, type Msg, type OutputRef, type Thread, type ToolOutput} from 
 import {assetLink} from './links.ts';
 import {useEverySecond} from './keys.tsx';
 import {SPINNER} from './spinners.ts';
+import {pixelRows} from './pixelRows.ts';
 import {TAPIR_PALETTE, TAPIR_PIXELS} from './tapir-pixels.ts';
 import {markdownRows, wrapMarked, wrapping} from './markdown.tsx';
 import {codeIn, columnsOf, highlighted, linkIn, rowLine, screenRect, usePane, type PaneHandle, type Range} from './selection.ts';
@@ -326,27 +327,8 @@ const cachedRun = (tools: Tool[], key: Key): Row[] => {
 // working folder). It scrolls away with the conversation.
 const VERSION = pkg.version;
 
-// The tapir as Tapir.tsx draws it: each cell shows two pixels stacked, the
-// upper one as the colour of a ▀ and the lower one as the cell's background,
-// so the 17-pixel-tall tapir takes nine rows. Transparent pixels paint
-// nothing. Neighbouring cells of one colour share a span.
-const pixel = (p: string | undefined) => (p && p !== '.' ? TAPIR_PALETTE[p] : undefined);
 const TAPIR_WIDTH = TAPIR_PIXELS[0]!.length;
-const TAPIR: Row[] = [];
-for (let y = 0; y < TAPIR_PIXELS.length; y += 2) {
-	const top = TAPIR_PIXELS[y]!;
-	const bottom = TAPIR_PIXELS[y + 1] ?? '';
-	const row: Row = [];
-	for (let x = 0; x < top.length; x++) {
-		const up = pixel(top[x]);
-		const down = pixel(bottom[x]);
-		const cell: Span = up && down ? (up === down ? {text: '█', color: up} : {text: '▀', color: up, backgroundColor: down}) : up ? {text: '▀', color: up} : down ? {text: '▄', color: down} : {text: ' '};
-		const last = row.at(-1);
-		if (last && last.color === cell.color && last.backgroundColor === cell.backgroundColor) last.text += cell.text;
-		else row.push(cell);
-	}
-	TAPIR.push(row);
-}
+const TAPIR = pixelRows(TAPIR_PIXELS, TAPIR_PALETTE);
 
 type HeaderFields = Pick<Thread, 'model' | 'effort' | 'machineName' | 'cwd'>;
 // The header's fields, and the agent the thread talks to: only Claude reads

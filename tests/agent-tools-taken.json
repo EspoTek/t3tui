@@ -74,6 +74,36 @@
 					]
 				}
 			},
+			"sides": {
+				"description": "For a question with options: the case for and against the first of them, your recommendation. They see the two sides argue over it, so what is here isn't in `why` as well.",
+				"type": "object",
+				"properties": {
+					"for": {
+						"maxItems": 4,
+						"type": "array",
+						"items": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 130
+						},
+						"description": "What speaks for the first answer, the weightiest first: one argument each, in a sentence of up to 15 words, with its figure. Markdown."
+					},
+					"against": {
+						"maxItems": 4,
+						"type": "array",
+						"items": {
+							"type": "string",
+							"minLength": 1,
+							"maxLength": 130
+						},
+						"description": "What speaks against it, as someone who wants another answer would honestly put it: what it costs, what can go wrong, what is unchecked, what another answer has over it. Never a weak one to fill it up: [] when nothing does."
+					}
+				},
+				"required": [
+					"for",
+					"against"
+				]
+			},
 			"command": {
 				"description": "For an action that is running a command that only they can run: the exact command, ready to run. They get a button that puts it in their terminal. Say where in `runs_on`. Never one that would ask for their password, such as sudo: ask for the password with T3's request_secret and run the command yourself.",
 				"type": "string",

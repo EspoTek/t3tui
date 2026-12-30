@@ -164,9 +164,16 @@ const resultRows = (r: PageResult, w: number, open: boolean, here: boolean): Row
 // ------------------------------------------------------------- what is yours
 
 // What waits on you has an amber edge the whole way down, brighter while it is the one
-// the prompt below asks. A question's answers are in that prompt.
+// the prompt below asks. A question's answers are in that prompt, and what speaks for and
+// against it may be over the page (sidesRows.ts): then it is `argued` and not here as well.
 const EDGE = '#8a6a10';
-const needRows = (n: Need, w: number, here: boolean, asked: boolean): Row[] => {
+export const SIDES = {for: ['+', c.ok], against: ['−', c.err]} as const;
+const sidesOf = (n: Need, w: number): Row[] => {
+	if (!n.sides) return [];
+	const points = (['for', 'against'] as const).flatMap(side => n.sides![side].flatMap(x => under({text: `${SIDES[side][0]} `, color: SIDES[side][1]}, prose(x, w - 2))));
+	return points.length ? [gap, ...plainRows(copy.desk.sidesOf(plain(n.options[0]!.label)), w, {color: c.muted}), ...points] : [];
+};
+const needRows = (n: Need, w: number, here: boolean, asked: boolean, argued: boolean): Row[] => {
 	const right: Row = [...(n.kind === 'action' && n.command === null ? [{text: copy.page.done, color: c.accent, link: deskLink('done', n.key), chrome: true}, {text: '  ', chrome: true}] : []), {text: '×', color: c.muted, link: deskLink('dismiss', n.key), chrome: true}];
 	const inner = w - 2;
 	const title = linked(plainRows(plain(n.text), inner - widthOf(right) - 2, {bold: true, ...(here && {color: c.accent})}), deskLink('answer', n.key));
@@ -175,6 +182,7 @@ const needRows = (n: Need, w: number, here: boolean, asked: boolean): Row[] => {
 		[
 			...title.map((row, i) => (i ? row : ends(inner, row, right))),
 			...(n.why ? prose(n.why, inner) : []),
+			...(argued ? [] : sidesOf(n, inner)),
 			...(n.how.length ? [gap, ...n.how.flatMap((t, i) => markdownRows(`${i + 1}. ${t}`, inner))] : []),
 			...(n.command ? [gap, ...plainRows(n.command.text, inner, {color: c.accent})] : []),
 			...(asked || !n.options.length ? [] : [gap, ...linked(n.options.flatMap(o => plainRows(`○ ${o.label}`, inner, {color: c.accent})), deskLink('answer', n.key))]),
@@ -215,6 +223,8 @@ export type PageLook = {
 	// The line you are on, what is asked in the prompt below, and what is open.
 	on: string | null;
 	asked: ReadonlySet<string>;
+	// The question that is argued over the page, by its key.
+	argued: string | null;
 	opened: ReadonlySet<string>;
 	passedOpen: boolean;
 	now: number;
@@ -231,7 +241,7 @@ export const WIDEST = 118;
 const ACROSS = ' │ ';
 // What a failure says runs on into links and numbers; the conversation has all of it.
 const MOST_FAILURE = 240;
-export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen, now, settleKey}: PageLook, w: number): PageLayout => {
+export const pageRows = ({desk, standing, problem, on, asked, argued, opened, passedOpen, now, settleKey}: PageLook, w: number): PageLayout => {
 	const rows: Row[] = [];
 	const at: PageLayout['at'] = new Map();
 	const order: string[] = [];
@@ -264,7 +274,7 @@ export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen
 
 	const {page, needs, passed, secrets, going} = desk;
 	const old = going !== null;
-	const yours = (cw: number): Placed => [...secrets.map(s => ({key: null, rows: secretRows(s, cw)})), ...needs.map(n => ({key: n.key, rows: needRows(n, cw, on === n.key, asked.has(n.key))}))];
+	const yours = (cw: number): Placed => [...secrets.map(s => ({key: null, rows: secretRows(s, cw)})), ...needs.map(n => ({key: n.key, rows: needRows(n, cw, on === n.key, asked.has(n.key), argued === n.key)}))];
 
 	if (standing) put(standingRows(standing, standing.look === 'writing' ? copy.page.writingWhy : (page?.page.settle.why ?? ''), w, settleKey));
 	if (problem !== null) put(plainRows(problem, w, {color: c.warn}));
@@ -305,7 +315,7 @@ export const pageRows = ({desk, standing, problem, on, asked, opened, passedOpen
 	// What was asked before you last wrote can still be answered.
 	if (passed.length) {
 		put(linked(plainRows(`${passedOpen ? '▾' : '▸'} ${copy.page.passed(passed.length)}`, w, {color: c.muted}), deskLink('passed')));
-		if (passedOpen) place(stack(passed.map(n => ({key: n.key, rows: needRows(n, Math.min(w, WIDEST), on === n.key, asked.has(n.key))}))));
+		if (passedOpen) place(stack(passed.map(n => ({key: n.key, rows: needRows(n, Math.min(w, WIDEST), on === n.key, asked.has(n.key), argued === n.key)}))));
 	}
 	const gave = desk.news.filter(n => n.kind === 'made' || n.kind === 'sent');
 	if (gave.length) put(gave.flatMap(n => under({text: n.kind === 'made' ? '↗ ' : '✉ ', color: c.accent}, n.link ? linked(plainRows(n.text, w - 2, {color: c.accent, underline: true}), n.link) : prose(n.text, w - 2))));

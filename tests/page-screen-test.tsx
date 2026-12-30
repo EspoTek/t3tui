@@ -12,6 +12,7 @@ import {KICKED_FOR_GOOD, type Msg, type Question, type SecretRequest, type Snaps
 
 const {EMPTY, isErrand} = await import('../src/desk/desk.ts');
 const {copy} = await import('../src/ui/copy.ts');
+const {sidesText} = await import('../src/desk/sides.ts');
 const {foldKey} = await import('../src/ui/pageRows.ts');
 const {ARM_MS} = await import('../src/ui/prompts.tsx');
 const {MOD} = await import('../src/ui/ui.tsx');
@@ -25,7 +26,7 @@ const messages: Msg[] = [
 	...Array.from({length: 40}, (_, i): Msg => ({kind: 'assistant', id: `y${i}`, text: `Padding ${i}.`})),
 	{kind: 'assistant', id: 'a2', text: 'All done, and the last line of it.'},
 ];
-const need = (id: string, text: string, more: Partial<Need> = {}): Need => ({id, key: `page:${id}`, kind: 'question', text, why: null, options: [{label: 'Split them', detail: null}], command: null, place: null, how: [], ...more});
+const need = (id: string, text: string, more: Partial<Need> = {}): Need => ({id, key: `page:${id}`, kind: 'question', text, why: null, options: [{label: 'Split them', detail: null}], sides: null, command: null, place: null, how: [], ...more});
 const deploy = need('deploy', 'Shall I deploy it?', {why: 'It passed on **both** servers.', options: [{label: 'Yes, deploy it', detail: null}, {label: 'Not yet', detail: null}]});
 const plug = need('plug', 'Plug the board in', {kind: 'action', why: 'The timer needs it.', options: [], how: ['Use the left socket.', 'The light turns green.']});
 const desk: Desk = {...EMPTY, page: {page: PAGE, run: 'r1', at: NOW - 5e5}, current: true, needs: [deploy, plug]};
@@ -35,7 +36,7 @@ const bare: Desk = {...desk, page: {page: READY, run: 'r1', at: NOW - 5e5}, need
 // each errand in its own.
 const prompt = (needs: Need[]): Question => ({
 	kind: 'question', threadId: 'A', from: null, requestId: needs.every(isErrand) ? `desk:${needs[0]!.key}` : 'desk', live: true, dismissible: true, ask: needs,
-	items: needs.map(n => ({id: n.key, header: copy.desk.needsYou, question: n.text, about: n.why, options: [...n.options.map(o => ({label: o.label, description: '', value: o.label, preview: null})), ...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : [])], multiSelect: false, allowCustom: true, typeFirst: !n.options.length && !n.command, initialAnswer: null, required: null})),
+	items: needs.map(n => ({id: n.key, header: copy.desk.needsYou, question: n.text, about: [n.why, n.sides && sidesText(n.sides, copy.desk.sides)].filter(Boolean).join('\n\n') || null, options: [...n.options.map(o => ({label: o.label, description: '', value: o.label, preview: null})), ...(n.kind === 'action' ? [{label: copy.desk.doneIt, description: '', value: copy.desk.doneIt, preview: null}] : [])], multiSelect: false, allowCustom: true, typeFirst: !n.options.length && !n.command, initialAnswer: null, required: null})),
 });
 const requestsOf = (needs: Need[]) => {
 	const here = needs.filter(n => !isErrand(n));
@@ -79,6 +80,25 @@ const up = {meta: true, upArrow: true};
 	const line = (x: string) => s.split('\n').findIndex(l => l.includes(x));
 	check('with the thread list open there is no room beside it, so it is under it', line('What happens next') < line('To do') && line('To do') < line('Sorted shelf 3'), s);
 	narrow.stop();
+}
+
+// ---- the two sides of a question -------------------------------------------------------------
+{
+	const sides = {for: ['It is 40 times as fast.'], against: ['The night shift is packing.']};
+	const other = need('split', 'Shall I split the parcels?', {sides: {for: ['The van fills up.'], against: ['It is AU$9 more.']}});
+	const ws = await start(withA(detail({...desk, needs: [{...deploy, sides}, other]}))(snapshot()), 'A');
+	await ws.chord('b');
+	const over = (s: string, x: string) => s.split('\n').findIndex(l => l.includes(x)) < s.split('\n').findIndex(l => l.includes('2 FOR YOU'));
+	let s = await ws.when(s => s.includes('AGAINST') && s.includes('2 FOR YOU'));
+	check('the question asked is argued over the page, and the other where it stands', over(s, 'It is 40 times as fast.') && over(s, 'The night shift is packing.') && !over(s, 'The van fills up.') && s.split('It is 40 times').length === 2, s);
+	await armed();
+	await ws.key('', {rightArrow: true});
+	s = await ws.when(s => over(s, 'The van fills up.'));
+	check('and they go on to the next with you', over(s, 'It is AU$9 more.') && !over(s, 'It is 40 times as fast.'), s);
+	await ws.chord('j');
+	s = await ws.when(inConversation);
+	check('in the conversation they are with the question', s.includes('AU$9 more') && !s.includes('AGAINST'), s);
+	ws.stop();
 }
 
 // ---- a question taken back while you answer it ----------------------------------------------

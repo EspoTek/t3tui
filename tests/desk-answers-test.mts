@@ -61,9 +61,9 @@ const written = (id: string, run: string, p: Page) => {
 	index.threads[id] = listedFor(stored);
 	keep();
 };
-const decide = (id: string, text: string) => ({kind: 'decide' as const, id, text, why: 'So that it goes on.', answers: []});
+const decide = (id: string, text: string) => ({kind: 'decide' as const, id, text, why: 'So that it goes on.', answers: [], sides: null});
 const deed = (id: string, text: string) => ({kind: 'do' as const, id, text, why: null, how: []});
-written('several', 'r1', page({yours: [decide('deploy', 'Shall I deploy it?'), decide('old', 'Keep the old one?'), deed('plug', 'Plug the board in')]}));
+written('several', 'r1', page({yours: [{...decide('deploy', 'Shall I deploy it?'), answers: [{label: 'Yes', detail: null}], sides: {for: ['It is fast.'], against: ['It is late.']}}, decide('old', 'Keep the old one?'), deed('plug', 'Plug the board in')]}));
 written('quiet', 'r1', READY);
 // T3 waiting on you for an approval, in a thread that needs nothing else yet.
 const approving = thread('approving', true);
@@ -246,6 +246,7 @@ const still = here.checkFinished('several');
 check('or what is still open, in one that can’t be', !still.finished && still.known && still.why === 'The new version waits for your yes. Shall I deploy it? Keep the old one? Plug the board in.', still);
 
 const [prompt, errand] = here.snapshot().details['several']!.requests.filter(r => r.kind === 'question');
+check('what speaks for and against it is with why it is asked', prompt!.items[0]!.about === 'So that it goes on.\n\n**For:**\n- It is fast.\n\n**Against:**\n- It is late.', prompt);
 await here.answerQuestion(prompt!, {[prompt!.items[0]!.id]: 'Yes'});
 const sent = threads.get('several')!.messages.at(-1)!;
 check('your answer goes under what it is to', sent['text'] === '> Shall I deploy it?\n\nYes', sent['text']);

@@ -1,4 +1,5 @@
 import * as z from 'zod/v4';
+import {sidesShape} from '../sides.ts';
 import {oneLine, orNull, type NeedItem} from './tool.ts';
 
 // Something that waits on the user, as an agent sends it while it works.
@@ -38,6 +39,7 @@ export const oneNeedInput = z
 			.describe(
 				'Only for a choice between a few things you can name, where you would start on any one of them at once with nothing more to ask: two to four, your recommendation first. Leave it out when the answer is in their head: a name, a reading, what they saw, what they think of something, what to change. Guesses at that are worse than none, and they always have a line to type in. An action has "Done" already.',
 			),
+		sides: sidesShape.optional().describe('For a question with options: the case for and against the first of them, your recommendation. They see the two sides argue over it, so what is here isn\'t in `why` as well.'),
 		command: z.string().max(4000).optional().describe('For an action that is running a command that only they can run: the exact command, ready to run. They get a button that puts it in their terminal. Say where in `runs_on`. Never one that would ask for their password, such as sudo: ask for the password with T3\'s request_secret and run the command yourself.'),
 		runs_on: z.string().min(1).max(80).optional().describe(`Needed with \`command\`: "${HERE}" for the machine you are working on, or else the name of the machine it is for.`),
 	})
@@ -56,5 +58,6 @@ export const needOf = (x: Sent): NeedItem => ({
 	text: oneLine(x.text),
 	why: orNull(x.why),
 	options: (x.options ?? []).map(o => ({label: oneLine(o.label), detail: orNull(o.detail)})),
+	sides: x.sides && x.options?.length ? x.sides : null,
 	command: orNull(x.command) === null ? null : {text: x.command!.trim(), on: x.runs_on!.trim().toLowerCase() === HERE ? null : x.runs_on!.trim()},
 });

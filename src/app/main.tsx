@@ -208,13 +208,7 @@ process.stdout.on('error', (error: NodeJS.ErrnoException) => {
 process.on('uncaughtException', crash);
 process.on('unhandledRejection', crash);
 
-let backend: Backend;
-try {
-	backend = createT3Backend();
-} catch (error) {
-	console.error(`t3tui: ${(error as Error).message}`);
-	process.exit(1);
-}
+const backend = createT3Backend();
 
 // What t3tui exits with once Ink has unmounted.
 let exitCode = 0;

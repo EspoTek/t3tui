@@ -41,6 +41,7 @@ const tests = [
 	'history-test.mts',
 	'thread-history-test.tsx',
 	'listed-test.mts',
+	'start-order-test.mts',
 	'continue-test.mts',
 	'conversation-test.mts',
 	'sent-from-test.mts',

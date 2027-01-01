@@ -1367,7 +1367,7 @@ export const SERVER_RUNTIME_FILE = join(T3_HOME, 'userdata', 'server-runtime.jso
 
 const runtimeFile = (): string => {
 	const file = SERVER_RUNTIME_FILE;
-	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing). Start one with \`t3 up\` or \`t3 serve\`.`);
+	if (!existsSync(file)) throw new Error(`No T3 server is running on this machine (${file} is missing); start one with \`t3 up\` or \`t3 serve\``);
 	return readFileSync(file, 'utf8');
 };
 
@@ -1628,10 +1628,13 @@ export const createT3Backend = (): Backend => {
 	};
 
 	// One live connection per machine: its threads and projects stream in,
-	// and its config (providers, usage) is refreshed every minute. `login` is
-	// asked for a login on every connect, with null, and asked again with the
-	// one the machine refused (it ran out, or was revoked) for a new one.
-	const attach = (env: Env, base: () => string, login: (refused: string | null) => Promise<string>) => {
+	// and its config (providers, usage) is read on every connect and refreshed
+	// every minute. `login` is asked for a login on every connect, with null,
+	// and asked again with the one the machine refused (it ran out, or was
+	// revoked) for a new one. What needs the machine to answer goes in
+	// `onReady` and not after attach(): t3tui can be opened before the machine
+	// is up or can be reached, as when this one restarts.
+	const attach = (env: Env, base: () => string, login: (refused: string | null) => Promise<string>, onReady: (conn: RpcConnection) => void) => {
 		const conn = new RpcConnection(
 			env.label,
 			async () => {
@@ -1658,7 +1661,9 @@ export const createT3Backend = (): Backend => {
 				if (state.state === 'ready') {
 					lookForRepos(env);
 					reportActivity();
+					void refreshConfig();
 					pages.follow(env.id, conn);
+					onReady(conn);
 				} else if (state.state === 'error') stopDownloads(env);
 				changed();
 			},
@@ -1728,17 +1733,11 @@ export const createT3Backend = (): Backend => {
 					changed();
 				},
 			);
-		void refreshConfig();
 		setInterval(() => void refreshConfig(), 60_000).unref();
 	};
 
-	const origin = runtimeOrigin();
 	const local: Env = {id: 'local', environmentId: null, label: 'this machine', local: true, conn: null, origin: null, token: null, state: {state: 'connecting', detail: null}, projects: new Map(), threads: new Map(), config: null, loginEnds: new Map(), repos: null, looking: null, listed: false};
 	envs.set(local.id, local);
-	// This machine's login lasts a day and t3tui runs for longer, so a new
-	// one is minted for each connect.
-	attach(local, runtimeOrigin, async () => localToken(runningServer()));
-	const conn = local.conn!;
 
 	// Who this machine is, and the other machines it's linked to. Each linked
 	// machine gets its own connection, with the login saved for it; when there
@@ -1746,12 +1745,15 @@ export const createT3Backend = (): Backend => {
 	// as `t3tui link` does, and saves that.
 	// Until T3 has listed the links, `envs` holds this machine alone.
 	let linksListed = false;
-	void (async () => {
-		const descriptor = (await (await fetch(`${origin}/.well-known/t3/environment`)).json()) as {environmentId: string; label: string};
+	const readLinks = async (conn: RpcConnection) => {
+		const descriptor = (await (await fetch(`${runtimeOrigin()}/.well-known/t3/environment`)).json()) as {environmentId: string; label: string};
 		local.label = shortLabel(descriptor.label);
 		local.environmentId = descriptor.environmentId;
 		const tokens = readTokens();
 		const {links} = await conn.call<{links: PeerLink[]}>('peerLinks.list', {});
+		// A read begun on a connection that has since dropped can end beside the
+		// one begun on the next.
+		if (linksListed) return;
 		for (const l of links) {
 			const env: Env = {
 				id: l.environmentId,
@@ -1782,13 +1784,21 @@ export const createT3Backend = (): Backend => {
 				saved = await mintPeerToken(url);
 				saveToken(l.environmentId, {label: l.label, url, token: saved});
 				return saved;
-			});
+			}, () => {});
 		}
 		linksListed = true;
 		changed();
-	})().catch((e: Error) => {
-		connection = {state: 'error', detail: e.message};
-		changed();
+	};
+	// This machine's login lasts a day and t3tui runs for longer, so a new
+	// one is minted for each connect.
+	attach(local, runtimeOrigin, async () => localToken(runningServer()), conn => {
+		if (linksListed) return;
+		readLinks(conn).catch((e: Error) => {
+			// The connection says so itself, and the links are read on the next one.
+			if (e instanceof ConnectionLost) return;
+			connection = {state: 'error', detail: e.message};
+			changed();
+		});
 	});
 
 	// ---- view model ----
@@ -3133,6 +3143,7 @@ export const createT3Backend = (): Backend => {
 			// Only local providers supply Snapshot.usage. A linked reader can
 			// still collect spend when this machine's T3 is disconnected.
 			if (local.state.state !== 'ready') return [];
+			const {conn} = readyEnv(local.id);
 			await conn.call('server.refreshProviders', {limitsOnly: true, fresh});
 			await readConfig(local, conn);
 			return backend.snapshot().usage;
